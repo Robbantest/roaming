@@ -1,0 +1,185 @@
+#pragma once
+#include "core.hpp"
+#include "math.hpp"
+#include "world_gen.hpp"
+#include "mesh_gen.hpp"
+#include "renderer.hpp"
+
+namespace ra {
+
+enum GameMode : uint32_t {
+    MODE_MAIN_MENU = 0,
+    MODE_WAKEUP    = 1,
+    MODE_PLAYING   = 2,
+    MODE_PAUSED    = 3
+};
+
+enum AudioEventType : uint32_t {
+    AUDIO_NONE = 0,
+    AUDIO_STEP,
+    AUDIO_GALLOP,
+    AUDIO_JUMP,
+    AUDIO_SWING_SWORD,
+    AUDIO_CUT_GRASS,
+    AUDIO_CHOP_TREE,
+    AUDIO_TREE_FALL,
+    AUDIO_DIG,
+    AUDIO_CHEST_OPEN,
+    AUDIO_MUG_FILL,
+    AUDIO_MUG_DRINK,
+    AUDIO_MOUNT,
+    AUDIO_DISMOUNT,
+    AUDIO_PICKUP,
+    AUDIO_DISCOVER,
+    AUDIO_NPC_WAVE,
+    AUDIO_FROG,
+    AUDIO_DENY
+};
+
+struct BagSlot {
+    uint8_t itemKind;
+    uint8_t colorId;
+    uint16_t flags; // bit0: mug filled
+    uint32_t count;
+};
+
+struct InputState {
+    float moveX = 0.0f;
+    float moveZ = 0.0f;
+    float lookDX = 0.0f;
+    float lookDY = 0.0f;
+    float zoomDelta = 0.0f;
+    uint8_t jump = 0;
+    uint8_t sprint = 0;
+    uint8_t interact = 0;
+    uint8_t useTool = 0;
+    uint8_t mount = 0;
+    uint8_t cycleTool = 0;
+};
+
+struct HudSnapshot {
+    uint32_t mode;
+    uint32_t equippedTool;     // ToolId
+    uint32_t hasSword;
+    uint32_t hasAxe;
+    uint32_t hasMug;
+    uint32_t mugFilled;
+    uint32_t mounted;
+    uint32_t mountKind;        // AnimalKind
+    uint32_t movementSpeed;    // 100 base, 160 mounted (+60!), +30 sprint
+    uint32_t speedBonus;       // 0 or 60
+    uint32_t discoveredCount;
+    uint32_t totalZones;
+    uint32_t currentZoneIdx;
+    uint32_t bagSlotCount;
+    uint32_t bagTotalItems;
+    uint32_t promptKind;       // 0=none, 1=dig chest, 2=open chest, 3=pickup tool, 4=mount, 5=chop tree, 6=fill mug, 7=drink mug, 8=npc
+    int32_t  promptTarget;
+    float    playerX, playerY, playerZ;
+    float    playerYaw;
+    float    camYaw;
+    float    wakeProgress;     // 0..1
+    float    discoverBannerTimer;
+    uint32_t discoverBannerZone;
+    float    npcBubbleTimer;
+    uint32_t npcBubbleIdx;
+    float    toastTimer;
+    char     promptText[96];
+    char     toastText[112];
+};
+
+static constexpr uint32_t MAX_AUDIO_EVENTS = 24;
+
+struct GameState {
+    // Arenas
+    Arena permArena;
+    Arena bagArena;
+
+    // Subsystems
+    WorldData world;
+    MeshLibrary meshes;
+    Renderer renderer;
+
+    // Game mode
+    GameMode mode = MODE_MAIN_MENU;
+    float time = 0.0f;
+    float menuOrbitAngle = 0.55f;
+    float wakeTimer = 0.0f;
+    float wakeDuration = 3.2f;
+
+    // Player knight
+    Vec3 playerPos{0, 18.2f, 0};
+    Vec3 playerVel{0, 0, 0};
+    float playerYaw = PI; // Faces -Z (toward sweeping sunlit valley vista!)
+    bool grounded = true;
+    float walkPhase = 0.0f;
+    float stepTimer = 0.0f;
+
+    // Camera
+    float camYaw = 0.0f; // 0 => camera behind knight at +Z looking toward -Z
+    float camPitch = 0.24f;
+    float camDist = 7.6f;
+
+    // Mount state (+60 movement speed!)
+    int32_t mountedAnimalIdx = -1;
+
+    // Tools & actions
+    ToolId equippedTool = TOOL_NONE;
+    bool hasSword = false;
+    bool hasAxe = false;
+    bool hasMug = false;
+    bool mugFilled = false;
+    float actionAnimTimer = 0.0f;
+    float actionCooldown = 0.0f;
+    uint8_t actionKind = 0; // 1=sword, 2=axe, 3=dig, 4=fill, 5=drink
+
+    // Unlimited stacking bag (NO backpack mesh on knight!)
+    GrowArray<BagSlot> bag;
+
+    // Current prompt & feedback
+    HudSnapshot hud{};
+    uint32_t audioQueue[MAX_AUDIO_EVENTS];
+    uint32_t audioQueueCount = 0;
+
+    // Settings
+    float qualityLevel = 1.0f; // 0=low, 1=med, 2=high
+
+    // Edge detection
+    InputState prevInput{};
+    Rng rng{};
+
+    void init(uint8_t* permMem, size_t permCap, uint8_t* bagMem, size_t bagCap);
+    void startNewGame();
+    void setMode(GameMode m);
+    void respawnHilltop();
+    void update(float dt, const InputState& in);
+    void buildRenderFrame(float aspect);
+
+    // Actions (callable directly from clicks, keys, or native tests)
+    bool tryInteract();
+    bool tryClickRay(float ndcX, float ndcY);
+    bool tryUseTool();
+    bool tryToggleMount();
+    bool equipTool(ToolId t);
+    void addItem(ItemKind kind, ColorId color, uint32_t count);
+    void pushAudio(AudioEventType ev);
+    void showToast(const char* msg, float dur = 3.0f);
+
+private:
+    void updatePlayer(float dt, const InputState& in);
+    void updateAnimals(float dt);
+    void updateNpcs(float dt);
+    void updateTreesAndChests(float dt);
+    void updateDiscoveries(float dt);
+    void updateContextPrompt();
+    void resolveCollisions(Vec3& pos, float radius);
+    void openChest(Chest& c);
+    void digChest(Chest& c);
+    void collectPickup(WorldPickup& p);
+    void submitWorldVisuals();
+};
+
+const char* itemKindName(ItemKind k);
+const char* colorIdName(ColorId c);
+
+} // namespace ra

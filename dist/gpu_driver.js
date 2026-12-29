@@ -1,0 +1,486 @@
+// Thin WebGL2 driver executing render commands produced by the C++ Wasm renderer.
+export class GpuDriver {
+  constructor(canvas, wasmExports, readCStr) {
+    this.canvas = canvas;
+    this.wasm = wasmExports;
+    this.readCStr = readCStr;
+
+    const gl = canvas.getContext('webgl2', {
+      antialias: false,
+      alpha: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true
+    });
+    if (!gl) throw new Error('WebGL2 stöds inte i denna webbläsare.');
+    this.gl = gl;
+
+    // Try float/half-float HDR render target with graceful RGBA8 fallback for Firefox/Chrome compatibility
+    this.floatExt = gl.getExtension('EXT_color_buffer_float');
+    this.useHdr = !!this.floatExt;
+    this.shadowSize = 2048;
+    this.quality = 1;
+
+    this._initShaders();
+    this._initBuffers();
+    this._initShadowMap();
+    this._initSceneFbo(1280, 720);
+    this._uploadAllMeshes();
+  }
+
+  _compile(type, src, label) {
+    const gl = this.gl;
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(s);
+      console.error(`Shader error (${label}):`, log);
+      throw new Error(`Shaderfel (${label}): ${log}`);
+    }
+    return s;
+  }
+
+  _link(vsId, fsId, label) {
+    const gl = this.gl;
+    const vs = this._compile(gl.VERTEX_SHADER, this.readCStr(this.wasm.get_shader(vsId)), `${label}.vs`);
+    const fs = this._compile(gl.FRAGMENT_SHADER, this.readCStr(this.wasm.get_shader(fsId)), `${label}.fs`);
+    const p = gl.createProgram();
+    gl.attachShader(p, vs);
+    gl.attachShader(p, fs);
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(`Länkfel (${label}): ${gl.getProgramInfoLog(p)}`);
+    }
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return p;
+  }
+
+  _initShaders() {
+    const gl = this.gl;
+    this.progShadowStatic = this._link(0, 2, 'shadowStatic');
+    this.progShadowInst = this._link(1, 2, 'shadowInst');
+    this.progWorldStatic = this._link(3, 5, 'worldStatic');
+    this.progWorldInst = this._link(4, 5, 'worldInst');
+    this.progGrass = this._link(6, 7, 'grass');
+    this.progWater = this._link(8, 9, 'water');
+    this.progSky = this._link(10, 11, 'sky');
+    this.progParticle = this._link(12, 13, 'particle');
+    this.progPost = this._link(14, 15, 'post');
+
+    const getU = (p, names) => {
+      const out = {};
+      for (const n of names) out[n] = gl.getUniformLocation(p, n);
+      return out;
+    };
+    this.uShadowStatic = getU(this.progShadowStatic, ['uLightVP']);
+    this.uShadowInst = getU(this.progShadowInst, ['uLightVP']);
+    this.uWorldStatic = getU(this.progWorldStatic, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality']);
+    this.uWorldInst = getU(this.progWorldInst, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality']);
+    this.uGrass = getU(this.progGrass, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uPlayerPos', 'uTime']);
+    this.uWater = getU(this.progWater, ['uViewProj', 'uCamPos', 'uSunDir', 'uTime']);
+    this.uSky = getU(this.progSky, ['uInvViewProj', 'uCamPos', 'uSunDir', 'uTime']);
+    this.uParticle = getU(this.progParticle, ['uViewProj', 'uCamRight', 'uCamUp']);
+    this.uPost = getU(this.progPost, ['uScene', 'uDepth', 'uTexelSize', 'uWakeFade', 'uQuality']);
+  }
+
+  _initBuffers() {
+    const gl = this.gl;
+    this.instanceVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, 4096 * 80, gl.DYNAMIC_DRAW);
+
+    this.grassVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.grassVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, 30000 * 32, gl.DYNAMIC_DRAW);
+
+    this.particleVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.particleVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, 1600 * 32, gl.DYNAMIC_DRAW);
+
+    this.emptyVao = gl.createVertexArray();
+  }
+
+  _initShadowMap() {
+    const gl = this.gl;
+    this.shadowTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, this.shadowSize, this.shadowSize, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    this.shadowFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.shadowTex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  _initSceneFbo(w, h) {
+    const gl = this.gl;
+    if (this.sceneFbo) {
+      gl.deleteFramebuffer(this.sceneFbo);
+      gl.deleteTexture(this.sceneColor);
+      if (this.sceneDepthTex) gl.deleteTexture(this.sceneDepthTex);
+    }
+    this.fboW = Math.max(1, w);
+    this.fboH = Math.max(1, h);
+
+    this.sceneColor = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.sceneColor);
+    const intFmt = this.useHdr ? gl.RGBA16F : gl.RGBA8;
+    const type = this.useHdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+    gl.texImage2D(gl.TEXTURE_2D, 0, intFmt, this.fboW, this.fboH, 0, gl.RGBA, type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    this.sceneDepthTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.sceneDepthTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, this.fboW, this.fboH, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    this.sceneFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.sceneColor, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.sceneDepthTex, 0);
+
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE && this.useHdr) {
+      this.useHdr = false;
+      gl.bindTexture(gl.TEXTURE_2D, this.sceneColor);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.fboW, this.fboH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  resize(width, height, qualityScale = 1.0) {
+    const rw = Math.max(320, Math.floor(width * qualityScale));
+    const rh = Math.max(200, Math.floor(height * qualityScale));
+    if (this.canvas.width !== rw || this.canvas.height !== rh) {
+      this.canvas.width = rw;
+      this.canvas.height = rh;
+      this._initSceneFbo(rw, rh);
+    }
+    return rw / rh;
+  }
+
+  _uploadAllMeshes() {
+    const gl = this.gl;
+    const count = this.wasm.get_mesh_count();
+    this.meshes = new Array(count);
+    const mem = this.wasm.memory.buffer;
+
+    for (let id = 0; id < count; ++id) {
+      const vCount = this.wasm.get_mesh_vert_count(id);
+      const iCount = this.wasm.get_mesh_index_count(id);
+      if (vCount === 0 || iCount === 0) {
+        this.meshes[id] = null;
+        continue;
+      }
+      const vPtr = this.wasm.get_mesh_verts(id);
+      const iPtr = this.wasm.get_mesh_indices(id);
+      const verts = new Float32Array(mem, vPtr, vCount * 12);
+      const indices = new Uint32Array(mem, iPtr, iCount);
+
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+
+      const vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+
+      const ibo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+
+      // Base vertex attributes (stride 48 bytes)
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 48, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 48, 12);
+      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 48, 24);
+      gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 48, 36);
+
+      // Create instanced VAO sharing the same geometry VBO/IBO for non-terrain meshes
+      let vaoInst = null;
+      if (id >= 64 && id !== 113 && id !== 114 && id !== 116) {
+        vaoInst = gl.createVertexArray();
+        gl.bindVertexArray(vaoInst);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 48, 0);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 48, 12);
+        gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 48, 24);
+        gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 48, 36);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
+        for (let col = 0; col < 4; ++col) {
+          gl.enableVertexAttribArray(4 + col);
+          gl.vertexAttribPointer(4 + col, 4, gl.FLOAT, false, 80, col * 16);
+          gl.vertexAttribDivisor(4 + col, 1);
+        }
+        gl.enableVertexAttribArray(8);
+        gl.vertexAttribPointer(8, 4, gl.FLOAT, false, 80, 64);
+        gl.vertexAttribDivisor(8, 1);
+      }
+
+      // Grass tuft instanced VAO (mesh 113)
+      if (id === 113) {
+        vaoInst = gl.createVertexArray();
+        gl.bindVertexArray(vaoInst);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 48, 0);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 48, 12);
+        gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 48, 24);
+        gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 48, 36);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.grassVbo);
+        gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(4, 1);
+        gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, 16); gl.vertexAttribDivisor(5, 1);
+      }
+
+      // Particle quad instanced VAO (mesh 114)
+      if (id === 114) {
+        vaoInst = gl.createVertexArray();
+        gl.bindVertexArray(vaoInst);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 48, 0);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.particleVbo);
+        gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(4, 1);
+        gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, 16); gl.vertexAttribDivisor(5, 1);
+      }
+
+      this.meshes[id] = { vao, vaoInst, indexCount: iCount, vbo, ibo };
+    }
+    gl.bindVertexArray(null);
+  }
+
+  render() {
+    const gl = this.gl;
+    const mem = this.wasm.memory.buffer;
+
+    const uPtr = this.wasm.get_uniforms_ptr();
+    const uF = new Float32Array(mem, uPtr, 72);
+    const viewProj = uF.subarray(0, 16);
+    const invViewProj = uF.subarray(16, 32);
+    const lightVP = uF.subarray(32, 48);
+    const camPos = uF.subarray(48, 51);
+    const camRight = uF.subarray(52, 55);
+    const camUp = uF.subarray(56, 59);
+    const sunDir = uF.subarray(60, 63);
+    const playerPos = uF.subarray(64, 67);
+    const time = uF[68];
+    const quality = uF[70];
+    const wakeFade = uF[71];
+
+    const terrainCount = this.wasm.get_terrain_draw_count();
+    const terrainDraws = new Uint32Array(mem, this.wasm.get_terrain_draws_ptr(), terrainCount);
+
+    const batchCount = this.wasm.get_batch_count();
+    const batches = new Uint32Array(mem, this.wasm.get_batches_ptr(), batchCount * 4);
+    const instCount = this.wasm.get_instance_count();
+    const instData = new Float32Array(mem, this.wasm.get_instances_ptr(), instCount * 20);
+
+    const grassCount = this.wasm.get_grass_count();
+    const grassData = new Float32Array(mem, this.wasm.get_grass_ptr(), grassCount * 8);
+
+    const partCount = this.wasm.get_particle_count();
+    const partData = new Float32Array(mem, this.wasm.get_particles_ptr(), partCount * 8);
+
+    // Upload dynamic per-frame streams
+    if (instCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData);
+    }
+    if (grassCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.grassVbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, grassData);
+    }
+    if (partCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.particleVbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, partData);
+    }
+
+    // 1. Shadow Pass
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
+    gl.viewport(0, 0, this.shadowSize, this.shadowSize);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+
+    gl.useProgram(this.progShadowStatic);
+    gl.uniformMatrix4fv(this.uShadowStatic.uLightVP, false, lightVP);
+    for (let i = 0; i < terrainCount; ++i) {
+      const m = this.meshes[terrainDraws[i]];
+      if (!m) continue;
+      gl.bindVertexArray(m.vao);
+      gl.drawElements(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0);
+    }
+
+    gl.useProgram(this.progShadowInst);
+    gl.uniformMatrix4fv(this.uShadowInst.uLightVP, false, lightVP);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
+    for (let b = 0; b < batchCount; ++b) {
+      const meshId = batches[b * 4 + 0];
+      const start = batches[b * 4 + 1];
+      const count = batches[b * 4 + 2];
+      const castSh = batches[b * 4 + 3];
+      if (!castSh) continue;
+      const m = this.meshes[meshId];
+      if (!m || !m.vaoInst) continue;
+      gl.bindVertexArray(m.vaoInst);
+      const off = start * 80;
+      for (let col = 0; col < 4; ++col) gl.vertexAttribPointer(4 + col, 4, gl.FLOAT, false, 80, off + col * 16);
+      gl.vertexAttribPointer(8, 4, gl.FLOAT, false, 80, off + 64);
+      gl.drawElementsInstanced(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0, count);
+    }
+
+    // 2. Main Scene Pass
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
+    gl.viewport(0, 0, this.fboW, this.fboH);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    // 2a. Sky Dome
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(this.progSky);
+    gl.uniformMatrix4fv(this.uSky.uInvViewProj, false, invViewProj);
+    gl.uniform3fv(this.uSky.uCamPos, camPos);
+    gl.uniform3fv(this.uSky.uSunDir, sunDir);
+    gl.uniform1f(this.uSky.uTime, time);
+    gl.bindVertexArray(this.emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // 2b. Terrain Chunks
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.enable(gl.CULL_FACE);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
+
+    gl.useProgram(this.progWorldStatic);
+    gl.uniformMatrix4fv(this.uWorldStatic.uViewProj, false, viewProj);
+    gl.uniformMatrix4fv(this.uWorldStatic.uLightVP, false, lightVP);
+    gl.uniform1i(this.uWorldStatic.uShadowMap, 0);
+    gl.uniform3fv(this.uWorldStatic.uCamPos, camPos);
+    gl.uniform3fv(this.uWorldStatic.uSunDir, sunDir);
+    gl.uniform1f(this.uWorldStatic.uTime, time);
+    gl.uniform1f(this.uWorldStatic.uQuality, quality);
+
+    for (let i = 0; i < terrainCount; ++i) {
+      const m = this.meshes[terrainDraws[i]];
+      if (!m) continue;
+      gl.bindVertexArray(m.vao);
+      gl.drawElements(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0);
+    }
+
+    // 2c. Instanced World Objects (rocks, trees, cottages, wells, chests, knight, wildlife, NPCs)
+    gl.useProgram(this.progWorldInst);
+    gl.uniformMatrix4fv(this.uWorldInst.uViewProj, false, viewProj);
+    gl.uniformMatrix4fv(this.uWorldInst.uLightVP, false, lightVP);
+    gl.uniform1i(this.uWorldInst.uShadowMap, 0);
+    gl.uniform3fv(this.uWorldInst.uCamPos, camPos);
+    gl.uniform3fv(this.uWorldInst.uSunDir, sunDir);
+    gl.uniform1f(this.uWorldInst.uTime, time);
+    gl.uniform1f(this.uWorldInst.uQuality, quality);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
+
+    for (let b = 0; b < batchCount; ++b) {
+      const meshId = batches[b * 4 + 0];
+      const start = batches[b * 4 + 1];
+      const count = batches[b * 4 + 2];
+      const m = this.meshes[meshId];
+      if (!m || !m.vaoInst) continue;
+      gl.bindVertexArray(m.vaoInst);
+      const off = start * 80;
+      for (let col = 0; col < 4; ++col) gl.vertexAttribPointer(4 + col, 4, gl.FLOAT, false, 80, off + col * 16);
+      gl.vertexAttribPointer(8, 4, gl.FLOAT, false, 80, off + 64);
+      gl.drawElementsInstanced(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0, count);
+    }
+
+    // 2d. Swaying Tall Grass & Wildflowers (double-sided!)
+    if (grassCount > 0) {
+      const gm = this.meshes[113];
+      if (gm && gm.vaoInst) {
+        gl.disable(gl.CULL_FACE);
+        gl.useProgram(this.progGrass);
+        gl.uniformMatrix4fv(this.uGrass.uViewProj, false, viewProj);
+        gl.uniformMatrix4fv(this.uGrass.uLightVP, false, lightVP);
+        gl.uniform1i(this.uGrass.uShadowMap, 0);
+        gl.uniform3fv(this.uGrass.uCamPos, camPos);
+        gl.uniform3fv(this.uGrass.uSunDir, sunDir);
+        gl.uniform3fv(this.uGrass.uPlayerPos, playerPos);
+        gl.uniform1f(this.uGrass.uTime, time);
+        gl.bindVertexArray(gm.vaoInst);
+        gl.drawElementsInstanced(gl.TRIANGLES, gm.indexCount, gl.UNSIGNED_INT, 0, grassCount);
+      }
+    }
+
+    // 2e. Animated Water Streams, Marsh, Lagoon & Waterfall
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(this.progWater);
+    gl.uniformMatrix4fv(this.uWater.uViewProj, false, viewProj);
+    gl.uniform3fv(this.uWater.uCamPos, camPos);
+    gl.uniform3fv(this.uWater.uSunDir, sunDir);
+    gl.uniform1f(this.uWater.uTime, time);
+    for (const wid of [64, 65, 66, 67, 116]) {
+      const wm = this.meshes[wid];
+      if (!wm) continue;
+      gl.bindVertexArray(wm.vao);
+      gl.drawElements(gl.TRIANGLES, wm.indexCount, gl.UNSIGNED_INT, 0);
+    }
+
+    // 2f. Soft Particles, Valley Mist, Chimney Smoke, Waterfall Spray & Sparkles
+    if (partCount > 0) {
+      const pm = this.meshes[114];
+      if (pm && pm.vaoInst) {
+        gl.useProgram(this.progParticle);
+        gl.uniformMatrix4fv(this.uParticle.uViewProj, false, viewProj);
+        gl.uniform3fv(this.uParticle.uCamRight, camRight);
+        gl.uniform3fv(this.uParticle.uCamUp, camUp);
+        gl.bindVertexArray(pm.vaoInst);
+        gl.drawElementsInstanced(gl.TRIANGLES, pm.indexCount, gl.UNSIGNED_INT, 0, partCount);
+      }
+    }
+
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+
+    // 3. Post-Process SSAO + ACES Tone Mapping & Bloom Pass
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.fboW, this.fboH);
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(this.progPost);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.sceneColor);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.sceneDepthTex);
+    gl.uniform1i(this.uPost.uScene, 0);
+    gl.uniform1i(this.uPost.uDepth, 1);
+    gl.uniform2f(this.uPost.uTexelSize, 1.0 / this.fboW, 1.0 / this.fboH);
+    gl.uniform1f(this.uPost.uWakeFade, wakeFade);
+    gl.uniform1f(this.uPost.uQuality, quality);
+    gl.bindVertexArray(this.emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+}

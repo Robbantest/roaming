@@ -1,0 +1,109 @@
+#pragma once
+#include "core.hpp"
+#include "math.hpp"
+#include "world_gen.hpp"
+
+namespace ra {
+
+struct Vertex {
+    float px, py, pz;
+    float nx, ny, nz;
+    float r, g, b;
+    float matType;
+    float windWeight;
+    float ao;
+};
+static_assert(sizeof(Vertex) == 48, "Vertex must be 48 bytes");
+
+enum MeshId : uint16_t {
+    MESH_TERRAIN_START = 0, // 64 terrain chunks: 0..63
+    MESH_WATER_RIVER = 64,
+    MESH_WATER_MARSH = 65,
+    MESH_WATER_LAGOON = 66,
+    MESH_WATERFALL = 67,
+
+    MESH_ROCK_0 = 68,
+    MESH_ROCK_1 = 69,
+    MESH_ROCK_2 = 70,
+
+    MESH_TREE_PINE = 71,
+    MESH_TREE_OAK = 72,
+    MESH_TREE_HERO_OAK = 73,
+    MESH_STUMP = 74,
+
+    MESH_COTTAGE = 75,
+    MESH_MILL_CABIN = 76,
+    MESH_WELL = 77,
+    MESH_BRIDGE_WOOD = 78,
+    MESH_BRIDGE_STONE = 79,
+    MESH_RUIN_PILLAR = 80,
+    MESH_RUIN_ARCH = 81,
+    MESH_MINE_ENTRANCE = 82,
+    MESH_STONE_ARCH = 83,
+    MESH_LANTERN_POST = 84,
+    MESH_CHOPPING_BLOCK = 85,
+    MESH_SHRINE_CAIRN = 86,
+    MESH_FENCE = 87,
+
+    MESH_CHEST_BASE = 88,
+    MESH_CHEST_LID = 89,
+    MESH_DIRT_MOUND = 90,
+
+    // Knight articulated parts (NO backpack!)
+    MESH_KNIGHT_TORSO = 91,
+    MESH_KNIGHT_HEAD = 92,
+    MESH_KNIGHT_ARM = 93,
+    MESH_KNIGHT_LEG = 94,
+
+    // Tools
+    MESH_TOOL_SWORD = 95,
+    MESH_TOOL_AXE = 96,
+    MESH_TOOL_MUG_EMPTY = 97,
+    MESH_TOOL_MUG_WATER = 98,
+
+    // Animals (articulated)
+    MESH_HORSE_BODY = 99,
+    MESH_HORSE_LEG = 100,
+    MESH_WOLF_BODY = 101,
+    MESH_WOLF_LEG = 102,
+    MESH_BEAR_BODY = 103,
+    MESH_BEAR_LEG = 104,
+    MESH_FROG = 105,
+    MESH_BUTTERFLY_BODY = 106,
+    MESH_BUTTERFLY_WING_L = 107,
+    MESH_BUTTERFLY_WING_R = 108,
+
+    // Friendly NPCs (body + separate waving arm)
+    MESH_GNOME_BODY = 109,
+    MESH_HUMAN_BODY = 110,
+    MESH_TROLL_BODY = 111,
+    MESH_NPC_ARM = 112,
+
+    // Special meshes
+    MESH_GRASS_TUFT = 113,
+    MESH_UNIT_QUAD = 114,
+    MESH_CRYSTAL_CLUSTER = 115,
+    MESH_UPDRAFT = 116,
+    MESH_ANCIENT_RELIC = 117,
+    MESH_BUSH = 118,
+
+    MESH_COUNT = 119
+};
+
+struct MeshData {
+    Vertex* verts = nullptr;
+    uint32_t* indices = nullptr;
+    uint32_t vertCount = 0;
+    uint32_t indexCount = 0;
+    Vec3 boundCenter;
+    float boundRadius = 1.0f;
+};
+
+struct MeshLibrary {
+    MeshData meshes[MESH_COUNT];
+    uint32_t count = MESH_COUNT;
+};
+
+void buildAllMeshes(MeshLibrary& lib, Arena& arena);
+
+} // namespace ra

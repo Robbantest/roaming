@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Riddarens Äventyr</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='24' font-size='24'>⚔️</text></svg>" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="gl-canvas"></canvas>
+
+  <!-- Main Menu overlaying live sunlit 3D valley -->
+  <div id="main-menu" class="overlay menu-backdrop">
+    <div class="menu-card">
+      <div class="title-ornament">✦</div>
+      <h1>Riddarens Äventyr</h1>
+      <p class="subtitle">Utforska dalar, berg, skogar och gömda skatter</p>
+      <div class="menu-buttons">
+        <button id="btn-start" class="btn primary">Börja äventyret</button>
+        <button id="btn-main-controls" class="btn">Kontroller &amp; Inställningar</button>
+        <button id="btn-main-graphics" class="btn">Grafik &amp; Prestanda</button>
+      </div>
+      <div class="hint-row">Tryck <kbd>Esc</kbd> eller <kbd>Start</kbd> när som helst för pausmeny</div>
+    </div>
+  </div>
+
+  <!-- Pause Menu -->
+  <div id="pause-menu" class="overlay hidden">
+    <div class="menu-card compact">
+      <h2>Pausmeny</h2>
+      <div class="menu-buttons">
+        <button id="btn-resume" class="btn primary">Fortsätt</button>
+        <button id="btn-pause-controls" class="btn">Kontroller &amp; Inställningar</button>
+        <button id="btn-pause-graphics" class="btn">Grafik &amp; Prestanda</button>
+        <button id="btn-pause-zones" class="btn">Upptäckter (<span id="pause-zones-count">1/14</span>)</button>
+        <button id="btn-respawn" class="btn">Återvänd till Solängskullen</button>
+        <button id="btn-to-main" class="btn subtle">Huvudmeny</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Controls & Rebinding Modal -->
+  <div id="controls-modal" class="overlay hidden">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h2>Kontroller &amp; Inställningar</h2>
+        <button id="btn-close-controls" class="icon-btn" aria-label="Stäng">✕</button>
+      </div>
+      <p class="modal-sub">Klicka på valfri knapp för att ändra bindning. Aktiv enhet: <strong id="active-device">Tangentbord &amp; Mus</strong></p>
+
+      <div class="settings-row">
+        <label>Muskänslighet <span id="val-mouse-sens">1.0</span>
+          <input id="opt-mouse-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
+        </label>
+        <label>Kontrollkänslighet <span id="val-pad-sens">1.0</span>
+          <input id="opt-pad-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
+        </label>
+        <label class="checkbox-label">
+          <input id="opt-invert-y" type="checkbox" /> Invertera Y-axel
+        </label>
+        <label class="checkbox-label">
+          <input id="opt-mute" type="checkbox" /> Ljud av
+        </label>
+      </div>
+
+      <div class="rebind-table-wrap">
+        <table class="rebind-table">
+          <thead>
+            <tr><th>Handling</th><th>Tangentbord / Mus</th><th>Kontroll</th></tr>
+          </thead>
+          <tbody id="rebind-tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="modal-foot">
+        <button id="btn-reset-controls" class="btn subtle">Återställ standard</button>
+        <button id="btn-save-controls" class="btn primary">Klar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Graphics Modal -->
+  <div id="graphics-modal" class="overlay hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Grafik &amp; Prestanda</h2>
+        <button id="btn-close-graphics" class="icon-btn">✕</button>
+      </div>
+      <p class="modal-sub">Anpassa grästäthet, skuggor och upplösningsskala för Firefox och Chrome.</p>
+      <div class="quality-grid">
+        <button data-quality="0" class="btn quality-opt"><strong>Låg</strong><span>Maximal FPS</span></button>
+        <button data-quality="1" class="btn quality-opt active"><strong>Medel</strong><span>Balanserad</span></button>
+        <button data-quality="2" class="btn quality-opt"><strong>Hög</strong><span>Extra tätt gräs</span></button>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-done-graphics" class="btn primary">Klar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Discovery List Modal -->
+  <div id="zones-modal" class="overlay hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Upptäckta områden</h2>
+        <button id="btn-close-zones" class="icon-btn">✕</button>
+      </div>
+      <div id="zones-list" class="zones-list"></div>
+      <div class="modal-foot">
+        <button id="btn-done-zones" class="btn primary">Klar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unlimited Stacking Backpack / Ryggsäck Modal -->
+  <div id="bag-modal" class="overlay hidden">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <div>
+          <h2>Ryggsäck</h2>
+          <p class="modal-sub">Obegränsad plats — likadana och enfärgade saker stackas automatiskt.</p>
+        </div>
+        <button id="btn-close-bag" class="icon-btn">✕</button>
+      </div>
+      <div id="bag-grid" class="bag-grid"></div>
+      <div class="modal-foot">
+        <span class="bag-stat" id="bag-stats">0 föremål</span>
+        <button id="btn-done-bag" class="btn primary">Stäng (<kbd>B</kbd>)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Minimal Painterly In-Game HUD -->
+  <div id="hud" class="hidden">
+    <div class="hud-top">
+      <div class="zone-pill">
+        <span id="hud-zone-name">Solängskullen</span>
+        <span class="zone-counter" id="hud-zone-count">1/14</span>
+      </div>
+      <div class="hud-fps" id="hud-fps">60 FPS</div>
+    </div>
+
+    <div id="discovery-banner" class="discovery-banner hidden">
+      <div class="disc-kicker">Nytt område upptäckt</div>
+      <div id="disc-name" class="disc-name"></div>
+      <div id="disc-sub" class="disc-sub"></div>
+    </div>
+
+    <div id="npc-bubble" class="npc-bubble hidden">
+      <strong id="npc-name"></strong>
+      <span id="npc-text"></span>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <div id="prompt" class="prompt hidden">
+      <kbd id="prompt-key">E</kbd>
+      <span id="prompt-text"></span>
+    </div>
+
+    <div class="hud-bottom-left">
+      <div class="tool-bar">
+        <button id="slot-sword" class="tool-slot locked" data-tool="1">
+          <span class="slot-key">1</span>
+          <span class="slot-icon">⚔️</span>
+          <span class="slot-name">Svärd</span>
+        </button>
+        <button id="slot-axe" class="tool-slot locked" data-tool="2">
+          <span class="slot-key">2</span>
+          <span class="slot-icon">🪓</span>
+          <span class="slot-name">Yxa</span>
+        </button>
+        <button id="slot-mug" class="tool-slot locked" data-tool="3">
+          <span class="slot-key">3</span>
+          <span class="slot-icon" id="mug-icon">🍺</span>
+          <span class="slot-name" id="mug-label">Mugg</span>
+        </button>
+      </div>
+      <div class="speed-pill" id="speed-pill">
+        <span>Hastighet</span>
+        <strong id="speed-val">100</strong>
+        <span id="speed-bonus" class="bonus hidden">+60</span>
+      </div>
+    </div>
+
+    <div class="hud-bottom-right">
+      <button id="btn-open-bag" class="bag-btn">
+        <span>🎒</span>
+        <span>Ryggsäck</span>
+        <span id="bag-badge" class="badge">0</span>
+        <kbd>B</kbd>
+      </button>
+      <button id="btn-orbit-hint" class="mini-hint" title="Lås mus för fri kamera">
+        Högerdra / Klicka för kamera • Esc: Meny
+      </button>
+    </div>
+  </div>
+
+  <div id="error-box" class="error-box hidden"></div>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>

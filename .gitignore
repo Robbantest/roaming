@@ -1,0 +1,5 @@
+dist/.obj/
+dist/test_native
+*.o
+.DS_Store
+__pycache__/

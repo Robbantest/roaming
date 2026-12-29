@@ -1,0 +1,442 @@
+import { GpuDriver } from './gpu_driver.js';
+import { InputManager, prettyKey, prettyPad } from './input.js';
+import { SoundEngine } from './audio.js';
+
+const COLOR_HEX = {
+  0: '#94a3b8', 1: '#ef4444', 2: '#3b82f6', 3: '#22c55e', 4: '#a855f7',
+  5: '#eab308', 6: '#06b6d4', 7: '#ec4899', 8: '#92400e', 9: '#cbd5e1'
+};
+const ITEM_ICON = {
+  1: '💎', 2: '🌲', 3: '💍', 4: '✨', 5: '⚔️', 6: '🪓', 7: '🍺'
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showError(err) {
+  const box = $('error-box');
+  const header = err?.name && err?.message ? `${err.name}: ${err.message}` : String(err);
+  const stack = err?.stack ? String(err.stack) : '';
+  let text = stack && stack.startsWith(header) ? stack : (stack ? `${header}\n${stack}` : header);
+  const isBlob = location.protocol === 'blob:';
+  if (/csp|content security policy|wasm|unsafe-eval|compileerror/i.test(header) || (isBlob && /boot@/i.test(stack))) {
+    text += '\n\nTips: Förhandsvisningen i chatten blockerar WebAssembly av säkerhetsskäl (CSP). Ladda ner riddarens_aventyr_standalone.html och öppna den direkt i Firefox eller Chrome (eller kör via webbserver/GitHub Pages).';
+  }
+  box.textContent = 'Kunde inte starta spelet:\n' + text;
+  box.classList.remove('hidden');
+  console.error(err);
+}
+
+async function loadWasmBytes() {
+  if (window.__WASM_BASE64__) {
+    const bin = atob(window.__WASM_BASE64__);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; ++i) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  const resp = await fetch('game.wasm');
+  if (!resp.ok) throw new Error(`HTTP ${resp.status} när game.wasm hämtades`);
+  return new Uint8Array(await resp.arrayBuffer());
+}
+
+function makeCStrReader(wasm) {
+  const dec = new TextDecoder('utf-8');
+  return (ptr) => {
+    if (!ptr) return '';
+    const bytes = new Uint8Array(wasm.memory.buffer);
+    let end = ptr;
+    while (end < bytes.length && bytes[end] !== 0) ++end;
+    return dec.decode(bytes.subarray(ptr, end));
+  };
+}
+
+function readFixedCStr(bytes, offset, maxLen) {
+  let end = offset;
+  const limit = offset + maxLen;
+  while (end < limit && bytes[end] !== 0) ++end;
+  return new TextDecoder('utf-8').decode(bytes.subarray(offset, end));
+}
+
+async function boot() {
+  const canvas = $('gl-canvas');
+  const wasmBytes = await loadWasmBytes();
+  const { instance } = await WebAssembly.instantiate(wasmBytes, { env: {} });
+  const wasm = instance.exports;
+  const readCStr = makeCStrReader(wasm);
+
+  wasm.game_init();
+
+  const gpu = new GpuDriver(canvas, wasm, readCStr);
+  const sound = new SoundEngine();
+
+  let quality = 1;
+  let mode = 0; // 0=main, 1=wakeup, 2=playing, 3=paused
+  let bagOpen = false;
+  let modalOpen = null; // 'controls' | 'graphics' | 'zones' | null
+  let returnToMenu = 'main';
+
+  const setQuality = (q) => {
+    quality = q;
+    wasm.game_set_quality(q);
+    document.querySelectorAll('.quality-opt').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.quality) === q);
+    });
+  };
+
+  const syncOverlays = () => {
+    $('main-menu').classList.toggle('hidden', mode !== 0 || modalOpen !== null);
+    $('pause-menu').classList.toggle('hidden', mode !== 3 || modalOpen !== null);
+    $('controls-modal').classList.toggle('hidden', modalOpen !== 'controls');
+    $('graphics-modal').classList.toggle('hidden', modalOpen !== 'graphics');
+    $('zones-modal').classList.toggle('hidden', modalOpen !== 'zones');
+    $('bag-modal').classList.toggle('hidden', !bagOpen);
+    $('hud').classList.toggle('hidden', mode === 0 || mode === 3);
+  };
+
+  const renderBag = () => {
+    const grid = $('bag-grid');
+    grid.innerHTML = '';
+    const count = wasm.get_bag_count();
+    const ptr = wasm.get_bag_ptr();
+    const view = new DataView(wasm.memory.buffer, ptr, count * 8);
+    let total = 0;
+
+    if (count === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'bag-empty';
+      empty.textContent = 'Ryggsäcken är tom ännu. Leta efter gömda skattkistor och verktyg!';
+      grid.appendChild(empty);
+    } else {
+      for (let i = 0; i < count; ++i) {
+        const kind = view.getUint8(i * 8 + 0);
+        const col = view.getUint8(i * 8 + 1);
+        const flags = view.getUint16(i * 8 + 2, true);
+        const stack = view.getUint32(i * 8 + 4, true);
+        total += stack;
+
+        const el = document.createElement('div');
+        el.className = 'bag-slot';
+        const name = readCStr(wasm.get_item_name(kind));
+        const colName = readCStr(wasm.get_color_name(col));
+        const hex = COLOR_HEX[col] || '#94a3b8';
+        const icon = ITEM_ICON[kind] || '✨';
+        let sub = colName;
+        if (kind === 7) sub = (flags & 1) ? 'Fylld med vatten' : 'Tom (fyll vid brunn)';
+
+        el.innerHTML = `
+          <span class="stack-count">×${stack}</span>
+          <div class="item-orb" style="background: radial-gradient(circle at 30% 30%, #ffffff88, ${hex});">${icon}</div>
+          <div class="item-name">${name}</div>
+          <div class="item-color">${sub}</div>
+        `;
+        if (kind === 5 || kind === 6 || kind === 7) {
+          el.title = 'Klicka för att utrusta';
+          el.addEventListener('click', () => {
+            const toolId = kind === 5 ? 1 : (kind === 6 ? 2 : 3);
+            wasm.game_equip_tool(toolId);
+            bagOpen = false;
+            syncOverlays();
+          });
+        }
+        grid.appendChild(el);
+      }
+    }
+    $('bag-stats').textContent = `${count} olika högar • ${total} föremål totalt (obegränsat)`;
+  };
+
+  const renderZones = () => {
+    const list = $('zones-list');
+    list.innerHTML = '';
+    const n = wasm.get_zone_count();
+    for (let i = 0; i < n; ++i) {
+      const found = !!wasm.get_zone_discovered(i);
+      const item = document.createElement('div');
+      item.className = `zone-item ${found ? 'found' : ''}`;
+      item.innerHTML = found
+        ? `✓ <strong>${readCStr(wasm.get_zone_name(i))}</strong><small>${readCStr(wasm.get_zone_subtitle(i))}</small>`
+        : `• <strong>Oupptäckt område</strong><small>Utforska världen för att hitta platsen</small>`;
+      list.appendChild(item);
+    }
+  };
+
+  const renderRebindTable = () => {
+    const tbody = $('rebind-tbody');
+    tbody.innerHTML = '';
+    for (const [action, b] of Object.entries(input.bindings)) {
+      const tr = document.createElement('tr');
+      const keyBtn = document.createElement('button');
+      keyBtn.className = 'bind-btn';
+      keyBtn.textContent = prettyKey(b.key);
+      keyBtn.addEventListener('click', () => {
+        document.querySelectorAll('.bind-btn.listening').forEach((x) => x.classList.remove('listening'));
+        keyBtn.classList.add('listening');
+        keyBtn.textContent = 'Tryck tangent...';
+        input.startRebind(action, 'key', () => renderRebindTable());
+      });
+
+      const padBtn = document.createElement('button');
+      padBtn.className = 'bind-btn';
+      padBtn.textContent = prettyPad(b.pad);
+      padBtn.addEventListener('click', () => {
+        document.querySelectorAll('.bind-btn.listening').forEach((x) => x.classList.remove('listening'));
+        padBtn.classList.add('listening');
+        padBtn.textContent = 'Tryck knapp...';
+        input.startRebind(action, 'pad', () => renderRebindTable());
+      });
+
+      tr.innerHTML = `<td>${b.label}</td><td></td><td></td>`;
+      tr.children[1].appendChild(keyBtn);
+      tr.children[2].appendChild(padBtn);
+      tbody.appendChild(tr);
+    }
+  };
+
+  const togglePause = () => {
+    sound.unlock();
+    if (input.rebindTarget) {
+      input.cancelRebind();
+      renderRebindTable();
+      return;
+    }
+    if (modalOpen) {
+      modalOpen = null;
+      syncOverlays();
+      return;
+    }
+    if (bagOpen) {
+      bagOpen = false;
+      syncOverlays();
+      return;
+    }
+    if (mode === 2 || mode === 1) {
+      mode = 3;
+      wasm.game_set_mode(3);
+      if (document.pointerLockElement === canvas) document.exitPointerLock();
+      syncOverlays();
+    } else if (mode === 3) {
+      mode = 2;
+      wasm.game_set_mode(2);
+      syncOverlays();
+    }
+  };
+
+  const toggleBag = () => {
+    if (mode !== 2 || modalOpen) return;
+    sound.unlock();
+    bagOpen = !bagOpen;
+    if (bagOpen) {
+      if (document.pointerLockElement === canvas) document.exitPointerLock();
+      renderBag();
+    }
+    syncOverlays();
+  };
+
+  const input = new InputManager(canvas, {
+    onPauseToggle: togglePause,
+    onBagToggle: toggleBag,
+    onEquipTool: (t) => wasm.game_equip_tool(t),
+    onClickRay: (ndcX, ndcY) => {
+      sound.unlock();
+      if (mode === 2 && !bagOpen && !modalOpen) {
+        wasm.game_click_ray(ndcX, ndcY);
+      }
+    }
+  });
+
+  // UI Button wiring
+  $('btn-start').addEventListener('click', () => {
+    sound.unlock();
+    wasm.game_start_new();
+    mode = 1;
+    bagOpen = false;
+    modalOpen = null;
+    syncOverlays();
+  });
+  $('btn-resume').addEventListener('click', () => {
+    sound.unlock();
+    mode = 2;
+    wasm.game_set_mode(2);
+    syncOverlays();
+  });
+  $('btn-main-controls').addEventListener('click', () => { returnToMenu = 'main'; modalOpen = 'controls'; renderRebindTable(); syncOverlays(); });
+  $('btn-pause-controls').addEventListener('click', () => { returnToMenu = 'pause'; modalOpen = 'controls'; renderRebindTable(); syncOverlays(); });
+  $('btn-close-controls').addEventListener('click', () => { input.cancelRebind(); modalOpen = null; syncOverlays(); });
+  $('btn-save-controls').addEventListener('click', () => { input.cancelRebind(); modalOpen = null; syncOverlays(); });
+  $('btn-reset-controls').addEventListener('click', () => { input.resetDefaults(); renderRebindTable(); });
+
+  $('opt-mouse-sens').addEventListener('input', (e) => {
+    input.settings.mouseSens = Number(e.target.value);
+    $('val-mouse-sens').textContent = input.settings.mouseSens.toFixed(1);
+    input.save();
+  });
+  $('opt-pad-sens').addEventListener('input', (e) => {
+    input.settings.padSens = Number(e.target.value);
+    $('val-pad-sens').textContent = input.settings.padSens.toFixed(1);
+    input.save();
+  });
+  $('opt-invert-y').addEventListener('change', (e) => { input.settings.invertY = e.target.checked; input.save(); });
+  $('opt-mute').addEventListener('change', (e) => { sound.unlock(); sound.setMuted(e.target.checked); });
+
+  $('btn-main-graphics').addEventListener('click', () => { modalOpen = 'graphics'; syncOverlays(); });
+  $('btn-pause-graphics').addEventListener('click', () => { modalOpen = 'graphics'; syncOverlays(); });
+  $('btn-close-graphics').addEventListener('click', () => { modalOpen = null; syncOverlays(); });
+  $('btn-done-graphics').addEventListener('click', () => { modalOpen = null; syncOverlays(); });
+  document.querySelectorAll('.quality-opt').forEach((btn) => {
+    btn.addEventListener('click', () => setQuality(Number(btn.dataset.quality)));
+  });
+
+  $('btn-pause-zones').addEventListener('click', () => { renderZones(); modalOpen = 'zones'; syncOverlays(); });
+  $('btn-close-zones').addEventListener('click', () => { modalOpen = null; syncOverlays(); });
+  $('btn-done-zones').addEventListener('click', () => { modalOpen = null; syncOverlays(); });
+
+  $('btn-respawn').addEventListener('click', () => {
+    wasm.game_respawn_hilltop();
+    mode = 2;
+    wasm.game_set_mode(2);
+    syncOverlays();
+  });
+  $('btn-to-main').addEventListener('click', () => {
+    mode = 0;
+    wasm.game_set_mode(0);
+    syncOverlays();
+  });
+
+  $('btn-open-bag').addEventListener('click', toggleBag);
+  $('btn-close-bag').addEventListener('click', () => { bagOpen = false; syncOverlays(); });
+  $('btn-done-bag').addEventListener('click', () => { bagOpen = false; syncOverlays(); });
+
+  document.querySelectorAll('.tool-slot').forEach((el) => {
+    el.addEventListener('click', () => { wasm.game_equip_tool(Number(el.dataset.tool)); });
+  });
+
+  $('btn-orbit-hint').addEventListener('click', () => {
+    if (canvas.requestPointerLock) canvas.requestPointerLock();
+  });
+
+  // Sync control sliders with loaded values
+  $('opt-mouse-sens').value = input.settings.mouseSens;
+  $('val-mouse-sens').textContent = input.settings.mouseSens.toFixed(1);
+  $('opt-pad-sens').value = input.settings.padSens;
+  $('val-pad-sens').textContent = input.settings.padSens.toFixed(1);
+  $('opt-invert-y').checked = input.settings.invertY;
+
+  setQuality(1);
+  syncOverlays();
+
+  // Main animation loop
+  let lastT = performance.now();
+  let fpsFrames = 0;
+  let fpsAcc = 0;
+
+  const updateHudFromWasm = () => {
+    const ptr = wasm.get_hud_ptr();
+    const dv = new DataView(wasm.memory.buffer, ptr, 320);
+    const bytes = new Uint8Array(wasm.memory.buffer);
+    mode = dv.getUint32(0, true);
+    const eqTool = dv.getUint32(4, true);
+    const hasSword = !!dv.getUint32(8, true);
+    const hasAxe = !!dv.getUint32(12, true);
+    const hasMug = !!dv.getUint32(16, true);
+    const mugFilled = !!dv.getUint32(20, true);
+    const moveSpeed = dv.getUint32(32, true);
+    const speedBonus = dv.getUint32(36, true);
+    const discCount = dv.getUint32(40, true);
+    const totalZones = dv.getUint32(44, true);
+    const curZone = dv.getUint32(48, true);
+    const bagTotal = dv.getUint32(56, true);
+    const promptKind = dv.getUint32(60, true);
+    const discTimer = dv.getFloat32(92, true);
+    const discZone = dv.getUint32(96, true);
+    const npcTimer = dv.getFloat32(100, true);
+    const npcIdx = dv.getUint32(104, true);
+    const toastTimer = dv.getFloat32(108, true);
+
+    const promptText = readFixedCStr(bytes, ptr + 112, 96);
+    const toastText = readFixedCStr(bytes, ptr + 208, 112);
+
+    $('hud-zone-name').textContent = readCStr(wasm.get_zone_name(curZone));
+    $('hud-zone-count').textContent = `${discCount}/${totalZones}`;
+    $('pause-zones-count').textContent = `${discCount}/${totalZones}`;
+    $('bag-badge').textContent = bagTotal;
+    $('active-device').textContent = input.activeDevice;
+
+    $('slot-sword').classList.toggle('locked', !hasSword);
+    $('slot-sword').classList.toggle('equipped', eqTool === 1);
+    $('slot-axe').classList.toggle('locked', !hasAxe);
+    $('slot-axe').classList.toggle('equipped', eqTool === 2);
+    $('slot-mug').classList.toggle('locked', !hasMug);
+    $('slot-mug').classList.toggle('equipped', eqTool === 3);
+    $('mug-label').textContent = hasMug ? (mugFilled ? 'Fylld' : 'Tom') : 'Mugg';
+    $('mug-icon').textContent = mugFilled ? '💧' : '🍺';
+
+    $('speed-val').textContent = moveSpeed;
+    $('speed-bonus').classList.toggle('hidden', speedBonus === 0);
+
+    const banner = $('discovery-banner');
+    banner.classList.toggle('hidden', discTimer <= 0);
+    if (discTimer > 0) {
+      $('disc-name').textContent = readCStr(wasm.get_zone_name(discZone));
+      $('disc-sub').textContent = readCStr(wasm.get_zone_subtitle(discZone));
+    }
+
+    const nb = $('npc-bubble');
+    nb.classList.toggle('hidden', npcTimer <= 0);
+    if (npcTimer > 0) {
+      $('npc-name').textContent = readCStr(wasm.get_npc_name(npcIdx)) + ':';
+      $('npc-text').textContent = readCStr(wasm.get_npc_greeting(npcIdx));
+    }
+
+    const tEl = $('toast');
+    tEl.classList.toggle('hidden', toastTimer <= 0 || !toastText);
+    if (toastTimer > 0) tEl.textContent = toastText;
+
+    const pEl = $('prompt');
+    pEl.classList.toggle('hidden', promptKind === 0 || !promptText || bagOpen || modalOpen);
+    if (promptKind > 0) {
+      $('prompt-key').textContent = promptKind === 4 ? prettyKey(input.bindings.mount.key) : (promptKind === 5 ? prettyKey(input.bindings.useTool.key) : prettyKey(input.bindings.interact.key));
+      $('prompt-text').textContent = promptText;
+    }
+
+    syncOverlays();
+  };
+
+  const frame = (now) => {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
+    lastT = now;
+
+    const qScale = quality === 0 ? 0.72 : (quality === 1 ? 0.90 : Math.min(window.devicePixelRatio || 1, 1.25));
+    const aspect = gpu.resize(window.innerWidth, window.innerHeight, qScale);
+
+    const inState = (bagOpen || modalOpen) ? { moveX:0, moveZ:0, lookDX:0, lookDY:0, zoomDelta:0, jump:0, sprint:0, interact:0, useTool:0, mount:0, cycleTool:0 } : input.sample(dt);
+
+    wasm.game_set_input(
+      inState.moveX, inState.moveZ, inState.lookDX, inState.lookDY, inState.zoomDelta,
+      inState.jump, inState.sprint, inState.interact, inState.useTool, inState.mount, inState.cycleTool
+    );
+    wasm.game_update(dt);
+    wasm.game_render(aspect);
+    gpu.render();
+
+    // Drain procedural audio events from Wasm
+    const evCount = wasm.get_audio_event_count();
+    if (evCount > 0) {
+      const evs = new Uint32Array(wasm.memory.buffer, wasm.get_audio_events_ptr(), evCount);
+      for (let i = 0; i < evCount; ++i) sound.play(evs[i]);
+    }
+
+    updateHudFromWasm();
+
+    fpsFrames++;
+    fpsAcc += dt;
+    if (fpsAcc >= 0.45) {
+      $('hud-fps').textContent = `${Math.round(fpsFrames / fpsAcc)} FPS`;
+      fpsFrames = 0;
+      fpsAcc = 0;
+    }
+
+    requestAnimationFrame(frame);
+  };
+
+  requestAnimationFrame(frame);
+}
+
+boot().catch(showError);

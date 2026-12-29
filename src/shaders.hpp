@@ -1,0 +1,771 @@
+#pragma once
+
+namespace ra::shaders {
+
+// Shared GLSL ES 3.00 shaders embedded directly inside the C++ Wasm module.
+
+static const char* kShadowStaticVS = R"GLSL(#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+uniform mat4 uLightVP;
+void main() {
+    gl_Position = uLightVP * vec4(aPos, 1.0);
+}
+)GLSL";
+
+static const char* kShadowInstancedVS = R"GLSL(#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=4) in vec4 aM0;
+layout(location=5) in vec4 aM1;
+layout(location=6) in vec4 aM2;
+layout(location=7) in vec4 aM3;
+uniform mat4 uLightVP;
+void main() {
+    mat4 model = mat4(aM0, aM1, aM2, aM3);
+    gl_Position = uLightVP * model * vec4(aPos, 1.0);
+}
+)GLSL";
+
+static const char* kShadowFS = R"GLSL(#version 300 es
+precision highp float;
+void main() {}
+)GLSL";
+
+static const char* kWorldStaticVS = R"GLSL(#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in vec3 aCol;
+layout(location=3) in vec3 aMeta; // matType, windWeight, ao
+
+uniform mat4 uViewProj;
+uniform mat4 uLightVP;
+uniform float uTime;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec3 vColor;
+out vec3 vMeta;
+out vec4 vShadowPos;
+
+void main() {
+    vWorldPos = aPos;
+    vNormal = normalize(aNorm);
+    vColor = aCol;
+    vMeta = aMeta;
+    vShadowPos = uLightVP * vec4(aPos + vNormal * 0.14, 1.0);
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+}
+)GLSL";
+
+static const char* kWorldInstancedVS = R"GLSL(#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in vec3 aCol;
+layout(location=3) in vec3 aMeta;
+layout(location=4) in vec4 aM0;
+layout(location=5) in vec4 aM1;
+layout(location=6) in vec4 aM2;
+layout(location=7) in vec4 aM3;
+layout(location=8) in vec4 aTint; // rgb tint multiplier, a = additive shimmer/emissive boost
+
+uniform mat4 uViewProj;
+uniform mat4 uLightVP;
+uniform float uTime;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec3 vColor;
+out vec3 vMeta;
+out vec4 vShadowPos;
+
+void main() {
+    mat4 model = mat4(aM0, aM1, aM2, aM3);
+    vec4 wp = model * vec4(aPos, 1.0);
+
+    // Subtle organic foliage sway driven by windWeight
+    if (aMeta.y > 0.01) {
+        float phase = wp.x * 0.35 + wp.z * 0.28;
+        float sway = sin(uTime * 1.65 + phase) * 0.16 + sin(uTime * 2.9 + phase * 1.7) * 0.05;
+        wp.x += sway * aMeta.y;
+        wp.z += cos(uTime * 1.35 + phase * 0.8) * 0.08 * aMeta.y;
+    }
+
+    vec3 wn = normalize(mat3(model) * aNorm);
+    vWorldPos = wp.xyz;
+    vNormal = wn;
+    vColor = aCol * aTint.rgb;
+    vMeta = vec3(aMeta.x, aTint.a, aMeta.z);
+    vShadowPos = uLightVP * vec4(wp.xyz + wn * 0.12, 1.0);
+    gl_Position = uViewProj * wp;
+}
+)GLSL";
+
+static const char* kWorldFS = R"GLSL(#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec3 vColor;
+in vec3 vMeta; // matType, shimmer, ao
+in vec4 vShadowPos;
+
+uniform sampler2D uShadowMap;
+uniform vec3 uCamPos;
+uniform vec3 uSunDir;
+uniform float uTime;
+uniform float uQuality;
+
+out vec4 fragColor;
+
+float hash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float noise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
+    float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
+    float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+    float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float sampleShadow(vec4 sp) {
+    vec3 proj = sp.xyz / max(sp.w, 0.0001);
+    proj = proj * 0.5 + 0.5;
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
+        return 1.0;
+    }
+    float bias = 0.0018;
+    float sum = 0.0;
+    vec2 texel = vec2(1.0 / 2048.0);
+    sum += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2(-0.8, -0.8)).r) ? 1.0 : 0.0;
+    sum += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2( 0.8, -0.8)).r) ? 1.0 : 0.0;
+    sum += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2(-0.8,  0.8)).r) ? 1.0 : 0.0;
+    sum += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2( 0.8,  0.8)).r) ? 1.0 : 0.0;
+    return sum * 0.25;
+}
+
+void main() {
+    vec3 N = normalize(vNormal);
+    vec3 V = normalize(uCamPos - vWorldPos);
+    vec3 L = normalize(uSunDir);
+    float mat = vMeta.x;
+    float shimmer = vMeta.y;
+    float ao = clamp(vMeta.z, 0.45, 1.15);
+
+    vec3 baseCol = vColor;
+    float micro = noise2(vWorldPos.xz * 0.65);
+
+    if (mat < 0.5) {
+        // Painterly wind-swept meadow strokes & sunlit golden pasture patches
+        float stroke = noise2(vec2(vWorldPos.x * 0.28 + vWorldPos.z * 0.14, vWorldPos.z * 0.85));
+        float macro = noise2(vWorldPos.xz * 0.045);
+        float brush = noise2(vec2(vWorldPos.x * 1.4, vWorldPos.z * 0.45));
+        baseCol *= (0.84 + 0.24 * micro) * (0.92 + 0.16 * brush);
+        baseCol = mix(baseCol, baseCol * vec3(1.26, 1.14, 0.76), smoothstep(0.38, 0.76, macro) * 0.55);
+        baseCol *= (0.92 + 0.16 * stroke);
+        N = normalize(N + vec3((micro - 0.5) * 0.18, 0.0, (stroke - 0.5) * 0.18));
+    } else if (mat > 1.5 && mat < 2.5) {
+        // Bold painterly cliff planes & Twin Peaks terracotta/cerulean rock shading!
+        float strata = noise2(vec2(vWorldPos.y * 1.15, vWorldPos.x * 0.18 + vWorldPos.z * 0.18));
+        float strata2 = noise2(vec2(vWorldPos.y * 2.8 + strata * 2.0, vWorldPos.x * 0.42 - vWorldPos.z * 0.35));
+        float band = sin(vWorldPos.y * 2.0 + strata * 3.6) * 0.5 + 0.5;
+        vec3 warmCliff = vec3(0.76, 0.56, 0.44);
+        vec3 coolCliff = vec3(0.20, 0.36, 0.54);
+        float sunFace = smoothstep(-0.25, 0.45, dot(N, L));
+        vec3 rockPal = mix(coolCliff, warmCliff, sunFace * 0.68 + band * 0.25);
+        baseCol = mix(baseCol * (0.72 + 0.42 * strata2), rockPal * (0.82 + 0.30 * band), 0.58);
+        // Subtle procedural cliff bump normal
+        N = normalize(N + vec3((strata - 0.5) * 0.38, (strata2 - 0.5) * 0.46, (strata2 - 0.5) * 0.34));
+        float moss = smoothstep(0.60, 0.84, vNormal.y) * smoothstep(2.0, 14.0, vWorldPos.y + 4.0) * (1.0 - smoothstep(46.0, 62.0, vWorldPos.y));
+        baseCol = mix(baseCol, vec3(0.20, 0.48, 0.15), moss * 0.65);
+    } else if (mat > 2.5 && mat < 3.5) {
+        // Rich vertical bark furrows / wood grain with bump normal!
+        float b1 = noise2(vec2(vWorldPos.x * 9.0 + vWorldPos.z * 9.0, vWorldPos.y * 1.1));
+        float b2 = noise2(vec2(vWorldPos.x * 18.0 - vWorldPos.z * 16.0, vWorldPos.y * 2.8));
+        float furrow = smoothstep(0.25, 0.78, b1 * 0.68 + b2 * 0.42);
+        baseCol *= (0.64 + 0.52 * furrow);
+        N = normalize(N + vec3((b1 - 0.5) * 0.42, (b2 - 0.5) * 0.18, (b2 - 0.5) * 0.42));
+    } else if (mat > 3.5 && mat < 4.5) {
+        // Subtle brushed steel micro-grain on knight armor & tower bronze
+        float grain = noise2(vec2(vWorldPos.x * 14.0, vWorldPos.y * 14.0 + vWorldPos.z * 14.0));
+        baseCol *= (0.92 + 0.16 * grain);
+    }
+
+    float dist = length(uCamPos - vWorldPos);
+    float sh = sampleShadow(vShadowPos);
+    sh = mix(sh, 1.0, smoothstep(105.0, 145.0, dist));
+
+    // Signature Zelda BotW 2-tone cel lighting (crisp-soft sunlit terminator!)
+    float NdotL = dot(N, L);
+    float celBand = smoothstep(-0.10, 0.16, NdotL);
+    float diff = mix(celBand, max(NdotL, 0.0), 0.30);
+    float sunAmt = diff * mix(0.22, 1.0, sh);
+
+    // Bold chiaroscuro sweeping cloud shadows across the valley (bild_2.png!)
+    float cloud = noise2(vWorldPos.xz * 0.0072 + vec2(uTime * 0.011, -uTime * 0.007));
+    float cloudBand = smoothstep(0.34, 0.66, cloud);
+    sunAmt *= mix(0.34, 1.14, cloudBand);
+
+    vec3 sunCol = vec3(1.28, 1.08, 0.70);
+    vec3 skyShadow = vec3(0.16, 0.38, 0.50);
+    vec3 skyTop = vec3(0.38, 0.68, 0.86);
+    vec3 bounceCol = vec3(0.18, 0.30, 0.16);
+    vec3 hemi = mix(bounceCol, mix(skyShadow, skyTop, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)), 0.80);
+
+    vec3 lit = baseCol * (hemi * 0.70 * ao + sunCol * sunAmt * 0.98);
+
+    // Soft golden-cyan rim light catching edges of knight, horses, trees & cliffs
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8);
+    float sunRim = smoothstep(-0.15, 0.65, dot(-V, L)) * 0.65 + 0.35;
+    if (mat > 0.5) {
+        lit += mix(skyTop, sunCol, 0.62) * rim * sunRim * 0.28 * ao;
+    }
+
+    // Foliage backlit golden translucency
+    if (mat > 0.5 && mat < 1.5) {
+        float back = pow(clamp(dot(V, -L), 0.0, 1.0), 2.6);
+        lit += baseCol * vec3(1.14, 0.98, 0.34) * back * 0.48;
+    }
+
+    // Metal / knight armor stylized specular highlight
+    if (mat > 3.5 && mat < 4.5) {
+        vec3 H = normalize(L + V);
+        float spec = smoothstep(0.66, 0.86, pow(max(dot(N, H), 0.0), 26.0));
+        lit += sunCol * spec * 1.05 * sh;
+    }
+
+    // Emissive warm windows, lanterns, crystals, golden tower filigree
+    if (mat > 4.5 && mat < 5.5) {
+        lit = baseCol * (1.36 + 0.18 * sin(uTime * 2.8 + vWorldPos.x * 0.4));
+    }
+    if (shimmer > 0.01) {
+        float pulse = 0.5 + 0.5 * sin(uTime * 4.5);
+        lit += vec3(0.85, 0.75, 0.32) * shimmer * (0.25 + 0.35 * pulse);
+    }
+
+    // Crisp vivid foreground + dramatic turquoise-gold valley mist on Twin Peaks & far ridges
+    float fogDist = smoothstep(42.0, 410.0, dist);
+    fogDist = pow(fogDist, 1.28);
+    float heightMist = exp(-max(0.0, vWorldPos.y - 8.0) * 0.068) * smoothstep(46.0, 210.0, dist);
+    float fog = clamp(max(fogDist * 0.78, heightMist * 0.44), 0.0, 0.84);
+
+    float sunView = max(dot(-V, L), 0.0);
+    vec3 mistCool = vec3(0.42, 0.74, 0.88);
+    vec3 mistWarm = vec3(1.06, 0.90, 0.68);
+    vec3 fogCol = mix(mistCool, mistWarm, pow(sunView, 2.0) * 0.65);
+    lit = mix(lit, fogCol, fog);
+
+    fragColor = vec4(lit, 1.0);
+}
+)GLSL";
+
+static const char* kGrassVS = R"GLSL(#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in vec3 aCol;
+layout(location=3) in vec3 aMeta; // mat (1=blade, 2=blossom), windWeight, ao
+layout(location=4) in vec4 aInst0; // x, y, z, yaw
+layout(location=5) in vec4 aInst1; // scale, flowerType, cutFactor, seed
+
+uniform mat4 uViewProj;
+uniform mat4 uLightVP;
+uniform vec3 uPlayerPos;
+uniform float uTime;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec3 vColor;
+out float vWind;
+out float vWave;
+out float vAo;
+out float vIsFlower;
+out vec4 vShadowPos;
+
+void main() {
+    vec3 center = aInst0.xyz;
+    float yaw = aInst0.w;
+    float sc = aInst1.x;
+    float flower = aInst1.y;
+    float cut = aInst1.z;
+    float isBlossom = step(1.5, aMeta.x);
+
+    // Hide blossom head cleanly unless this cluster carries a wildflower!
+    float vis = (isBlossom > 0.5 && (flower < 0.5 || cut > 0.5)) ? 0.0 : 1.0;
+
+    // Cut grass shrinks smoothly to short neat stubble
+    float hScale = mix(1.0, 0.20, cut);
+    vec3 local = vec3(aPos.x * sc, aPos.y * sc * hScale, aPos.z * sc) * vis;
+
+    float s = sin(yaw);
+    float c = cos(yaw);
+    vec3 rotPos = vec3(local.x * c - local.z * s, local.y, local.x * s + local.z * c);
+    vec3 rotNorm = vec3(aNorm.x * c - aNorm.z * s, aNorm.y, aNorm.x * s + aNorm.z * c);
+
+    float w = aMeta.y * (1.0 - cut * 0.85);
+    float bendW = w * w; // Quadratic arch keeps roots anchored while tips sweep fluidly!
+
+    // Oceanic Gladiator wind waves rolling across the entire golden-green hillside
+    vec2 windDir = vec2(0.75, 0.66);
+    float waveArg = dot(center.xz, windDir) * 0.095 - uTime * 1.45;
+    float gust = 0.55 + 0.45 * sin(waveArg) + 0.22 * sin(dot(center.xz, vec2(-0.4, 0.9)) * 0.16 - uTime * 0.95);
+    float flutter = sin(uTime * 3.1 + center.x * 0.9 + center.z * 0.7 + aInst1.w * 6.28) * 0.08;
+
+    rotPos.xz += windDir * (gust * 0.34 + flutter) * bendW * sc;
+    rotPos.y -= gust * 0.13 * bendW * sc;
+
+    // Graceful parting wave around knight & mount walking through the meadow
+    vec2 diff = center.xz - uPlayerPos.xz;
+    float pd = length(diff);
+    if (pd < 2.6 && pd > 0.01 && abs(center.y - uPlayerPos.y) < 2.8) {
+        float push = smoothstep(2.6, 0.2, pd) * 0.78 * bendW;
+        rotPos.xz += (diff / pd) * push;
+        rotPos.y -= push * 0.42;
+    }
+
+    vec3 wp = center + rotPos;
+    vWorldPos = wp;
+    vNormal = normalize(mix(rotNorm, vec3(0.0, 1.0, 0.0), 0.72));
+    vWind = aMeta.y;
+    vWave = clamp(gust, 0.0, 1.2);
+    vAo = aMeta.z;
+    vIsFlower = isBlossom;
+
+    vec3 col = aCol * mix(0.84, 1.14, aInst1.w);
+    // Natural golden-warm hillside color variation like Elysium fields
+    float goldenPatch = sin(center.x * 0.04 + center.z * 0.03) * 0.5 + 0.5;
+    col = mix(col, col * vec3(1.18, 1.06, 0.72), goldenPatch * aMeta.y * 0.45);
+
+    // Tint ONLY the tiny blossom head vertices — grass blades stay emerald-to-golden-wheat!
+    if (isBlossom > 0.5 && flower > 0.5) {
+        if (flower < 1.5) col = vec3(0.98, 0.98, 0.94);      // crisp white daisy
+        else if (flower < 2.5) col = vec3(0.38, 0.74, 1.00); // bright Hyrule sky-blue
+        else if (flower < 3.5) col = vec3(0.96, 0.30, 0.24); // vivid poppy red
+        else col = vec3(0.70, 0.56, 0.98);                   // soft violet cluster
+    }
+
+    vColor = col;
+    vShadowPos = uLightVP * vec4(wp, 1.0);
+    gl_Position = uViewProj * vec4(wp, 1.0);
+}
+)GLSL";
+
+static const char* kGrassFS = R"GLSL(#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec3 vColor;
+in float vWind;
+in float vWave;
+in float vAo;
+in float vIsFlower;
+in vec4 vShadowPos;
+
+uniform sampler2D uShadowMap;
+uniform vec3 uCamPos;
+uniform vec3 uSunDir;
+uniform float uTime;
+
+out vec4 fragColor;
+
+float noise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
+    float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
+    float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+    float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+void main() {
+    vec3 V = normalize(uCamPos - vWorldPos);
+    vec3 L = normalize(uSunDir);
+    vec3 sp = (vShadowPos.xyz / max(vShadowPos.w, 0.0001)) * 0.5 + 0.5;
+    float sh = 1.0;
+    if (sp.x >= 0.0 && sp.x <= 1.0 && sp.y >= 0.0 && sp.y <= 1.0 && sp.z <= 1.0) {
+        sh = (sp.z - 0.0025 <= texture(uShadowMap, sp.xy).r) ? 1.0 : 0.36;
+    }
+
+    // Match the bold sweeping cloud shadow bands on the terrain!
+    float cloud = noise2(vWorldPos.xz * 0.0072 + vec2(uTime * 0.011, -uTime * 0.007));
+    float cloudLight = mix(0.38, 1.12, smoothstep(0.34, 0.66, cloud));
+
+    float dist = length(uCamPos - vWorldPos);
+    // Deep grounded roots -> silky sunlit emerald-gold upper stalks
+    float rootAo = mix(0.28, 1.12, smoothstep(0.0, 0.84, vWind)) * clamp(vAo, 0.32, 1.16);
+    vec3 sunCol = vec3(1.28, 1.08, 0.68);
+    vec3 shadeCol = vec3(0.18, 0.42, 0.50);
+    vec3 lit = vColor * rootAo * (shadeCol * 0.66 + sunCol * sh * cloudLight * 0.84);
+
+    // Sweeping golden sunlight shimmer on wind wave crests (Gladiator meadow feel!)
+    if (vIsFlower < 0.5) {
+        float crest = smoothstep(0.65, 1.15, vWave) * vWind * sh * cloudLight;
+        lit += vec3(0.34, 0.30, 0.08) * crest * 0.65;
+    }
+
+    // Luminous golden subsurface translucency when gazing toward the sun
+    float back = pow(clamp(dot(V, -L), 0.0, 1.0), 2.4);
+    lit += vColor * vec3(1.20, 1.00, 0.34) * back * 0.58 * vWind * sh * cloudLight;
+
+    float fog = clamp(smoothstep(42.0, 390.0, dist) * 0.78, 0.0, 0.80);
+    float sunView = max(dot(-V, L), 0.0);
+    vec3 fogCol = mix(vec3(0.42, 0.74, 0.88), vec3(1.06, 0.90, 0.68), pow(sunView, 2.0) * 0.65);
+    lit = mix(lit, fogCol, fog);
+
+    fragColor = vec4(lit, 1.0);
+}
+)GLSL";
+
+static const char* kWaterVS = R"GLSL(#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in vec3 aCol;
+layout(location=3) in vec3 aMeta; // kind: 0=calm, 1=rapids, 2=waterfall
+
+uniform mat4 uViewProj;
+uniform float uTime;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec3 vColor;
+out vec3 vMeta;
+
+void main() {
+    vec3 p = aPos;
+    if (aMeta.x < 1.5) {
+        p.y += sin(p.x * 0.45 + uTime * 2.1) * 0.05 + cos(p.z * 0.38 + uTime * 1.8) * 0.04;
+    } else if (aMeta.x > 2.5) {
+        // Gentle slow breathing sway along rising updraft ribbons
+        float sway = sin(uTime * 0.55 + aMeta.z * 5.0) * 0.65 * aMeta.z;
+        float swayZ = cos(uTime * 0.42 + aMeta.z * 4.2) * 0.52 * aMeta.z;
+        p.x += sway;
+        p.z += swayZ;
+    }
+    vWorldPos = p;
+    vNormal = aNorm;
+    vColor = aCol;
+    vMeta = aMeta;
+    gl_Position = uViewProj * vec4(p, 1.0);
+}
+)GLSL";
+
+static const char* kWaterFS = R"GLSL(#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec3 vColor;
+in vec3 vMeta;
+
+uniform vec3 uCamPos;
+uniform vec3 uSunDir;
+uniform float uTime;
+
+out vec4 fragColor;
+
+float noise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
+    float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
+    float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+    float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+void main() {
+    vec3 V = normalize(uCamPos - vWorldPos);
+    vec3 L = normalize(uSunDir);
+    vec3 col;
+    float alpha = 0.80;
+
+    if (vMeta.x > 2.5) {
+        // Faintly glittering slow rising updraft ("uppåtvind")!
+        float across = sin(vMeta.y * 3.14159265);
+        float vFade = smoothstep(0.0, 0.08, vMeta.z) * (1.0 - smoothstep(0.65, 1.0, vMeta.z));
+        float wisp1 = noise2(vec2(vMeta.y * 3.5, vMeta.z * 10.0 - uTime * 0.36));
+        float wisp2 = noise2(vec2(vMeta.y * 6.0 + 1.9, vMeta.z * 16.0 - uTime * 0.24));
+        float wisp = smoothstep(0.28, 0.84, wisp1 * 0.65 + wisp2 * 0.50);
+        float glitterRaw = noise2(vec2(vMeta.y * 12.0 + 5.0, vMeta.z * 28.0 - uTime * 0.58));
+        float glitter = pow(clamp(glitterRaw, 0.0, 1.0), 6.0) * 1.45;
+        col = mix(vec3(0.86, 0.96, 1.0), vec3(1.0, 0.93, 0.64), clamp(glitter, 0.0, 1.0));
+        col += vec3(1.0, 0.92, 0.55) * glitter * 0.85;
+        alpha = across * vFade * (0.09 + 0.24 * wisp + 0.26 * clamp(glitter, 0.0, 1.0));
+        if (alpha < 0.01) discard;
+    } else if (vMeta.x > 1.5) {
+        // Towering waterfall cascade!
+        float scroll1 = noise2(vec2(vMeta.y * 8.0, vMeta.z * 14.0 - uTime * 3.8));
+        float scroll2 = noise2(vec2(vMeta.y * 16.0 + 3.0, vMeta.z * 26.0 - uTime * 6.2));
+        float streak = smoothstep(0.25, 0.82, scroll1 * 0.65 + scroll2 * 0.55);
+        col = mix(vec3(0.28, 0.72, 0.88), vec3(0.95, 0.99, 1.0), streak);
+        alpha = mix(0.75, 0.96, streak);
+    } else {
+        float flow = vMeta.x > 0.5 ? 2.4 : 0.75;
+        float r1 = noise2(vWorldPos.xz * 0.42 + vec2(0.0, -uTime * flow));
+        float r2 = noise2(vWorldPos.xz * 0.85 + vec2(uTime * 0.35, -uTime * flow * 1.3));
+        vec3 N = normalize(vNormal + vec3((r1 - 0.5) * 0.25, 0.0, (r2 - 0.5) * 0.25));
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+        vec3 skyRef = vec3(0.66, 0.90, 0.94);
+        vec3 H = normalize(L + V);
+        float spec = pow(max(dot(N, H), 0.0), 64.0);
+        col = mix(vColor, skyRef, fresnel * 0.65) + vec3(1.25, 1.12, 0.85) * spec * 1.1;
+
+        // Rapids & edge white foam
+        float edge = 1.0 - smoothstep(0.0, 0.14, min(vMeta.y, 1.0 - vMeta.y));
+        float foam = (vMeta.x > 0.5 ? smoothstep(0.45, 0.85, r1 + r2 * 0.5) * 0.85 : edge * 0.45);
+        col = mix(col, vec3(0.92, 0.98, 1.0), clamp(foam, 0.0, 0.9));
+        alpha = 0.78 + fresnel * 0.18 + foam * 0.12;
+    }
+
+    float dist = length(uCamPos - vWorldPos);
+    float fog = clamp(1.0 - exp(-dist * 0.00185), 0.0, 0.80);
+    col = mix(col, vec3(0.46, 0.76, 0.82), fog);
+    fragColor = vec4(col, alpha);
+}
+)GLSL";
+
+static const char* kSkyVS = R"GLSL(#version 300 es
+precision highp float;
+out vec2 vUv;
+void main() {
+    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+    vUv = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.9999, 1.0);
+}
+)GLSL";
+
+static const char* kSkyFS = R"GLSL(#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform mat4 uInvViewProj;
+uniform vec3 uCamPos;
+uniform vec3 uSunDir;
+uniform float uTime;
+
+out vec4 fragColor;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float noise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float s = 0.0, a = 0.5;
+    for (int i = 0; i < 4; ++i) {
+        s += a * noise2(p);
+        p = mat2(0.8, -0.6, 0.6, 0.8) * p * 2.02 + vec2(13.1, 7.7);
+        a *= 0.5;
+    }
+    return s;
+}
+
+void main() {
+    vec2 ndc = vUv * 2.0 - 1.0;
+    vec4 wp = uInvViewProj * vec4(ndc, 1.0, 1.0);
+    vec3 dir = normalize(wp.xyz / max(wp.w, 0.0001) - uCamPos);
+    vec3 L = normalize(uSunDir);
+
+    float elev = clamp(dir.y, 0.0, 1.0);
+    // Dramatic cerulean concept-art sky fading to warm golden-apricot horizon (bild.png & bild_2.png!)
+    vec3 zenith = vec3(0.10, 0.48, 0.82);
+    vec3 midSky = vec3(0.38, 0.78, 0.92);
+    vec3 horizon = vec3(0.98, 0.90, 0.76);
+
+    vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.26, elev));
+    col = mix(col, zenith, smoothstep(0.20, 0.82, elev));
+
+    // Radiant golden sun glow & halo
+    float sd = max(dot(dir, L), 0.0);
+    col += vec3(1.18, 0.90, 0.56) * pow(sd, 4.5) * 0.68;
+    col += vec3(1.50, 1.24, 0.82) * pow(sd, 44.0) * 0.85;
+    col += vec3(2.2, 2.05, 1.65) * smoothstep(0.9965, 0.9992, sd);
+
+    // Subtle diagonal golden sunbeams slanting across the sky
+    float beam = sin(dir.y * 12.0 + dir.z * 9.0 + dir.x * 4.0) * 0.5 + 0.5;
+    col += vec3(1.0, 0.88, 0.58) * pow(sd, 2.2) * pow(beam, 3.0) * smoothstep(0.0, 0.35, elev) * 0.14;
+
+    // Dramatic volumetric painterly clouds: warm rose-apricot tops & cool slate-blue storm bellies!
+    if (dir.y > 0.01) {
+        vec2 cp = dir.xz / (dir.y + 0.16) * 0.95 + vec2(uTime * 0.010, -uTime * 0.006);
+        float cl = fbm(cp);
+        float clTop = fbm(cp + vec2(-0.08, -0.06));
+        float mask = smoothstep(0.42, 0.74, cl) * smoothstep(0.01, 0.16, dir.y);
+        float shade = smoothstep(0.32, 0.78, clTop);
+        vec3 cloudBelly = vec3(0.44, 0.54, 0.68);
+        vec3 cloudWarm = mix(vec3(1.04, 0.88, 0.82), vec3(1.18, 1.06, 0.90), pow(sd, 1.2));
+        vec3 cloudCol = mix(cloudBelly, cloudWarm, shade * 0.82 + pow(sd, 1.6) * 0.25);
+        col = mix(col, cloudCol, mask * 0.86);
+    }
+
+    fragColor = vec4(col, 1.0);
+}
+)GLSL";
+
+static const char* kParticleVS = R"GLSL(#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+// Per-instance: pos.xyz, size, color.rgba
+layout(location=4) in vec4 aPPosSize;
+layout(location=5) in vec4 aPCol;
+
+uniform mat4 uViewProj;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+
+out vec2 vUv;
+out vec4 vColor;
+
+void main() {
+    vUv = aPos.xy + 0.5;
+    vColor = aPCol;
+    vec3 wp = aPPosSize.xyz + (uCamRight * aPos.x + uCamUp * aPos.y) * aPPosSize.w;
+    gl_Position = uViewProj * vec4(wp, 1.0);
+}
+)GLSL";
+
+static const char* kParticleFS = R"GLSL(#version 300 es
+precision highp float;
+in vec2 vUv;
+in vec4 vColor;
+out vec4 fragColor;
+
+void main() {
+    float d = length(vUv - 0.5) * 2.0;
+    float soft = pow(clamp(1.0 - d, 0.0, 1.0), 1.8);
+    if (soft < 0.01) discard;
+    fragColor = vec4(vColor.rgb, vColor.a * soft);
+}
+)GLSL";
+
+static const char* kPostVS = R"GLSL(#version 300 es
+precision highp float;
+out vec2 vUv;
+void main() {
+    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+    vUv = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+)GLSL";
+
+static const char* kPostFS = R"GLSL(#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uScene;
+uniform sampler2D uDepth;
+uniform vec2 uTexelSize;
+uniform float uWakeFade;
+uniform float uQuality;
+
+out vec4 fragColor;
+
+float linearDepth(float d) {
+    float n = 0.25;
+    float f = 760.0;
+    return (n * f) / max(0.0001, f - d * (f - n));
+}
+
+float computeSSAO(vec2 uv) {
+    float d0 = texture(uDepth, uv).r;
+    if (d0 >= 0.9994) return 1.0; // Sky pixel
+    float z = linearDepth(d0);
+    if (z > 155.0) return 1.0;
+
+    // Approximate local depth slope so flat hillside ground never self-occludes!
+    float zR = linearDepth(texture(uDepth, uv + vec2(uTexelSize.x, 0.0)).r);
+    float zU = linearDepth(texture(uDepth, uv + vec2(0.0, uTexelSize.y)).r);
+    float dzdx = clamp(zR - z, -0.5, 0.5);
+    float dzdy = clamp(zU - z, -0.5, 0.5);
+
+    // Interleaved gradient noise per-pixel rotation
+    float rot = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+    float radPx = clamp(15.0 / max(1.0, z * 0.22), 2.5, 22.0);
+    float range = clamp(z * 0.08 + 0.55, 0.65, 5.5);
+
+    int taps = (uQuality < 0.5) ? 4 : ((uQuality < 1.5) ? 6 : 10);
+    float occ = 0.0;
+    float golden = 2.39996323;
+    for (int i = 0; i < 10; ++i) {
+        if (i >= taps) break;
+        float fi = (float(i) + 0.5) / float(taps);
+        float r = sqrt(fi) * radPx;
+        float ang = float(i) * golden + rot;
+        vec2 offPx = vec2(cos(ang), sin(ang)) * r;
+        vec2 suv = clamp(uv + offPx * uTexelSize, vec2(0.001), vec2(0.999));
+        float sz = linearDepth(texture(uDepth, suv).r);
+        float expectedZ = z + dzdx * offPx.x + dzdy * offPx.y;
+        float diff = expectedZ - sz;
+        if (diff > 0.05) {
+            float rangeCheck = smoothstep(range, 0.0, abs(z - sz));
+            occ += clamp(diff / (0.35 + z * 0.03), 0.0, 1.0) * rangeCheck;
+        }
+    }
+    occ /= float(taps);
+    float fadeDist = 1.0 - smoothstep(85.0, 155.0, z);
+    return clamp(1.0 - occ * 1.55 * fadeDist, 0.22, 1.0);
+}
+
+vec3 aces(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+void main() {
+    vec3 col = texture(uScene, vUv).rgb;
+
+    // Apply real Screen-Space Ambient Occlusion tinted in cool painterly slate-blue!
+    float ao = computeSSAO(vUv);
+    col *= mix(vec3(0.24, 0.34, 0.48), vec3(1.0), ao);
+
+    // Fast 5-tap highlight bloom for radiant sun glow & golden spire sheen
+    vec3 b0 = texture(uScene, vUv + uTexelSize * vec2( 2.5,  2.5)).rgb;
+    vec3 b1 = texture(uScene, vUv + uTexelSize * vec2(-2.5,  2.5)).rgb;
+    vec3 b2 = texture(uScene, vUv + uTexelSize * vec2( 2.5, -2.5)).rgb;
+    vec3 b3 = texture(uScene, vUv + uTexelSize * vec2(-2.5, -2.5)).rgb;
+    vec3 bAvg = (b0 + b1 + b2 + b3) * 0.25;
+    vec3 bloom = max(bAvg - vec3(0.84), vec3(0.0));
+    col += bloom * 0.38;
+
+    // Warm sunlit concept-art contrast & rich natural saturation
+    col = aces(col * 0.96);
+    col = pow(col, vec3(1.0 / 2.2));
+    float luma = dot(col, vec3(0.299, 0.587, 0.114));
+    col = mix(vec3(luma), col, 1.24);
+
+    // Subtle soft vignette
+    vec2 q = vUv - 0.5;
+    float vig = 1.0 - dot(q, q) * 0.36;
+    col *= clamp(vig, 0.70, 1.0);
+
+    // Morning wake-up fade-in
+    col *= clamp(uWakeFade, 0.0, 1.0);
+
+    fragColor = vec4(col, 1.0);
+}
+)GLSL";
+
+} // namespace ra::shaders
