@@ -4,6 +4,9 @@ export class SoundEngine {
     this.ctx = null;
     this.muted = false;
     this.windGain = null;
+    this.windFilter = null;
+    this.birdTimer = null;
+    this.motifTimer = null;
   }
 
   unlock() {
@@ -15,56 +18,185 @@ export class SoundEngine {
     if (!AC) return;
     this.ctx = new AC();
     this._startWindAmbience();
+    this._scheduleBirdsong();
+    this._scheduleLydianMotif();
   }
 
   setMuted(m) {
     this.muted = !!m;
     if (this.windGain && this.ctx) {
-      this.windGain.gain.setTargetAtTime(this.muted ? 0 : 0.032, this.ctx.currentTime, 0.15);
+      this.windGain.gain.setTargetAtTime(this.muted ? 0 : 0.032, this.ctx.currentTime, 0.18);
     }
   }
 
   _startWindAmbience() {
     const ctx = this.ctx;
-    const buf = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate);
+    const len = ctx.sampleRate * 4;
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = buf.getChannelData(0);
-    for (let i = 0; i < d.length; ++i) d[i] = (Math.random() * 2 - 1) * 0.4;
+    // Soft pink-ish filtered noise for warmer natural meadow breeze
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < len; ++i) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.950 * b2 + white * 0.048;
+      d[i] = (b0 + b1 + b2 + white * 0.015) * 1.4;
+    }
+
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.loop = true;
+
     const filt = ctx.createBiquadFilter();
     filt.type = 'lowpass';
-    filt.frequency.value = 420;
+    filt.frequency.value = 450;
+    filt.Q.value = 0.8;
+
+    // LFO gently swells wind filter cutoff (260–640 Hz) and volume
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.value = 0.09;
+
+    const filtDepth = ctx.createGain();
+    filtDepth.gain.value = 190;
+    lfo.connect(filtDepth);
+    filtDepth.connect(filt.frequency);
+
     const g = ctx.createGain();
     g.gain.value = this.muted ? 0 : 0.032;
+
+    const gainDepth = ctx.createGain();
+    gainDepth.gain.value = 0.012;
+    lfo.connect(gainDepth);
+    gainDepth.connect(g.gain);
+
     src.connect(filt);
     filt.connect(g);
     g.connect(ctx.destination);
     src.start();
+    lfo.start();
     this.windGain = g;
+    this.windFilter = filt;
   }
 
-  _tone(freq, dur, type = 'sine', vol = 0.12, endFreq = null) {
+  _scheduleBirdsong() {
+    const next = () => {
+      const delay = 5000 + Math.random() * 5000;
+      this.birdTimer = setTimeout(() => {
+        if (this.ctx && !this.muted && this.ctx.state === 'running') this._playBirdChirp();
+        next();
+      }, delay);
+    };
+    next();
+  }
+
+  _playBirdChirp() {
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (pan) {
+      pan.pan.value = Math.random() * 1.4 - 0.7;
+      pan.connect(ctx.destination);
+    }
+    const out = pan || ctx.destination;
+    const base = 1850 + Math.random() * 950;
+    const chirps = Math.random() < 0.7 ? 2 : 3;
+    for (let i = 0; i < chirps; ++i) {
+      const t = now + i * (0.14 + Math.random() * 0.05);
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(base * (0.95 + i * 0.08), t);
+      o.frequency.exponentialRampToValueAtTime(base * (1.28 + Math.random() * 0.12), t + 0.055);
+      o.frequency.exponentialRampToValueAtTime(base * 0.92, t + 0.11);
+      g.gain.setValueAtTime(0.0005, t);
+      g.gain.linearRampToValueAtTime(0.018, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + 0.12);
+      o.connect(g);
+      g.connect(out);
+      o.start(t);
+      o.stop(t + 0.14);
+    }
+  }
+
+  _scheduleLydianMotif() {
+    // Gentle F-Lydian / C-major pentatonic open-world piano/harp notes
+    const scale = [349.23, 392.00, 440.00, 493.88, 523.25, 587.33, 659.25, 783.99];
+    const next = () => {
+      const delay = 13000 + Math.random() * 8000;
+      this.motifTimer = setTimeout(() => {
+        if (this.ctx && !this.muted && this.ctx.state === 'running') {
+          const count = Math.random() < 0.55 ? 2 : 3;
+          for (let i = 0; i < count; ++i) {
+            const f = scale[Math.floor(Math.random() * scale.length)];
+            setTimeout(() => this._pluck(f, 2.1, 0.032, (Math.random() - 0.5) * 0.5), i * (420 + Math.random() * 280));
+          }
+        }
+        next();
+      }, delay);
+    };
+    next();
+  }
+
+  _pluck(freq, dur = 1.4, vol = 0.04, panVal = 0) {
     if (!this.ctx || this.muted) return;
-    const t = this.ctx.currentTime;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator();
+    const o2 = ctx.createOscillator();
+    const filt = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    o.type = 'triangle';
+    o2.type = 'sine';
+    o.frequency.setValueAtTime(freq, t);
+    o2.frequency.setValueAtTime(freq * 2, t);
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(freq * 4.5, t);
+    filt.frequency.exponentialRampToValueAtTime(freq * 1.1, t + dur);
+    g.gain.setValueAtTime(0.0008, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.016);
+    g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+
+    o.connect(filt);
+    o2.connect(filt);
+    filt.connect(g);
+    if (ctx.createStereoPanner && Math.abs(panVal) > 0.01) {
+      const p = ctx.createStereoPanner();
+      p.pan.value = panVal;
+      g.connect(p);
+      p.connect(ctx.destination);
+    } else {
+      g.connect(ctx.destination);
+    }
+    o.start(t);
+    o2.start(t);
+    o.stop(t + dur + 0.04);
+    o2.stop(t + dur + 0.04);
+  }
+
+  _tone(freq, dur, type = 'sine', vol = 0.12, endFreq = null, delay = 0) {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime + delay;
     const o = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     o.type = type;
     o.frequency.setValueAtTime(freq, t);
     if (endFreq !== null) o.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), t + dur);
-    g.gain.setValueAtTime(0.001, t);
-    g.gain.linearRampToValueAtTime(vol, t + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+    g.gain.setValueAtTime(0.0008, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0006, t + dur);
     o.connect(g);
     g.connect(this.ctx.destination);
     o.start(t);
-    o.stop(t + dur + 0.02);
+    o.stop(t + dur + 0.03);
   }
 
-  _noiseBurst(dur, freq, vol = 0.08) {
+  _noiseBurst(dur, freq, vol = 0.08, q = 1.2, delay = 0) {
     if (!this.ctx || this.muted) return;
     const ctx = this.ctx;
-    const len = Math.floor(ctx.sampleRate * dur);
+    const t = ctx.currentTime + delay;
+    const len = Math.max(16, Math.floor(ctx.sampleRate * dur));
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = buf.getChannelData(0);
     for (let i = 0; i < len; ++i) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
@@ -73,42 +205,114 @@ export class SoundEngine {
     const f = ctx.createBiquadFilter();
     f.type = 'bandpass';
     f.frequency.value = freq;
+    f.Q.value = q;
     const g = ctx.createGain();
     g.gain.value = vol;
     s.connect(f);
     f.connect(g);
     g.connect(ctx.destination);
-    s.start();
+    s.start(t);
+  }
+
+  playUi(kind) {
+    if (!this.ctx || this.muted) return;
+    if (kind === 'click') {
+      this._tone(660, 0.055, 'triangle', 0.045, 520);
+    } else if (kind === 'bag') {
+      this._noiseBurst(0.11, 950, 0.05, 1.4);
+      this._tone(420, 0.12, 'sine', 0.04, 580);
+    } else if (kind === 'hover') {
+      this._tone(880, 0.03, 'sine', 0.015);
+    }
   }
 
   play(ev) {
     if (!this.ctx || this.muted) return;
+    const j = 0.88 + Math.random() * 0.24; // ±12% organic pitch variation
     switch (ev) {
-      case 1: this._noiseBurst(0.07, 460, 0.045); break; // step
-      case 2: this._noiseBurst(0.09, 260, 0.09); this._tone(110, 0.06, 'triangle', 0.06, 70); break; // gallop
-      case 3: this._tone(210, 0.14, 'triangle', 0.08, 420); break; // jump
-      case 4: this._noiseBurst(0.14, 1400, 0.09); break; // swing sword
-      case 5: this._noiseBurst(0.16, 2200, 0.11); break; // cut grass
-      case 6: this._tone(155, 0.12, 'triangle', 0.14, 65); this._noiseBurst(0.1, 700, 0.09); break; // chop tree
-      case 7: this._tone(100, 0.45, 'sawtooth', 0.07, 40); this._noiseBurst(0.4, 340, 0.12); break; // tree fall
-      case 8: this._noiseBurst(0.22, 480, 0.13); break; // dig
-      case 9: // chest open chime!
-        this._tone(523, 0.28, 'triangle', 0.11);
-        setTimeout(() => this._tone(659, 0.30, 'triangle', 0.11), 80);
-        setTimeout(() => this._tone(784, 0.42, 'triangle', 0.12), 160);
-        setTimeout(() => this._tone(1046, 0.55, 'sine', 0.10), 250);
+      case 1: // footstep (soft turf thump + crisp grass rustle)
+        this._tone(96 * j, 0.055, 'sine', 0.042, 48 * j);
+        this._noiseBurst(0.065, 520 * j, 0.042, 1.1);
         break;
-      case 10: this._noiseBurst(0.28, 1200, 0.09); this._tone(380, 0.25, 'sine', 0.06, 720); break; // mug fill
-      case 11: this._tone(320, 0.14, 'sine', 0.09, 520); setTimeout(() => this._tone(420, 0.18, 'sine', 0.08, 640), 110); break; // drink
-      case 12: this._tone(240, 0.2, 'triangle', 0.1, 380); break; // mount
-      case 13: this._tone(320, 0.18, 'triangle', 0.09, 190); break; // dismount
-      case 14: this._tone(587, 0.22, 'sine', 0.11); setTimeout(() => this._tone(880, 0.32, 'sine', 0.11), 100); break; // pickup
-      case 15: // peaceful discovery chord
-        [392, 494, 587, 784].forEach((f, i) => setTimeout(() => this._tone(f, 0.85, 'sine', 0.085), i * 110));
+      case 2: // gallop (layered hoof thump + dirt crunch)
+        this._tone(122 * j, 0.075, 'triangle', 0.075, 58 * j);
+        this._noiseBurst(0.095, 310 * j, 0.085, 0.9);
+        this._noiseBurst(0.07, 1150 * j, 0.032, 1.6, 0.018);
         break;
-      case 16: this._tone(440, 0.18, 'sine', 0.07, 554); break; // NPC wave
-      case 17: this._tone(190, 0.14, 'square', 0.025, 130); break; // frog ribbit
-      case 18: this._tone(180, 0.16, 'triangle', 0.08, 130); break; // empty mug deny
+      case 3: // jump
+        this._tone(210 * j, 0.16, 'triangle', 0.075, 440 * j);
+        this._noiseBurst(0.09, 900, 0.03, 1.5);
+        break;
+      case 4: // swing sword
+        this._noiseBurst(0.16, 1550 * j, 0.095, 1.8);
+        this._tone(360 * j, 0.12, 'sine', 0.035, 170 * j);
+        break;
+      case 5: // cut grass
+        this._noiseBurst(0.18, 2400 * j, 0.11, 1.6);
+        this._noiseBurst(0.12, 3400 * j, 0.055, 2.0, 0.03);
+        break;
+      case 6: // chop tree (woody resonant thud)
+        this._tone(175 * j, 0.14, 'triangle', 0.14, 68 * j);
+        this._tone(340 * j, 0.08, 'sine', 0.05, 140 * j);
+        this._noiseBurst(0.11, 780 * j, 0.095, 1.3);
+        break;
+      case 7: // tree fall (creak + earthy crash)
+        this._tone(145, 0.34, 'sawtooth', 0.05, 62);
+        this._tone(96, 0.48, 'triangle', 0.11, 34, 0.16);
+        this._noiseBurst(0.48, 340, 0.14, 0.8, 0.18);
+        break;
+      case 8: // sandy dig
+        this._noiseBurst(0.22, 460 * j, 0.12, 0.9);
+        this._noiseBurst(0.16, 1100 * j, 0.06, 1.4, 0.05);
+        break;
+      case 9: // sparkling celesta major-9th chest fanfare
+        [523.25, 659.25, 783.99, 987.77, 1174.66].forEach((f, i) => {
+          this._pluck(f, 1.5, 0.085, (i - 2) * 0.22);
+        });
+        setTimeout(() => this._tone(1567.98, 0.95, 'sine', 0.055), 320);
+        break;
+      case 10: // bubbly ascending water-drop mug fill
+        this._noiseBurst(0.32, 1300, 0.08, 1.1);
+        [380, 510, 660, 820].forEach((f, i) => {
+          this._tone(f * j, 0.11, 'sine', 0.05, f * 1.25 * j, i * 0.07);
+        });
+        break;
+      case 11: // refreshing drink
+        this._tone(310, 0.13, 'sine', 0.08, 490);
+        this._tone(430, 0.15, 'sine', 0.075, 650, 0.11);
+        this._pluck(784, 0.65, 0.032, 0);
+        break;
+      case 12: // mount
+        this._tone(210, 0.18, 'triangle', 0.095, 360);
+        this._noiseBurst(0.12, 420, 0.055, 1.0);
+        break;
+      case 13: // dismount
+        this._tone(330, 0.17, 'triangle', 0.085, 175);
+        this._noiseBurst(0.1, 380, 0.045, 1.0, 0.06);
+        break;
+      case 14: // pickup sparkle
+        this._pluck(587.33, 0.7, 0.085, -0.15);
+        setTimeout(() => this._pluck(880.00, 0.95, 0.085, 0.15), 90);
+        break;
+      case 15: // cinematic BotW discovery fifth + warm chime
+        this._pluck(293.66, 2.2, 0.08, -0.25);
+        setTimeout(() => this._pluck(440.00, 2.2, 0.075, 0.25), 95);
+        setTimeout(() => this._pluck(587.33, 2.0, 0.065, -0.1), 210);
+        setTimeout(() => this._tone(880.00, 1.4, 'sine', 0.055), 340);
+        setTimeout(() => this._tone(1174.66, 1.3, 'sine', 0.04), 480);
+        break;
+      case 16: // friendly NPC harp-pip
+        this._pluck(440.00, 0.55, 0.065, 0.1);
+        setTimeout(() => this._pluck(554.37, 0.65, 0.06, 0.2), 95);
+        break;
+      case 17: // frog croak
+        this._tone(185 * j, 0.12, 'sawtooth', 0.018, 125 * j);
+        this._tone(175 * j, 0.11, 'triangle', 0.022, 118 * j, 0.14);
+        break;
+      case 18: // empty mug deny thud
+        this._tone(170, 0.14, 'triangle', 0.075, 115);
+        this._noiseBurst(0.06, 620, 0.035, 1.5);
+        break;
     }
   }
 }

@@ -21,7 +21,7 @@ void Renderer::init(Arena& arena) {
     quality = 1.0f;
     wakeFade = 1.0f;
     particleRng.seed(90210u);
-    sunDir = normalize({-0.72f, 0.44f, -0.53f});
+    sunDir = normalize({-0.54f, 0.48f, 0.69f});
 }
 
 void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_) {

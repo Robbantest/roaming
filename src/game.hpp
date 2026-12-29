@@ -119,6 +119,11 @@ struct GameState {
     float camYaw = 0.0f; // 0 => camera behind knight at +Z looking toward -Z
     float camPitch = 0.24f;
     float camDist = 7.6f;
+    float smoothCamY = 18.2f;
+    float smoothCamDist = 7.6f;
+    float landSquash = 0.0f;
+    float turnLean = 0.0f;
+    bool prevGrounded = true;
 
     // Mount state (+60 movement speed!)
     int32_t mountedAnimalIdx = -1;

@@ -124,7 +124,12 @@ void GameState::init(uint8_t* permMem, size_t permCap, uint8_t* bagMem, size_t b
     camYaw = HALF_PI;
     camPitch = 0.22f;
     camDist = 7.4f;
+    smoothCamY = playerPos.y;
+    smoothCamDist = camDist;
+    landSquash = 0.0f;
+    turnLean = 0.0f;
     grounded = true;
+    prevGrounded = true;
     audioQueueCount = 0;
 
     memset(&hud, 0, sizeof(hud));
@@ -153,7 +158,12 @@ void GameState::startNewGame() {
     camYaw = HALF_PI;
     camPitch = 0.24f;
     camDist = 7.4f;
+    smoothCamY = playerPos.y;
+    smoothCamDist = camDist;
+    landSquash = 0.0f;
+    turnLean = 0.0f;
     grounded = true;
+    prevGrounded = true;
 
     mode = MODE_WAKEUP;
     hud.mode = static_cast<uint32_t>(mode);
@@ -174,6 +184,11 @@ void GameState::respawnHilltop() {
     playerPos = {world.spawnPos.x, world.spawnPos.y + 0.1f, world.spawnPos.z};
     playerVel = {0, 0, 0};
     grounded = true;
+    prevGrounded = true;
+    smoothCamY = playerPos.y;
+    smoothCamDist = camDist;
+    landSquash = 0.0f;
+    turnLean = 0.0f;
     playerYaw = -HALF_PI;
     camYaw = HALF_PI;
     showToast("Återvände till Solängskullen.", 2.5f);
@@ -649,7 +664,13 @@ void GameState::updatePlayer(float dt, const InputState& in) {
 
     if (wishLen > 0.08f) {
         float desiredYaw = m_atan2f(wishDir.x, wishDir.z);
+        float yawDiff = desiredYaw - playerYaw;
+        while (yawDiff > PI) yawDiff -= TWO_PI;
+        while (yawDiff < -PI) yawDiff += TWO_PI;
+        turnLean = m_lerp(turnLean, m_clampf(yawDiff * 1.8f, -0.22f, 0.22f), m_clampf(9.0f * dt, 0.0f, 1.0f));
         playerYaw = m_lerpAngle(playerYaw, desiredYaw, m_clampf(11.0f * dt, 0.0f, 1.0f));
+    } else {
+        turnLean = m_lerp(turnLean, 0.0f, m_clampf(8.0f * dt, 0.0f, 1.0f));
     }
 
     if (in.jump && !prevInput.jump && grounded) {
@@ -694,9 +715,15 @@ void GameState::updatePlayer(float dt, const InputState& in) {
 
     if (playerPos.y <= groundY) {
         playerPos.y = groundY;
+        if (!prevGrounded && playerVel.y < -3.5f) {
+            landSquash = 1.0f;
+            pushAudio(isMounted ? AUDIO_GALLOP : AUDIO_STEP);
+        }
         playerVel.y = 0.0f;
         grounded = true;
     }
+    prevGrounded = grounded;
+    if (landSquash > 0.0f) landSquash = m_maxf(0.0f, landSquash - dt * 4.5f);
 
     float hSpeed = m_sqrtf(playerVel.x * playerVel.x + playerVel.z * playerVel.z);
     if (grounded && hSpeed > 0.5f) {
@@ -1075,6 +1102,8 @@ void GameState::submitWorldVisuals() {
         float maxD = c.goldSparkle ? 360.0f : 210.0f;
         if ((c.pos - renderer.camPos).lenSq() > maxD * maxD) continue;
         float sc = c.scale > 0.1f ? c.scale : 1.0f;
+        float digPop = (c.digProgress > 0.2f && c.digProgress < 0.95f) ? m_sinf((c.digProgress - 0.2f) / 0.75f * PI) * 0.14f : 0.0f;
+        float drawSc = sc * (1.0f + digPop);
         float buriedOff = (1.0f - c.digProgress) * -0.44f * sc;
         Vec3 cp = c.pos + Vec3{0, buriedOff, 0};
         float pulse = 0.45f + 0.35f * m_sinf(time * 3.5f + c.shimmerPhase);
@@ -1083,8 +1112,8 @@ void GameState::submitWorldVisuals() {
         if (c.state == CHEST_BURIED) {
             renderer.submitInstance(MESH_DIRT_MOUND, trs(c.pos, c.yaw, sc), {1, 1, 1}, shimmer * 0.6f);
         }
-        renderer.submitInstance(MESH_CHEST_BASE, trs(cp, c.yaw, sc), tint, shimmer * 0.55f);
-        Mat4 lidM = Mat4::translate(cp) * Mat4::rotateY(c.yaw) * Mat4::translate(0, 0.58f * sc, -0.44f * sc) * Mat4::rotateX(-c.lidAngle) * Mat4::scale(sc);
+        renderer.submitInstance(MESH_CHEST_BASE, trs(cp, c.yaw, drawSc), tint, shimmer * 0.55f);
+        Mat4 lidM = Mat4::translate(cp) * Mat4::rotateY(c.yaw) * Mat4::translate(0, 0.58f * drawSc, -0.44f * drawSc) * Mat4::rotateX(-c.lidAngle) * Mat4::scale(drawSc);
         renderer.submitInstance(MESH_CHEST_LID, lidM, tint, shimmer * 0.6f);
     }
 
@@ -1100,49 +1129,82 @@ void GameState::submitWorldVisuals() {
 
     // Knight (Third-Person, NO backpack!)
     {
-        float wakeT = (mode == MODE_WAKEUP) ? m_smoothstep(0.0f, 1.0f, wakeTimer / wakeDuration) : 1.0f;
+        float rawWake = (mode == MODE_WAKEUP) ? m_clampf(wakeTimer / wakeDuration, 0.0f, 1.0f) : 1.0f;
         Vec3 kBase = playerPos;
         float seatY = 0.0f;
         if (mountedAnimalIdx >= 0) {
             AnimalKind mk = world.animals[mountedAnimalIdx].kind;
             seatY = (mk == ANIMAL_HORSE) ? 1.16f : (mk == ANIMAL_BEAR ? 1.18f : 0.62f);
-            kBase.y += seatY;
+            float mBob = world.animals[mountedAnimalIdx].moving ? m_fabsf(m_sinf(world.animals[mountedAnimalIdx].animPhase)) * 0.08f : m_sinf(time * 2.1f) * 0.02f;
+            kBase.y += seatY + mBob;
         }
 
-        Mat4 root = Mat4::translate(kBase) * Mat4::rotateY(playerYaw);
+        float hSpeed = m_sqrtf(playerVel.x * playerVel.x + playerVel.z * playerVel.z);
+        float moveAmt = m_clampf(hSpeed / 7.0f, 0.0f, 1.0f);
+        bool isSprinting = (hud.movementSpeed > (mountedAnimalIdx >= 0 ? 165u : 105u));
+        float breath = m_sinf(time * 2.2f) * 0.025f;
+        float walkBob = (grounded && mountedAnimalIdx < 0) ? m_fabsf(m_sinf(walkPhase)) * 0.09f * moveAmt : 0.0f;
+        float squashY = 1.0f - m_sinf(landSquash * PI) * 0.12f;
+        float squashXZ = 1.0f + m_sinf(landSquash * PI) * 0.06f;
+        float fwdLean = (mountedAnimalIdx < 0) ? moveAmt * (isSprinting ? 0.18f : 0.08f) : moveAmt * 0.12f;
+        float torsoTwist = m_sinf(walkPhase) * 0.09f * moveAmt;
+        float headIdleYaw = (1.0f - moveAmt) * m_sinf(time * 0.85f) * 0.14f;
+
+        if (actionAnimTimer > 0.0f && (actionKind == 1 || actionKind == 2)) {
+            float p = 1.0f - (actionAnimTimer / 0.4f);
+            torsoTwist += m_sinf(p * TWO_PI) * 0.34f;
+        }
+
+        Mat4 root = Mat4::translate(kBase + Vec3{0.0f, walkBob + breath * 0.6f, 0.0f}) * Mat4::rotateY(playerYaw);
         if (mode == MODE_WAKEUP) {
-            // Lying down peacefully under the oak tree -> sitting up -> standing tall!
-            float lean = m_lerp(-1.35f, 0.0f, wakeT);
-            root = root * Mat4::translate(0, m_lerp(0.28f, 0.0f, wakeT), 0) * Mat4::rotateX(lean);
+            // 2-stage wake-up: reclining -> sitting up (0..0.55) -> standing tall with curious glance (0.55..1.0)
+            float sitT = m_smoothstep(0.0f, 0.55f, rawWake);
+            float standT = m_smoothstep(0.55f, 1.0f, rawWake);
+            float lean = m_lerp(m_lerp(-1.35f, -0.25f, sitT), 0.0f, standT);
+            float lift = m_lerp(m_lerp(0.28f, 0.10f, sitT), 0.0f, standT);
+            headIdleYaw += m_sinf(standT * PI) * 0.42f;
+            root = root * Mat4::translate(0, lift, 0) * Mat4::rotateX(lean);
+        } else {
+            root = root * Mat4::rotateZ(-turnLean) * Mat4::rotateX(fwdLean);
         }
+        root = root * Mat4::scale(squashXZ, squashY, squashXZ);
 
-        float moveAmt = m_clampf(m_sqrtf(playerVel.x * playerVel.x + playerVel.z * playerVel.z) / 7.0f, 0.0f, 1.0f);
-        float legSwing = (mountedAnimalIdx >= 0) ? 0.55f : m_sinf(walkPhase) * 0.55f * moveAmt;
-        float armSwing = -m_sinf(walkPhase) * 0.45f * moveAmt;
+        Mat4 torsoM = root * Mat4::rotateY(torsoTwist) * Mat4::scale(1.0f, 1.0f + breath * 0.8f, 1.0f);
+        renderer.submitInstance(MESH_KNIGHT_TORSO, torsoM);
+        renderer.submitInstance(MESH_KNIGHT_HEAD, torsoM * Mat4::translate(0, 1.38f + breath * 0.4f, 0) * Mat4::rotateY(headIdleYaw));
+
+        bool airborne = (!grounded && mountedAnimalIdx < 0);
+        float legSwing = (mountedAnimalIdx >= 0) ? 0.55f : (airborne ? 0.38f : m_sinf(walkPhase) * 0.55f * moveAmt);
+        float armSwing = airborne ? -0.58f : (-m_sinf(walkPhase) * 0.48f * moveAmt);
 
         if (actionAnimTimer > 0.0f) {
             float p = 1.0f - (actionAnimTimer / 0.4f);
-            if (actionKind == 1 || actionKind == 2) armSwing = -1.6f + m_sinf(p * PI) * 2.4f;
-            else if (actionKind == 5) armSwing = -1.9f; // raise mug to drink!
-            else if (actionKind == 4) armSwing = -0.9f; // dip mug to fill!
+            if (actionKind == 1 || actionKind == 2) {
+                // Crisp wind-up -> decisive slash/chop -> follow-through
+                float swingCurve = (p < 0.25f) ? m_lerp(-0.35f, -2.0f, p / 0.25f) : m_lerp(-2.0f, 0.95f, m_smoothstep(0.25f, 0.82f, p));
+                armSwing = swingCurve;
+            } else if (actionKind == 5) armSwing = -1.9f; // raise mug to drink!
+            else if (actionKind == 4) armSwing = -0.9f;   // dip mug to fill!
         }
 
-        renderer.submitInstance(MESH_KNIGHT_TORSO, root);
-        renderer.submitInstance(MESH_KNIGHT_HEAD, root * Mat4::translate(0, 1.38f, 0));
         // Left & right arms (subtle Gladiator hand-brushing-grass pose when walking unarmed through tall grass!)
-        bool brushingGrass = (mountedAnimalIdx < 0 && equippedTool == TOOL_NONE && actionAnimTimer <= 0.0f &&
+        bool brushingGrass = (grounded && mountedAnimalIdx < 0 && equippedTool == TOOL_NONE && actionAnimTimer <= 0.0f &&
                               moveAmt > 0.15f && isGrassAllowed(playerPos.x, playerPos.z) &&
                               getCutFactor(world, playerPos.x, playerPos.z) < 0.5f);
         float brushZ = brushingGrass ? 0.52f + m_sinf(walkPhase * 0.5f) * 0.06f : 0.0f;
         float brushX = brushingGrass ? -0.34f : armSwing;
+        float lArmZ = airborne ? -0.28f : 0.0f;
 
-        renderer.submitInstance(MESH_KNIGHT_ARM, root * Mat4::translate(-0.34f, 1.26f, 0) * Mat4::rotateX(mountedAnimalIdx >= 0 ? -0.5f : -armSwing));
-        Mat4 rArm = root * Mat4::translate(0.34f, 1.26f, 0) * Mat4::rotateZ(brushZ) * Mat4::rotateX(mountedAnimalIdx >= 0 ? -0.35f : brushX);
+        renderer.submitInstance(MESH_KNIGHT_ARM, torsoM * Mat4::translate(-0.34f, 1.26f, 0) * Mat4::rotateZ(lArmZ) * Mat4::rotateX(mountedAnimalIdx >= 0 ? -0.5f : (airborne ? -0.42f : -armSwing)));
+        Mat4 rArm = torsoM * Mat4::translate(0.34f, 1.26f, 0) * Mat4::rotateZ(airborne ? 0.28f : brushZ) * Mat4::rotateX(mountedAnimalIdx >= 0 ? -0.35f : brushX);
         renderer.submitInstance(MESH_KNIGHT_ARM, rArm);
         // Legs
         if (mountedAnimalIdx >= 0) {
             renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate(-0.28f, 0.62f, 0.05f) * Mat4::rotateZ(-0.45f) * Mat4::rotateX(-0.35f));
             renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate( 0.28f, 0.62f, 0.05f) * Mat4::rotateZ( 0.45f) * Mat4::rotateX(-0.35f));
+        } else if (airborne) {
+            renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate(-0.14f, 0.68f, 0.04f) * Mat4::rotateX(-0.42f));
+            renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate( 0.14f, 0.68f, -0.02f) * Mat4::rotateX( 0.28f));
         } else {
             renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate(-0.14f, 0.64f, 0) * Mat4::rotateX(legSwing));
             renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate( 0.14f, 0.64f, 0) * Mat4::rotateX(-legSwing));
@@ -1162,35 +1224,56 @@ void GameState::submitWorldVisuals() {
         const Animal& a = world.animals[i];
         if ((a.pos - renderer.camPos).lenSq() > 210.0f * 210.0f) continue;
 
+        float aBreath = 1.0f + m_sinf(time * 2.0f + static_cast<float>(i) * 1.7f) * 0.02f;
+        float p = a.animPhase;
         Mat4 root = Mat4::translate(a.pos) * Mat4::rotateY(a.yaw);
         if (a.kind == ANIMAL_HORSE) {
-            float g = a.moving ? m_sinf(a.animPhase) * 0.58f : 0.0f;
-            float bob = a.moving ? m_fabsf(m_sinf(a.animPhase)) * 0.09f : 0.0f;
+            float fl = a.moving ? m_sinf(p) * 0.62f : 0.0f;
+            float fr = a.moving ? m_sinf(p + 0.55f) * 0.62f : 0.0f;
+            float hl = a.moving ? m_sinf(p + PI) * 0.62f : 0.0f;
+            float hr = a.moving ? m_sinf(p + PI + 0.55f) * 0.62f : 0.0f;
+            float bob = a.moving ? m_fabsf(m_sinf(p)) * 0.10f : m_sinf(time * 2.0f + i) * 0.015f;
+            float pitch = a.moving ? m_sinf(p) * 0.06f : 0.0f;
             Vec3 t = horseTint(a.variant);
-            renderer.submitInstance(MESH_HORSE_BODY, root * Mat4::translate(0, bob, 0), t);
-            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate(-0.26f, 0.98f,  0.62f) * Mat4::rotateX( g), t);
-            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate( 0.26f, 0.98f,  0.62f) * Mat4::rotateX(-g), t);
-            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate(-0.26f, 0.98f, -0.62f) * Mat4::rotateX(-g), t);
-            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate( 0.26f, 0.98f, -0.62f) * Mat4::rotateX( g), t);
+            Mat4 bodyM = root * Mat4::translate(0, bob, 0) * Mat4::rotateX(pitch) * Mat4::scale(1.0f, aBreath, 1.0f);
+            renderer.submitInstance(MESH_HORSE_BODY, bodyM, t);
+            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate(-0.26f, 0.98f,  0.62f) * Mat4::rotateX(fl), t);
+            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate( 0.26f, 0.98f,  0.62f) * Mat4::rotateX(fr), t);
+            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate(-0.26f, 0.98f, -0.62f) * Mat4::rotateX(hl), t);
+            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate( 0.26f, 0.98f, -0.62f) * Mat4::rotateX(hr), t);
         } else if (a.kind == ANIMAL_WOLF) {
-            float g = a.moving ? m_sinf(a.animPhase) * 0.55f : 0.0f;
+            float fl = a.moving ? m_sinf(p) * 0.58f : 0.0f;
+            float fr = a.moving ? m_sinf(p + 0.55f) * 0.58f : 0.0f;
+            float hl = a.moving ? m_sinf(p + PI) * 0.58f : 0.0f;
+            float hr = a.moving ? m_sinf(p + PI + 0.55f) * 0.58f : 0.0f;
+            float bob = a.moving ? m_fabsf(m_sinf(p)) * 0.07f : m_sinf(time * 2.4f + i) * 0.012f;
+            float pitch = a.moving ? m_sinf(p) * 0.06f : 0.0f;
             Vec3 t = wolfTint(a.variant);
-            renderer.submitInstance(MESH_WOLF_BODY, root, t);
-            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate(-0.18f, 0.66f,  0.42f) * Mat4::rotateX( g), t);
-            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate( 0.18f, 0.66f,  0.42f) * Mat4::rotateX(-g), t);
-            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate(-0.18f, 0.66f, -0.42f) * Mat4::rotateX(-g), t);
-            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate( 0.18f, 0.66f, -0.42f) * Mat4::rotateX( g), t);
+            Mat4 bodyM = root * Mat4::translate(0, bob, 0) * Mat4::rotateX(pitch) * Mat4::scale(1.0f, aBreath, 1.0f);
+            renderer.submitInstance(MESH_WOLF_BODY, bodyM, t);
+            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate(-0.18f, 0.66f,  0.42f) * Mat4::rotateX(fl), t);
+            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate( 0.18f, 0.66f,  0.42f) * Mat4::rotateX(fr), t);
+            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate(-0.18f, 0.66f, -0.42f) * Mat4::rotateX(hl), t);
+            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate( 0.18f, 0.66f, -0.42f) * Mat4::rotateX(hr), t);
         } else if (a.kind == ANIMAL_BEAR) {
-            float g = a.moving ? m_sinf(a.animPhase) * 0.42f : 0.0f;
+            float fl = a.moving ? m_sinf(p) * 0.44f : 0.0f;
+            float fr = a.moving ? m_sinf(p + 0.55f) * 0.44f : 0.0f;
+            float hl = a.moving ? m_sinf(p + PI) * 0.44f : 0.0f;
+            float hr = a.moving ? m_sinf(p + PI + 0.55f) * 0.44f : 0.0f;
+            float bob = a.moving ? m_fabsf(m_sinf(p)) * 0.08f : m_sinf(time * 1.6f + i) * 0.018f;
+            float pitch = a.moving ? m_sinf(p) * 0.05f : 0.0f;
             Vec3 t = bearTint(a.variant);
-            renderer.submitInstance(MESH_BEAR_BODY, root, t);
-            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate(-0.42f, 0.78f,  0.56f) * Mat4::rotateX( g), t);
-            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate( 0.42f, 0.78f,  0.56f) * Mat4::rotateX(-g), t);
-            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate(-0.42f, 0.78f, -0.56f) * Mat4::rotateX(-g), t);
-            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate( 0.42f, 0.78f, -0.56f) * Mat4::rotateX( g), t);
+            Mat4 bodyM = root * Mat4::translate(0, bob, 0) * Mat4::rotateX(pitch) * Mat4::scale(1.0f, aBreath, 1.0f);
+            renderer.submitInstance(MESH_BEAR_BODY, bodyM, t);
+            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate(-0.42f, 0.78f,  0.56f) * Mat4::rotateX(fl), t);
+            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate( 0.42f, 0.78f,  0.56f) * Mat4::rotateX(fr), t);
+            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate(-0.42f, 0.78f, -0.56f) * Mat4::rotateX(hl), t);
+            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate( 0.42f, 0.78f, -0.56f) * Mat4::rotateX(hr), t);
         } else if (a.kind == ANIMAL_FROG) {
+            float hopStretch = 1.0f + a.hopHeight * 0.45f;
+            float hopSq = 1.0f / m_sqrtf(hopStretch);
             Vec3 ft = (a.variant == 0) ? Vec3{1,1,1} : (a.variant == 1 ? Vec3{0.82f, 1.15f, 0.72f} : Vec3{1.15f, 1.05f, 0.65f});
-            renderer.submitInstance(MESH_FROG, root, ft, 0.0f, false);
+            renderer.submitInstance(MESH_FROG, root * Mat4::scale(hopSq, hopStretch, hopSq), ft, 0.0f, false);
         } else if (a.kind == ANIMAL_BUTTERFLY) {
             float flap = m_sinf(a.animPhase) * 0.95f;
             Vec3 bt = butterflyTint(a.variant);
@@ -1200,10 +1283,13 @@ void GameState::submitWorldVisuals() {
         }
     }
 
-    // Friendly NPCs (Gnomes, Humans, Trolls — waving cheerfully when player approaches!)
+    // Friendly NPCs (Gnomes, Humans, Trolls — idle breathing & cheerful waving bounce!)
     for (uint32_t i = 0; i < world.npcCount; ++i) {
         const Npc& n = world.npcs[i];
-        Mat4 root = Mat4::translate(n.pos) * Mat4::rotateY(n.yaw);
+        float idleBob = m_sinf(time * 2.1f + static_cast<float>(i) * 1.3f) * 0.025f;
+        float idleSway = (1.0f - n.waveAmount) * m_sinf(time * 1.1f + static_cast<float>(i) * 2.1f) * 0.06f;
+        float waveBounce = m_fabsf(m_sinf(n.wavePhase)) * 0.07f * n.waveAmount;
+        Mat4 root = Mat4::translate(n.pos + Vec3{0.0f, idleBob + waveBounce, 0.0f}) * Mat4::rotateY(n.yaw) * Mat4::rotateZ(idleSway);
         float armLift = m_lerp(0.15f, -2.55f, n.waveAmount);
         float armWave = m_sinf(n.wavePhase) * 0.42f * n.waveAmount;
 
@@ -1230,10 +1316,12 @@ void GameState::buildRenderFrame(float aspect) {
     float fade = 1.0f;
 
     if (mode == MODE_MAIN_MENU) {
-        // Breathtaking sweeping vista echoing bild.png over Solängskullen, cottage, horse & distant peaks!
+        // Breathtaking sweeping vista over Solängskullen, cottage, horse & distant peaks!
         float oa = menuOrbitAngle;
         camPos = {m_sinf(oa) * 16.5f + 2.0f, terrainHeight(0, 0) + 5.8f, m_cosf(oa) * 14.5f + 6.0f};
         camTarget = {-16.0f, terrainHeight(-16.0f, -32.0f) + 3.2f, -32.0f};
+        smoothCamY = playerPos.y;
+        smoothCamDist = camDist;
     } else if (mode == MODE_WAKEUP) {
         float t = m_smoothstep(0.0f, 1.0f, wakeTimer / wakeDuration);
         fade = m_smoothstep(0.0f, 0.45f, wakeTimer / wakeDuration);
@@ -1241,12 +1329,20 @@ void GameState::buildRenderFrame(float aspect) {
         Vec3 endCam = playerPos + Vec3{7.2f, 3.6f, 0.0f};
         camPos = lerp(startCam, endCam, t);
         camTarget = playerPos + lerp(Vec3{0.0f, 0.8f, 0.0f}, Vec3{0.0f, 2.2f, 0.0f}, t);
+        smoothCamY = playerPos.y;
+        smoothCamDist = camDist;
     } else {
         float sy, cy; m_sincosf(camYaw, sy, cy);
         float sp, cp; m_sincosf(camPitch, sp, cp);
         float mountRaise = (mountedAnimalIdx >= 0) ? 1.0f : 0.0f;
-        Vec3 pivot = playerPos + Vec3{0, 1.85f + mountRaise, 0};
-        camPos = pivot + Vec3{sy * cp * camDist, sp * camDist, cy * cp * camDist};
+        float hSpeed = m_sqrtf(playerVel.x * playerVel.x + playerVel.z * playerVel.z);
+        bool isSprinting = (hud.movementSpeed > (mountedAnimalIdx >= 0 ? 165u : 105u));
+        float targetDist = camDist + (mountedAnimalIdx >= 0 ? 1.15f : 0.0f) + (isSprinting ? 0.55f : 0.0f);
+        smoothCamY = m_lerp(smoothCamY, playerPos.y, 0.16f);
+        smoothCamDist = m_lerp(smoothCamDist, targetDist, 0.14f);
+        float camSway = grounded ? m_sinf(walkPhase) * 0.035f * m_clampf(hSpeed / 7.5f, 0.0f, 1.0f) : 0.0f;
+        Vec3 pivot = Vec3{playerPos.x, smoothCamY + 1.85f + mountRaise + camSway, playerPos.z};
+        camPos = pivot + Vec3{sy * cp * smoothCamDist, sp * smoothCamDist, cy * cp * smoothCamDist};
         float cGround = terrainHeight(camPos.x, camPos.z) + 1.15f;
         if (camPos.y < cGround) camPos.y = cGround;
         camTarget = pivot + Vec3{0, 0.35f, 0};

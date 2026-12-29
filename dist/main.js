@@ -222,6 +222,7 @@ async function boot() {
   const toggleBag = () => {
     if (mode !== 2 || modalOpen) return;
     sound.unlock();
+    sound.playUi('bag');
     bagOpen = !bagOpen;
     if (bagOpen) {
       if (document.pointerLockElement === canvas) document.exitPointerLock();
@@ -312,6 +313,14 @@ async function boot() {
     if (canvas.requestPointerLock) canvas.requestPointerLock();
   });
 
+  // Subtle click sound for all menu/modal buttons
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('.btn, .icon-btn, .quality-opt, .tool-slot')) {
+      sound.unlock();
+      sound.playUi('click');
+    }
+  });
+
   // Sync control sliders with loaded values
   $('opt-mouse-sens').value = input.settings.mouseSens;
   $('val-mouse-sens').textContent = input.settings.mouseSens.toFixed(1);
@@ -326,6 +335,7 @@ async function boot() {
   let lastT = performance.now();
   let fpsFrames = 0;
   let fpsAcc = 0;
+  const CARDINALS = ['N', 'NÖ', 'Ö', 'SÖ', 'S', 'SV', 'V', 'NV'];
 
   const updateHudFromWasm = () => {
     const ptr = wasm.get_hud_ptr();
@@ -344,6 +354,7 @@ async function boot() {
     const curZone = dv.getUint32(48, true);
     const bagTotal = dv.getUint32(56, true);
     const promptKind = dv.getUint32(60, true);
+    const camYaw = dv.getFloat32(84, true);
     const discTimer = dv.getFloat32(92, true);
     const discZone = dv.getUint32(96, true);
     const npcTimer = dv.getFloat32(100, true);
@@ -352,6 +363,12 @@ async function boot() {
 
     const promptText = readFixedCStr(bytes, ptr + 112, 96);
     const toastText = readFixedCStr(bytes, ptr + 208, 112);
+
+    // camYaw=0 looks -Z (North=0°), +HALF_PI looks -X (West=270°)
+    const deg = (((-camYaw * 180 / Math.PI) % 360) + 360) % 360;
+    const cIdx = Math.round(deg / 45) % 8;
+    $('compass-dir').textContent = CARDINALS[cIdx];
+    $('compass-deg').textContent = `${Math.round(deg)}°`;
 
     $('hud-zone-name').textContent = readCStr(wasm.get_zone_name(curZone));
     $('hud-zone-count').textContent = `${discCount}/${totalZones}`;

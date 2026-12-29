@@ -169,9 +169,19 @@ void main() {
         float stroke = noise2(vec2(vWorldPos.x * 0.28 + vWorldPos.z * 0.14, vWorldPos.z * 0.85));
         float macro = noise2(vWorldPos.xz * 0.045);
         float brush = noise2(vec2(vWorldPos.x * 1.4, vWorldPos.z * 0.45));
+        float isTrail = smoothstep(0.02, 0.16, baseCol.r - baseCol.g * 0.88);
         baseCol *= (0.84 + 0.24 * micro) * (0.92 + 0.16 * brush);
-        baseCol = mix(baseCol, baseCol * vec3(1.26, 1.14, 0.76), smoothstep(0.38, 0.76, macro) * 0.55);
+        baseCol = mix(baseCol, baseCol * vec3(1.26, 1.14, 0.76), smoothstep(0.38, 0.76, macro) * 0.52);
         baseCol *= (0.92 + 0.16 * stroke);
+        // Textured sunlit ochre pebble/earth grit on winding dirt trails
+        if (isTrail > 0.01) {
+            float grit = noise2(vWorldPos.xz * 3.8);
+            float pebble = noise2(vWorldPos.xz * 9.5 + vec2(3.1, 7.4));
+            float rut = noise2(vec2(vWorldPos.x * 0.65, vWorldPos.z * 2.2));
+            vec3 trailCol = baseCol * vec3(1.08, 0.98, 0.82) * (0.76 + 0.34 * grit + 0.20 * pebble);
+            baseCol = mix(baseCol, trailCol, isTrail);
+            N = normalize(N + vec3((grit - 0.5) * 0.28 * isTrail, 0.0, (rut - 0.5) * 0.24 * isTrail));
+        }
         N = normalize(N + vec3((micro - 0.5) * 0.18, 0.0, (stroke - 0.5) * 0.18));
     } else if (mat > 1.5 && mat < 2.5) {
         // Bold painterly cliff planes & Twin Peaks terracotta/cerulean rock shading!
@@ -204,63 +214,63 @@ void main() {
     float sh = sampleShadow(vShadowPos);
     sh = mix(sh, 1.0, smoothstep(105.0, 145.0, dist));
 
-    // Signature Zelda BotW 2-tone cel lighting (crisp-soft sunlit terminator!)
+    // Signature Zelda BotW 2-tone cel lighting (crisp-soft golden-hour terminator!)
     float NdotL = dot(N, L);
-    float celBand = smoothstep(-0.10, 0.16, NdotL);
+    float celBand = smoothstep(-0.08, 0.14, NdotL);
     float diff = mix(celBand, max(NdotL, 0.0), 0.30);
     float sunAmt = diff * mix(0.22, 1.0, sh);
 
-    // Bold chiaroscuro sweeping cloud shadows across the valley (bild_2.png!)
+    // Bold chiaroscuro sweeping cloud shadows across the valley
     float cloud = noise2(vWorldPos.xz * 0.0072 + vec2(uTime * 0.011, -uTime * 0.007));
     float cloudBand = smoothstep(0.34, 0.66, cloud);
-    sunAmt *= mix(0.34, 1.14, cloudBand);
+    sunAmt *= mix(0.38, 1.16, cloudBand);
 
-    vec3 sunCol = vec3(1.28, 1.08, 0.70);
-    vec3 skyShadow = vec3(0.16, 0.38, 0.50);
+    vec3 sunCol = vec3(1.38, 1.12, 0.68);
+    vec3 skyShadow = vec3(0.14, 0.32, 0.50);
     vec3 skyTop = vec3(0.38, 0.68, 0.86);
-    vec3 bounceCol = vec3(0.18, 0.30, 0.16);
+    vec3 bounceCol = vec3(0.22, 0.34, 0.15);
     vec3 hemi = mix(bounceCol, mix(skyShadow, skyTop, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)), 0.80);
 
-    vec3 lit = baseCol * (hemi * 0.70 * ao + sunCol * sunAmt * 0.98);
+    vec3 lit = baseCol * (hemi * 0.68 * ao + sunCol * sunAmt * 0.98);
 
-    // Soft golden-cyan rim light catching edges of knight, horses, trees & cliffs
-    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8);
-    float sunRim = smoothstep(-0.15, 0.65, dot(-V, L)) * 0.65 + 0.35;
+    // Golden-cyan rim light separating knight, horses, trees & cliffs from background
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.6);
+    float sunRim = smoothstep(-0.15, 0.65, dot(-V, L)) * 0.60 + 0.40;
     if (mat > 0.5) {
-        lit += mix(skyTop, sunCol, 0.62) * rim * sunRim * 0.28 * ao;
+        lit += mix(skyTop, sunCol, 0.66) * rim * sunRim * 0.38 * ao;
     }
 
     // Foliage backlit golden translucency
     if (mat > 0.5 && mat < 1.5) {
         float back = pow(clamp(dot(V, -L), 0.0, 1.0), 2.6);
-        lit += baseCol * vec3(1.14, 0.98, 0.34) * back * 0.48;
+        lit += baseCol * vec3(1.18, 1.00, 0.36) * back * 0.50;
     }
 
     // Metal / knight armor stylized specular highlight
     if (mat > 3.5 && mat < 4.5) {
         vec3 H = normalize(L + V);
-        float spec = smoothstep(0.66, 0.86, pow(max(dot(N, H), 0.0), 26.0));
-        lit += sunCol * spec * 1.05 * sh;
+        float spec = smoothstep(0.64, 0.84, pow(max(dot(N, H), 0.0), 26.0));
+        lit += sunCol * spec * 1.15 * sh;
     }
 
-    // Emissive warm windows, lanterns, crystals, golden tower filigree
+    // Emissive warm windows, lanterns, crystals, golden filigree
     if (mat > 4.5 && mat < 5.5) {
-        lit = baseCol * (1.36 + 0.18 * sin(uTime * 2.8 + vWorldPos.x * 0.4));
+        lit = baseCol * (1.42 + 0.18 * sin(uTime * 2.8 + vWorldPos.x * 0.4));
     }
     if (shimmer > 0.01) {
         float pulse = 0.5 + 0.5 * sin(uTime * 4.5);
-        lit += vec3(0.85, 0.75, 0.32) * shimmer * (0.25 + 0.35 * pulse);
+        lit += vec3(0.88, 0.78, 0.34) * shimmer * (0.28 + 0.35 * pulse);
     }
 
-    // Crisp vivid foreground + dramatic turquoise-gold valley mist on Twin Peaks & far ridges
-    float fogDist = smoothstep(42.0, 410.0, dist);
-    fogDist = pow(fogDist, 1.28);
-    float heightMist = exp(-max(0.0, vWorldPos.y - 8.0) * 0.068) * smoothstep(46.0, 210.0, dist);
-    float fog = clamp(max(fogDist * 0.78, heightMist * 0.44), 0.0, 0.84);
+    // Clearer foreground & midground with rich cerulean-gold atmospheric perspective on Twin Peaks
+    float fogDist = smoothstep(85.0, 460.0, dist);
+    fogDist = pow(fogDist, 1.25);
+    float heightMist = exp(-max(0.0, vWorldPos.y - 7.0) * 0.075) * smoothstep(75.0, 260.0, dist);
+    float fog = clamp(max(fogDist * 0.64, heightMist * 0.34), 0.0, 0.68);
 
     float sunView = max(dot(-V, L), 0.0);
-    vec3 mistCool = vec3(0.42, 0.74, 0.88);
-    vec3 mistWarm = vec3(1.06, 0.90, 0.68);
+    vec3 mistCool = vec3(0.36, 0.66, 0.86);
+    vec3 mistWarm = vec3(1.10, 0.86, 0.58);
     vec3 fogCol = mix(mistCool, mistWarm, pow(sunView, 2.0) * 0.65);
     lit = mix(lit, fogCol, fog);
 
@@ -403,25 +413,25 @@ void main() {
     float cloudLight = mix(0.38, 1.12, smoothstep(0.34, 0.66, cloud));
 
     float dist = length(uCamPos - vWorldPos);
-    // Deep grounded roots -> silky sunlit emerald-gold upper stalks
-    float rootAo = mix(0.28, 1.12, smoothstep(0.0, 0.84, vWind)) * clamp(vAo, 0.32, 1.16);
-    vec3 sunCol = vec3(1.28, 1.08, 0.68);
-    vec3 shadeCol = vec3(0.18, 0.42, 0.50);
-    vec3 lit = vColor * rootAo * (shadeCol * 0.66 + sunCol * sh * cloudLight * 0.84);
+    // Balanced grounded roots -> silky sunlit emerald-gold upper stalks
+    float rootAo = mix(0.42, 1.14, smoothstep(0.0, 0.82, vWind)) * clamp(vAo, 0.36, 1.16);
+    vec3 sunCol = vec3(1.36, 1.12, 0.68);
+    vec3 shadeCol = vec3(0.18, 0.40, 0.50);
+    vec3 lit = vColor * rootAo * (shadeCol * 0.68 + sunCol * sh * cloudLight * 0.86);
 
     // Sweeping golden sunlight shimmer on wind wave crests (Gladiator meadow feel!)
     if (vIsFlower < 0.5) {
-        float crest = smoothstep(0.65, 1.15, vWave) * vWind * sh * cloudLight;
-        lit += vec3(0.34, 0.30, 0.08) * crest * 0.65;
+        float crest = smoothstep(0.60, 1.15, vWave) * vWind * sh * cloudLight;
+        lit += vec3(0.38, 0.32, 0.09) * crest * 0.82;
     }
 
     // Luminous golden subsurface translucency when gazing toward the sun
     float back = pow(clamp(dot(V, -L), 0.0, 1.0), 2.4);
-    lit += vColor * vec3(1.20, 1.00, 0.34) * back * 0.58 * vWind * sh * cloudLight;
+    lit += vColor * vec3(1.24, 1.02, 0.36) * back * 0.60 * vWind * sh * cloudLight;
 
-    float fog = clamp(smoothstep(42.0, 390.0, dist) * 0.78, 0.0, 0.80);
+    float fog = clamp(smoothstep(80.0, 440.0, dist) * 0.62, 0.0, 0.66);
     float sunView = max(dot(-V, L), 0.0);
-    vec3 fogCol = mix(vec3(0.42, 0.74, 0.88), vec3(1.06, 0.90, 0.68), pow(sunView, 2.0) * 0.65);
+    vec3 fogCol = mix(vec3(0.36, 0.66, 0.86), vec3(1.10, 0.86, 0.58), pow(sunView, 2.0) * 0.65);
     lit = mix(lit, fogCol, fog);
 
     fragColor = vec4(lit, 1.0);
@@ -532,8 +542,8 @@ void main() {
     }
 
     float dist = length(uCamPos - vWorldPos);
-    float fog = clamp(1.0 - exp(-dist * 0.00185), 0.0, 0.80);
-    col = mix(col, vec3(0.46, 0.76, 0.82), fog);
+    float fog = clamp(1.0 - exp(-dist * 0.0013), 0.0, 0.62);
+    col = mix(col, vec3(0.42, 0.72, 0.86), fog);
     fragColor = vec4(col, alpha);
 }
 )GLSL";
@@ -592,10 +602,10 @@ void main() {
     vec3 L = normalize(uSunDir);
 
     float elev = clamp(dir.y, 0.0, 1.0);
-    // Dramatic cerulean concept-art sky fading to warm golden-apricot horizon (bild.png & bild_2.png!)
-    vec3 zenith = vec3(0.10, 0.48, 0.82);
-    vec3 midSky = vec3(0.38, 0.78, 0.92);
-    vec3 horizon = vec3(0.98, 0.90, 0.76);
+    // Dramatic cerulean concept-art sky fading to warm golden-apricot horizon
+    vec3 zenith = vec3(0.08, 0.38, 0.78);
+    vec3 midSky = vec3(0.34, 0.74, 0.92);
+    vec3 horizon = vec3(1.02, 0.88, 0.70);
 
     vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.26, elev));
     col = mix(col, zenith, smoothstep(0.20, 0.82, elev));
@@ -610,15 +620,15 @@ void main() {
     float beam = sin(dir.y * 12.0 + dir.z * 9.0 + dir.x * 4.0) * 0.5 + 0.5;
     col += vec3(1.0, 0.88, 0.58) * pow(sd, 2.2) * pow(beam, 3.0) * smoothstep(0.0, 0.35, elev) * 0.14;
 
-    // Dramatic volumetric painterly clouds: warm rose-apricot tops & cool slate-blue storm bellies!
+    // Dramatic volumetric painterly clouds: warm rose-apricot tops & deep slate-blue bellies
     if (dir.y > 0.01) {
         vec2 cp = dir.xz / (dir.y + 0.16) * 0.95 + vec2(uTime * 0.010, -uTime * 0.006);
         float cl = fbm(cp);
         float clTop = fbm(cp + vec2(-0.08, -0.06));
         float mask = smoothstep(0.42, 0.74, cl) * smoothstep(0.01, 0.16, dir.y);
         float shade = smoothstep(0.32, 0.78, clTop);
-        vec3 cloudBelly = vec3(0.44, 0.54, 0.68);
-        vec3 cloudWarm = mix(vec3(1.04, 0.88, 0.82), vec3(1.18, 1.06, 0.90), pow(sd, 1.2));
+        vec3 cloudBelly = vec3(0.34, 0.44, 0.62);
+        vec3 cloudWarm = mix(vec3(1.08, 0.90, 0.80), vec3(1.24, 1.08, 0.86), pow(sd, 1.2));
         vec3 cloudCol = mix(cloudBelly, cloudWarm, shade * 0.82 + pow(sd, 1.6) * 0.25);
         col = mix(col, cloudCol, mask * 0.86);
     }
@@ -727,7 +737,7 @@ float computeSSAO(vec2 uv) {
     }
     occ /= float(taps);
     float fadeDist = 1.0 - smoothstep(85.0, 155.0, z);
-    return clamp(1.0 - occ * 1.55 * fadeDist, 0.22, 1.0);
+    return clamp(1.0 - occ * 1.25 * fadeDist, 0.38, 1.0);
 }
 
 vec3 aces(vec3 x) {
@@ -737,29 +747,30 @@ vec3 aces(vec3 x) {
 void main() {
     vec3 col = texture(uScene, vUv).rgb;
 
-    // Apply real Screen-Space Ambient Occlusion tinted in cool painterly slate-blue!
+    // Apply real Screen-Space Ambient Occlusion tinted in cool painterly slate-blue
     float ao = computeSSAO(vUv);
-    col *= mix(vec3(0.24, 0.34, 0.48), vec3(1.0), ao);
+    col *= mix(vec3(0.36, 0.46, 0.60), vec3(1.0), ao);
 
-    // Fast 5-tap highlight bloom for radiant sun glow & golden spire sheen
+    // Fast 5-tap highlight bloom for radiant sun glow & golden updraft sheen
     vec3 b0 = texture(uScene, vUv + uTexelSize * vec2( 2.5,  2.5)).rgb;
     vec3 b1 = texture(uScene, vUv + uTexelSize * vec2(-2.5,  2.5)).rgb;
     vec3 b2 = texture(uScene, vUv + uTexelSize * vec2( 2.5, -2.5)).rgb;
     vec3 b3 = texture(uScene, vUv + uTexelSize * vec2(-2.5, -2.5)).rgb;
     vec3 bAvg = (b0 + b1 + b2 + b3) * 0.25;
     vec3 bloom = max(bAvg - vec3(0.84), vec3(0.0));
-    col += bloom * 0.38;
+    col += bloom * 0.42;
 
-    // Warm sunlit concept-art contrast & rich natural saturation
-    col = aces(col * 0.96);
+    // Crisper filmic contrast curve & natural painterly saturation
+    col = aces(col * 1.04);
     col = pow(col, vec3(1.0 / 2.2));
+    col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
     float luma = dot(col, vec3(0.299, 0.587, 0.114));
-    col = mix(vec3(luma), col, 1.24);
+    col = mix(vec3(luma), col, 1.22);
 
     // Subtle soft vignette
     vec2 q = vUv - 0.5;
-    float vig = 1.0 - dot(q, q) * 0.36;
-    col *= clamp(vig, 0.70, 1.0);
+    float vig = 1.0 - dot(q, q) * 0.30;
+    col *= clamp(vig, 0.72, 1.0);
 
     // Morning wake-up fade-in
     col *= clamp(uWakeFade, 0.0, 1.0);
