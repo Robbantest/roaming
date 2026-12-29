@@ -27,6 +27,12 @@ void* memmove(void* dst, const void* src, __SIZE_TYPE__ n) {
     }
     return dst;
 }
+
+__SIZE_TYPE__ strlen(const char* s) {
+    __SIZE_TYPE__ n = 0;
+    while (s[n] != '\0') ++n;
+    return n;
+}
 }
 #endif
 

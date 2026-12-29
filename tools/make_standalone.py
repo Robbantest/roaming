@@ -38,6 +38,6 @@ bundled_js = "\n\n".join([
 html = html.replace('<link rel="stylesheet" href="style.css" />', f"<style>\n{css}\n</style>")
 html = html.replace('<script type="module" src="main.js"></script>', f"<script>\n{bundled_js}\n</script>")
 
-out_path = DIST / "riddarens_aventyr_standalone.html"
+out_path = DIST / "roaming_standalone.html"
 out_path.write_text(html, encoding="utf-8")
 print(f"Created {out_path} ({len(html)} bytes)")

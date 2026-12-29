@@ -15,7 +15,7 @@ export const DEFAULT_BINDINGS = {
   pause:     { label: 'Paus / Meny',        key: 'Escape',     pad: 9  }, // Start
 };
 
-const STORAGE_KEY = 'riddarens_aventyr_controls_v1';
+const STORAGE_KEY = 'roaming_controls_v1';
 
 export function prettyKey(code) {
   if (!code) return '—';

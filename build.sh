@@ -27,7 +27,7 @@ for src in "${SRCS[@]}"; do
   OBJS+=("$obj")
   clang++ --target=wasm32 -std=c++20 -O2 -nostdlib \
     -fno-exceptions -fno-rtti -fno-threadsafe-statics \
-    -fno-stack-protector -fno-builtin-memcpy -fno-builtin-memset \
+    -fno-stack-protector -fno-builtin-memcpy -fno-builtin-memset -fno-builtin-strlen \
     -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter \
     -c "$src" -o "$obj" &
   PIDS+=("$!")

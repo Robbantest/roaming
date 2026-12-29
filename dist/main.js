@@ -19,7 +19,7 @@ function showError(err) {
   let text = stack && stack.startsWith(header) ? stack : (stack ? `${header}\n${stack}` : header);
   const isBlob = location.protocol === 'blob:';
   if (/csp|content security policy|wasm|unsafe-eval|compileerror/i.test(header) || (isBlob && /boot@/i.test(stack))) {
-    text += '\n\nTips: Förhandsvisningen i chatten blockerar WebAssembly av säkerhetsskäl (CSP). Ladda ner riddarens_aventyr_standalone.html och öppna den direkt i Firefox eller Chrome (eller kör via webbserver/GitHub Pages).';
+    text += '\n\nTips: Förhandsvisningen i chatten blockerar WebAssembly av säkerhetsskäl (CSP). Ladda ner roaming_standalone.html och öppna den direkt i Firefox eller Chrome (eller kör via webbserver/GitHub Pages).';
   }
   box.textContent = 'Kunde inte starta spelet:\n' + text;
   box.classList.remove('hidden');

@@ -1,9 +1,9 @@
-# AGENTS.md — Riddarens Äventyr
+# AGENTS.md — Roaming
 
-Handover guide for future agent sessions working on **Riddarens Äventyr**. Read this before making edits so you understand the architecture, user requirements, build commands, and hard-won pitfalls that must not regress.
+Handover guide for future agent sessions working on **Roaming**. Read this before making edits so you understand the architecture, user requirements, build commands, and hard-won pitfalls that must not regress.
 
 ## 1. Project Overview
-- **Name**: *Riddarens Äventyr* (Swedish UI & prose)
+- **Name**: *Roaming* (Swedish UI & prose)
 - **Genre**: Peaceful 3D open-world third-person adventure/exploration game (no enemies)
 - **Stack**: Freestanding **C++20 → WebAssembly (`wasm32`)** compiled directly with `clang++` + `wasm-ld` (zero Emscripten) + custom renderer exporting zero-copy buffers to a thin **WebGL2** host in `web/`
 - **Target Browsers**: Firefox and Chrome (fast build time ~2–3s, high performance & painterly visuals)
@@ -23,14 +23,14 @@ Handover guide for future agent sessions working on **Riddarens Äventyr**. Read
   - **Axe (`Yxa`)**: Chops down trees (fall animation → stump + pinecone).
   - **Sword (`Svärd`)**: Slashes tall grass down into the persistent `cutGrid` (`256 × 256` covering `512 × 512 m` center).
   - **Mug (`Mugg`)**: Fill at wells or clear water sources, then drink (must be refilled before drinking again).
-- **Controls & Menus**: Simple Keyboard + Mouse **and** Gamepad/Controller support, rebindable in both Main Menu and Pause Menu (`Esc` / `Start`). Bindings persist in `localStorage` under `riddarens_aventyr_controls_v1`.
+- **Controls & Menus**: Simple Keyboard + Mouse **and** Gamepad/Controller support, rebindable in both Main Menu and Pause Menu (`Esc` / `Start`). Bindings persist in `localStorage` under `roaming_controls_v1`.
 
 ## 3. Directory & File Map
 | Path | Purpose |
 | --- | --- |
 | `build.sh` | Parallel freestanding `clang++ --target=wasm32 -std=c++20 -O2 -nostdlib` build → `dist/game.wasm` and copies `web/*` into `dist/`. |
 | `Makefile` | Targets: `wasm` (default), `test` (native C++20 unit tests), `standalone` (single-file HTML), `clean`. |
-| `tools/make_standalone.py` | Inlines `style.css`, JS modules (stripping `import`/`export`), and base64-encoded `dist/game.wasm` into `dist/riddarens_aventyr_standalone.html`. |
+| `tools/make_standalone.py` | Inlines `style.css`, JS modules (stripping `import`/`export`), and base64-encoded `dist/game.wasm` into `dist/roaming_standalone.html`. |
 | `src/core.hpp` | Arenas, `GrowArray`, RNG, export macro, core helpers. |
 | `src/math.hpp` | Vec/Mat/Quat/Frustum math (no libc dependency). |
 | `src/world_gen.hpp`, `src/world_gen.cpp` | Analytic heightfield, rivers/waterfall/lagoon/marsh, trails, biomes, 14 zones, trees, rocks, buildings, wells, 3 updrafts + grand chests, regular/buried chests, pickups, animals, NPCs, `cutGrid`. |
@@ -46,7 +46,7 @@ Handover guide for future agent sessions working on **Riddarens Äventyr**. Read
 | `web/input.js` | Unified Keyboard/Mouse/Gamepad input, rebinding UI, `localStorage`. |
 | `web/audio.js` | Procedural Web Audio API soundscape (wind + 18 SFX events). |
 | `web/main.js` | Wasm loader (base64 inline or `fetch('game.wasm')`), HUD/bag/zone DOM sync, Firefox/Chrome `showError` with CSP detection. |
-| `dist/` | Built web deliverables (`game.wasm`, `index.html`, `riddarens_aventyr_standalone.html`, JS/CSS). `dist/.obj/` and `dist/test_native` are gitignored. |
+| `dist/` | Built web deliverables (`game.wasm`, `index.html`, `roaming_standalone.html`, JS/CSS). `dist/.obj/` and `dist/test_native` are gitignored. |
 | `.github/workflows/pages.yml` | CI workflow that installs `clang` + `lld`, builds Wasm + standalone HTML, and deploys `./dist` to GitHub Pages. |
 
 ## 4. Build, Test & Verification Commands
@@ -56,7 +56,7 @@ Prerequisites on Ubuntu/Debian: `clang++` (18+), `lld` (`wasm-ld`), `python3`, `
 # 1. Compile C++20 -> dist/game.wasm (~2-3s) & copy web/* to dist/
 ./build.sh
 
-# 2. Build standalone single-file HTML (dist/riddarens_aventyr_standalone.html)
+# 2. Build standalone single-file HTML (dist/roaming_standalone.html)
 python3 tools/make_standalone.py
 # Or both together: make standalone
 
@@ -89,7 +89,7 @@ To verify visually in a browser, serve `dist/` over a normal HTTP server (e.g. `
 
 ## 6. Critical Pitfalls — Do Not Regress
 1. **No static C++ objects with non-trivial constructors in Wasm**: Adding `.init_array` entries causes `lld-18` with `-Wl,--no-entry` to wrap exported functions with `__wasm_call_ctors()`, which silently **wipes global game state on every export call**. Keep raw `alignas(...) static uint8_t` storage initialized inside `game_init()` (in `src/exports.cpp`) and keep `-Wl,--stack-first` in `build.sh`.
-2. **Keep non-inline `extern "C"` `memcpy`/`memset`/`memmove`** in `src/exports.cpp` under `#ifdef __wasm__` and never re-add `-Wl,--allow-undefined`. `WebAssembly.Module.imports` must stay `[]`.
+2. **Keep non-inline `extern "C"` `memcpy`/`memset`/`memmove`/`strlen`** in `src/exports.cpp` under `#ifdef __wasm__` (with `-fno-builtin-memcpy -fno-builtin-memset -fno-builtin-strlen` in `build.sh` so `clang-21` / `wasm-ld-21` never emits undefined `strlen` imports) and never re-add `-Wl,--allow-undefined`. `WebAssembly.Module.imports` must stay `[]`.
 3. **Sync ABI offsets on both sides**: Any field added/reordered in `HudSnapshot` or `FrameUniforms` must be mirrored in `web/main.js` and `web/gpu_driver.js`.
 4. **Pause menu state sync**: `GameState::setMode()` and `GameState::startNewGame()` must update `hud.mode` immediately because `GameState::update()` returns early when `mode == MODE_PAUSED`.
 5. **WebGL2 SSAO & Firefox compatibility**:
@@ -97,13 +97,13 @@ To verify visually in a browser, serve `dist/` over a normal HTTP server (e.g. `
    - Keep `gl.checkFramebufferStatus` fallback from `RGBA16F` to `RGBA8`.
    - Keep unbinding `TEXTURE1` and `TEXTURE0` at the end of `render()` to prevent Firefox texture feedback-loop warnings on the next frame.
    - Keep `showError()` in `web/main.js` displaying `err.name` and `err.message` (Firefox omits them from `err.stack`).
-6. **CSP Sandbox Limitation**: Built-in chat HTML preview iframes (`blob:https://*.scf.usercontent.goog/...`) block `WebAssembly.instantiate` via Content-Security-Policy (no `'wasm-unsafe-eval'`). Always test and play by opening `dist/riddarens_aventyr_standalone.html` directly in Firefox/Chrome, serving over HTTP, or using GitHub Pages.
+6. **CSP Sandbox Limitation**: Built-in chat HTML preview iframes (`blob:https://*.scf.usercontent.goog/...`) block `WebAssembly.instantiate` via Content-Security-Policy (no `'wasm-unsafe-eval'`). Always test and play by opening `dist/roaming_standalone.html` directly in Firefox/Chrome, serving over HTTP, or using GitHub Pages.
 7. **Software WebGL2 performance**: Keep SSAO tap counts lean (`4 / 6 / 10` with `155m` cutoff) so software rendering and headless captures do not time out. (Note: `backdrop-filter` on the main menu card can slow software screenshot capture in SwiftShader, though gameplay captures cleanly.)
 8. **Asset cleanup**: Keep inline SVG favicon in `web/index.html` to avoid `/favicon.ico` 404 console errors.
 
 ## 7. Current Status
 - All core gameplay features, Zelda/Gladiator visual overhaul, western camera rotation (`~90°` left), real depth-buffer SSAO, 3 updrafts + gold-sparking grand chests, Firefox/CSP error handling, and `sceneDepthTex` + texture-unbind fixes are implemented and verified.
-- Latest verification: `dist/game.wasm` (266 KB, `imports: []`), `dist/riddarens_aventyr_standalone.html` (~417 KB), **11/11** native C++ tests passing, zero browser console/WebGL2 errors.
+- Latest verification: `dist/game.wasm` (266 KB, `imports: []`), `dist/roaming_standalone.html` (~417 KB), **11/11** native C++ tests passing, zero browser console/WebGL2 errors.
 - Note on `tools/make_standalone.py`: Strips lines starting with `import ` or `export ` — keep module imports/exports at the start of single lines in `web/*.js` so bundling continues to work cleanly.
 
 ## 8. Potential Next Extensions
