@@ -279,6 +279,177 @@ struct MeshBuilder {
         }
     }
 
+    struct LoftRing {
+        Vec3 center;
+        float rx;
+        float ryTop;
+        float ryBot;
+        Vec3 colTop;
+        Vec3 colBot;
+        float wind;
+    };
+
+    // Seamless watertight loft with asymmetric vertical ellipses, rounded end caps, and smooth area-weighted normals.
+    // Right-handed frame {R, U, T} guarantees strictly outward CCW winding for all tubes, bodies, necks, tails & limbs.
+    void addLoft(const LoftRing* rings, int ringCount, int segs, float mat = 6.0f,
+                 float startCap = 0.14f, float endCap = 0.14f, bool paintCoat = false) {
+        if (ringCount < 2 || segs < 4) return;
+        uint32_t startVert = verts.count;
+        uint32_t startIdx = indices.count;
+
+        auto frameFor = [&](int r, Vec3& outR, Vec3& outU, Vec3& outT) {
+            Vec3 t;
+            if (r == 0) t = rings[1].center - rings[0].center;
+            else if (r == ringCount - 1) t = rings[ringCount - 1].center - rings[ringCount - 2].center;
+            else t = rings[r + 1].center - rings[r - 1].center;
+            outT = t.lenSq() > 1e-6f ? normalize(t) : Vec3{0, 0, 1};
+            Vec3 refX = m_fabsf(outT.x) < 0.90f ? Vec3{1, 0, 0} : Vec3{0, 0, 1};
+            outR = normalize(refX - outT * dot(refX, outT));
+            outU = normalize(cross(outT, outR)); // cross(R, U) == +T
+        };
+
+        auto emitRing = [&](const Vec3& center, const Vec3& R, const Vec3& U,
+                            float rx, float ryTop, float ryBot,
+                            const Vec3& colTop, const Vec3& colBot, float wind, float rNorm) {
+            uint32_t base = verts.count;
+            for (int s = 0; s < segs; ++s) {
+                float a = static_cast<float>(s) / segs * TWO_PI;
+                float sa, ca; m_sincosf(a, sa, ca);
+                float ry = sa >= 0.0f ? ryTop : ryBot;
+                Vec3 p = center + R * (ca * rx) + U * (sa * ry);
+                float tV = sa * 0.5f + 0.5f;
+                Vec3 col = lerp(colBot, colTop, tV);
+                if (paintCoat) {
+                    // Subtle organic warm sheen + soft painted pinto flank/rump markings directly on smooth surface
+                    float n1 = fbm2(p.z * 2.4f + 1.7f, p.y * 2.8f + m_fabsf(p.x) * 1.6f, 3);
+                    float n2 = fbm2(p.z * 4.8f - 3.1f, p.x * 4.2f + p.y * 2.1f, 2);
+                    col *= (0.90f + 0.20f * n1);
+                    float sideMask = m_smoothstep(0.10f, 0.26f, m_fabsf(p.x));
+                    float zoneRump = m_smoothstep(-0.92f, -0.58f, p.z) * (1.0f - m_smoothstep(-0.20f, 0.14f, p.z));
+                    float patch = m_smoothstep(0.50f, 0.72f, n1 * 0.78f + n2 * 0.30f) * zoneRump * sideMask;
+                    col = lerp(col, Vec3{0.89f, 0.85f, 0.78f}, patch * 0.88f);
+                }
+                float ao = m_lerp(0.76f, 1.04f, tV) * m_lerp(0.92f, 1.0f, m_sinf(rNorm * PI));
+                addV(p, normalize(R * ca + U * sa), col, mat, wind, ao);
+            }
+            return base;
+        };
+
+        Vec3 R0, U0, T0;
+        frameFor(0, R0, U0, T0);
+        Vec3 RL, UL, TL;
+        frameFor(ringCount - 1, RL, UL, TL);
+
+        // Start pole + rounded bevel ring
+        uint32_t pStart = addV(rings[0].center - T0 * startCap, -T0, lerp(rings[0].colBot, rings[0].colTop, 0.5f), mat, rings[0].wind, 0.88f);
+        uint32_t capStartRing = emitRing(rings[0].center - T0 * (startCap * 0.45f), R0, U0,
+            rings[0].rx * 0.62f, rings[0].ryTop * 0.62f, rings[0].ryBot * 0.62f,
+            rings[0].colTop, rings[0].colBot, rings[0].wind, 0.0f);
+
+        uint32_t firstMain = verts.count;
+        for (int r = 0; r < ringCount; ++r) {
+            Vec3 R, U, T;
+            frameFor(r, R, U, T);
+            float rNorm = ringCount > 1 ? static_cast<float>(r) / (ringCount - 1) : 0.5f;
+            emitRing(rings[r].center, R, U, rings[r].rx, rings[r].ryTop, rings[r].ryBot,
+                rings[r].colTop, rings[r].colBot, rings[r].wind, rNorm);
+        }
+
+        // End rounded bevel ring + pole
+        uint32_t capEndRing = emitRing(rings[ringCount - 1].center + TL * (endCap * 0.45f), RL, UL,
+            rings[ringCount - 1].rx * 0.62f, rings[ringCount - 1].ryTop * 0.62f, rings[ringCount - 1].ryBot * 0.62f,
+            rings[ringCount - 1].colTop, rings[ringCount - 1].colBot, rings[ringCount - 1].wind, 1.0f);
+        uint32_t pEnd = addV(rings[ringCount - 1].center + TL * endCap, TL, lerp(rings[ringCount - 1].colBot, rings[ringCount - 1].colTop, 0.5f), mat, rings[ringCount - 1].wind, 0.90f);
+
+        auto bridgeRings = [&](uint32_t rA, uint32_t rB) {
+            for (int s = 0; s < segs; ++s) {
+                int ns = (s + 1) % segs;
+                addQuad(rA + s, rA + ns, rB + ns, rB + s);
+            }
+        };
+
+        for (int s = 0; s < segs; ++s) {
+            int ns = (s + 1) % segs;
+            addTri(pStart, capStartRing + ns, capStartRing + s);
+        }
+        bridgeRings(capStartRing, firstMain);
+        for (int r = 0; r < ringCount - 1; ++r) {
+            bridgeRings(firstMain + r * segs, firstMain + (r + 1) * segs);
+        }
+        bridgeRings(firstMain + (ringCount - 1) * segs, capEndRing);
+        for (int s = 0; s < segs; ++s) {
+            int ns = (s + 1) % segs;
+            addTri(pEnd, capEndRing + s, capEndRing + ns);
+        }
+
+        computeSmoothNormals(startVert, startIdx);
+    }
+
+    // Cleaved-plane natural craggy boulder builder: strictly outward watertight manifold with organic rock facets & flat base.
+    void addCragRock(const Vec3& center, float rx, float ry, float rz, const Vec3& colBase, uint32_t seed, float flatTop = 0.0f) {
+        uint32_t startVert = verts.count;
+        uint32_t startIdx = indices.count;
+        Rng rr;
+        rr.seed(seed * 7919u + 313u);
+
+        constexpr int PLANE_COUNT = 8;
+        Vec3 planeN[PLANE_COUNT];
+        float planeD[PLANE_COUNT];
+        for (int i = 0; i < PLANE_COUNT; ++i) {
+            float theta = rr.range(0.0f, TWO_PI);
+            float z = rr.range(-0.65f, 0.92f);
+            float r = m_sqrtf(m_maxf(0.0f, 1.0f - z * z));
+            planeN[i] = normalize({r * m_cosf(theta), z, r * m_sinf(theta)});
+            planeD[i] = rr.range(0.60f, 0.88f);
+        }
+
+        constexpr int STACKS = 10;
+        constexpr int SLICES = 14;
+        for (int st = 0; st <= STACKS; ++st) {
+            float phi = static_cast<float>(st) / STACKS * PI;
+            float sp, cp; m_sincosf(phi, sp, cp);
+            for (int sl = 0; sl <= SLICES; ++sl) {
+                float theta = static_cast<float>(sl) / SLICES * TWO_PI;
+                float st_, ct; m_sincosf(theta, st_, ct);
+                Vec3 dir{sp * ct, cp, sp * st_};
+
+                // Multi-plane cleavage carving + horizontal sedimentary strata ridges
+                float rad = 1.0f;
+                for (int p = 0; p < PLANE_COUNT; ++p) {
+                    float dp = dot(dir, planeN[p]);
+                    if (dp > planeD[p] * 0.72f) {
+                        float cut = (dp - planeD[p] * 0.72f) / m_maxf(0.15f, 1.0f - planeD[p] * 0.72f);
+                        rad -= cut * 0.24f;
+                    }
+                }
+                float strata = m_sinf(dir.y * 9.0f + fbm2(dir.x * 3.0f + seed, dir.z * 3.0f, 2) * 3.2f) * 0.055f;
+                float rough = (fbm2(dir.x * 2.8f + seed * 1.3f, dir.z * 2.8f + dir.y * 2.1f, 3) - 0.5f) * 0.26f;
+                rad = m_clampf(rad + strata + rough, 0.50f, 1.18f);
+
+                Vec3 p{dir.x * rx * rad, dir.y * ry * rad, dir.z * rz * rad};
+                if (flatTop > 0.0f && p.y > ry * flatTop) {
+                    p.y = m_lerp(p.y, ry * flatTop, 0.65f);
+                }
+                // Grounded base slightly tucked flat so boulders seat firmly into hillsides
+                if (p.y < -ry * 0.36f) {
+                    p.y = m_lerp(p.y, -ry * 0.36f, 0.78f);
+                }
+                Vec3 col = colBase * (0.84f + 0.30f * m_clampf(dir.y * 0.5f + 0.5f, 0.0f, 1.0f) + strata * 1.2f);
+                float ao = m_lerp(0.62f, 1.06f, m_clampf(dir.y * 0.5f + 0.5f, 0.0f, 1.0f));
+                addV(center + p, dir, col, 2.0f, 0.0f, ao);
+            }
+        }
+        int stride = SLICES + 1;
+        for (int st = 0; st < STACKS; ++st) {
+            for (int sl = 0; sl < SLICES; ++sl) {
+                uint32_t a = startVert + st * stride + sl;
+                uint32_t b = a + stride;
+                addQuad(a, a + 1, b + 1, b);
+            }
+        }
+        computeSmoothNormals(startVert, startIdx);
+    }
+
     MeshData finalize(Arena& arena) {
         MeshData out{};
         out.vertCount = verts.count;
@@ -301,15 +472,16 @@ struct MeshBuilder {
     }
 };
 
-void buildTerrainChunk(MeshLibrary& lib, Arena& arena, Arena& scratch, int cx, int cz) {
-    constexpr int N = 40; // Smoother rolling hills
-    MeshBuilder mb;
-    scratch.reset();
-    mb.init(scratch, (N + 1) * (N + 1) + 10, N * N * 6 + 10);
-
+static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm) {
+    constexpr int N = 40;
     float x0 = -WORLD_HALF + cx * CHUNK_SIZE;
     float z0 = -WORLD_HALF + cz * CHUNK_SIZE;
     float step = CHUNK_SIZE / N;
+    Vec3 sunD = normalize({-0.66f, 0.42f, 0.62f});
+    const float shDists[5] = {10.0f, 24.0f, 48.0f, 90.0f, 150.0f};
+
+    Vec3 mn{1e9f, 1e9f, 1e9f}, mx{-1e9f, -1e9f, -1e9f};
+    uint32_t cursor = 0;
 
     for (int iz = 0; iz <= N; ++iz) {
         float z = z0 + iz * step;
@@ -318,30 +490,105 @@ void buildTerrainChunk(MeshLibrary& lib, Arena& arena, Arena& scratch, int cx, i
             float y = terrainHeight(x, z);
             Vec3 n = terrainNormal(x, z);
             BiomeSample bs = sampleBiome(x, z);
-
-            // Rich painterly emerald-olive meadow blending seamlessly into sunlit ochre trails & Twin Peaks cliffs!
-            Vec3 meadowCol = lerp({0.14f, 0.36f, 0.09f}, {0.30f, 0.54f, 0.13f}, fbm2(x * 0.025f, z * 0.025f, 3));
-            Vec3 forestCol{0.09f, 0.24f, 0.10f};
-            Vec3 marshCol{0.13f, 0.30f, 0.14f};
-            Vec3 sandCol{0.58f, 0.49f, 0.33f};
-            Vec3 rockCol = lerp({0.25f, 0.34f, 0.44f}, {0.52f, 0.44f, 0.38f}, fbm2(x * 0.032f, z * 0.032f, 3));
-            Vec3 snowCol{0.86f, 0.91f, 0.94f};
-
             float tm = trailMask(x, z);
-            Vec3 col = meadowCol;
-            col = lerp(col, forestCol, bs.forest * 0.72f);
-            col = lerp(col, marshCol, bs.marsh * 0.65f);
-            col = lerp(col, sandCol, bs.sand * 0.85f);
-            col = lerp(col, rockCol, bs.rock);
-            col = lerp(col, snowCol, bs.snow);
-            col = lerp(col, {0.60f, 0.50f, 0.34f}, tm * (1.0f - bs.rock * 0.5f));
 
-            float mat = bs.rock > 0.52f ? 2.0f : 0.0f;
-            float ao = m_clampf(0.84f + n.y * 0.20f - bs.waterDepth * 0.12f - tm * 0.06f, 0.55f, 1.05f);
-            mb.addV({x, y, z}, n, col, mat, 0.0f, ao);
+            // Long-range directional mountain/hillside cast shadows baked cleanly into vertex AO!
+            float maxOcc = 0.0f;
+            for (int k = 0; k < 5; ++k) {
+                float d = shDists[k];
+                float shH = terrainHeight(x + sunD.x * d, z + sunD.z * d);
+                float rayH = y + sunD.y * d;
+                float diff = shH - rayH;
+                if (diff > 0.6f) {
+                    maxOcc = m_maxf(maxOcc, m_clampf((diff - 0.6f) / (6.0f + d * 0.14f), 0.0f, 1.0f));
+                }
+            }
+
+            Vec3 col{};
+            float mat = 0.0f;
+            if (realm == 1u) {
+                // Glöddalen: rich golden-amber & burnt-crimson highland world
+                Vec3 meadowCol = lerp({0.62f, 0.36f, 0.10f}, {0.82f, 0.58f, 0.16f}, fbm2(x * 0.025f, z * 0.025f, 3));
+                float crimsonPatch = m_smoothstep(0.52f, 0.78f, fbm2(x * 0.018f - 4.0f, z * 0.018f + 9.0f, 3));
+                meadowCol = lerp(meadowCol, {0.68f, 0.20f, 0.12f}, crimsonPatch * 0.55f);
+                Vec3 forestCol{0.44f, 0.15f, 0.08f};
+                Vec3 marshCol{0.52f, 0.28f, 0.11f};
+                Vec3 sandCol{0.78f, 0.54f, 0.28f};
+                Vec3 rockCol = lerp({0.48f, 0.18f, 0.12f}, {0.78f, 0.42f, 0.18f}, fbm2(x * 0.032f, z * 0.032f, 3));
+
+                col = meadowCol;
+                col = lerp(col, forestCol, bs.forest * 0.72f);
+                col = lerp(col, marshCol, bs.marsh * 0.58f);
+                col = lerp(col, sandCol, bs.sand * 0.85f);
+                col = lerp(col, rockCol, bs.rock);
+                col = lerp(col, {0.82f, 0.60f, 0.30f}, tm * (1.0f - bs.rock * 0.5f));
+                mat = bs.rock > 0.52f ? 2.0f : 0.0f;
+            } else {
+                // Gröna dalen: emerald hills, ochre trails, icy Everest, dark caldera Volcano + glowing magma channels!
+                Vec3 meadowCol = lerp({0.14f, 0.36f, 0.09f}, {0.30f, 0.54f, 0.13f}, fbm2(x * 0.025f, z * 0.025f, 3));
+                Vec3 forestCol{0.09f, 0.24f, 0.10f};
+                Vec3 marshCol{0.13f, 0.30f, 0.14f};
+                Vec3 sandCol{0.58f, 0.49f, 0.33f};
+                Vec3 rockCol = lerp({0.25f, 0.34f, 0.44f}, {0.52f, 0.44f, 0.38f}, fbm2(x * 0.032f, z * 0.032f, 3));
+                Vec3 snowCol{0.92f, 0.95f, 0.99f};
+                Vec3 iceCol{0.50f, 0.78f, 0.96f};
+                Vec3 basaltCol = lerp({0.12f, 0.10f, 0.11f}, {0.26f, 0.17f, 0.14f}, fbm2(x * 0.045f, z * 0.045f, 3));
+
+                col = meadowCol;
+                col = lerp(col, forestCol, bs.forest * 0.72f);
+                col = lerp(col, marshCol, bs.marsh * 0.65f);
+                col = lerp(col, sandCol, bs.sand * 0.85f);
+                col = lerp(col, rockCol, bs.rock);
+                col = lerp(col, snowCol, bs.snow);
+                col = lerp(col, iceCol, bs.ice * 0.85f);
+                col = lerp(col, basaltCol, bs.volcano);
+                Vec3 trailCol = lerp({0.60f, 0.50f, 0.34f}, {0.42f, 0.43f, 0.46f}, m_smoothstep(26.0f, 48.0f, y));
+                col = lerp(col, trailCol, tm * (1.0f - m_maxf(bs.rock * 0.62f, bs.snow * 0.78f)));
+
+                if (bs.volcano > 0.25f) {
+                    mat = 8.0f;
+                    float dxV = x + 312.0f;
+                    float dzV = z + 52.0f;
+                    float dv = m_sqrtf(dxV * dxV + dzV * dzV);
+                    float lavaPool = 1.0f - m_smoothstep(5.5f, 11.8f, dv);
+                    // 3 organic magma trickles curving down the visible east/southeast slope toward Solängskullen!
+                    float ang = m_atan2f(dzV, dxV);
+                    float flowMask = m_smoothstep(8.0f, 16.0f, dv) * (1.0f - m_smoothstep(34.0f, 46.0f, dv));
+                    float wobble = m_sinf(dv * 0.28f) * 0.16f;
+                    float s1 = 1.0f - m_smoothstep(0.06f, 0.17f, m_fabsf(ang - (0.22f + wobble)));
+                    float s2 = 1.0f - m_smoothstep(0.05f, 0.15f, m_fabsf(ang - (-0.32f - wobble)));
+                    float s3 = 1.0f - m_smoothstep(0.05f, 0.14f, m_fabsf(ang - (0.76f + wobble * 0.8f)));
+                    float lava = m_maxf(lavaPool, m_maxf(s1, m_maxf(s2, s3)) * flowMask);
+                    if (lava > 0.35f) {
+                        col = lerp({0.98f, 0.32f, 0.04f}, {1.0f, 0.68f, 0.14f}, m_clampf((lava - 0.35f) * 1.6f, 0.0f, 1.0f));
+                        mat = 5.0f;
+                    }
+                } else if (bs.snow > 0.45f || bs.ice > 0.30f) {
+                    mat = 7.0f;
+                } else if (bs.rock > 0.52f) {
+                    mat = 2.0f;
+                }
+            }
+
+            float baseAo = m_clampf(0.84f + n.y * 0.20f - bs.waterDepth * 0.12f - tm * 0.06f, 0.55f, 1.05f);
+            float ao = m_clampf(baseAo * (1.0f - maxOcc * 0.56f), 0.40f, 1.05f);
+            mesh.verts[cursor++] = {x, y, z, n.x, n.y, n.z, col.x, col.y, col.z, mat, 0.0f, ao};
+
+            mn.x = m_minf(mn.x, x); mn.y = m_minf(mn.y, y); mn.z = m_minf(mn.z, z);
+            mx.x = m_maxf(mx.x, x); mx.y = m_maxf(mx.y, y); mx.z = m_maxf(mx.z, z);
         }
     }
+    mesh.boundCenter = (mn + mx) * 0.5f;
+    mesh.boundRadius = (mx - mn).len() * 0.5f;
+}
 
+void buildTerrainChunk(MeshLibrary& lib, Arena& arena, Arena& scratch, int cx, int cz) {
+    constexpr int N = 40;
+    MeshBuilder mb;
+    scratch.reset();
+    mb.init(scratch, (N + 1) * (N + 1) + 10, N * N * 6 + 10);
+
+    for (int i = 0; i < (N + 1) * (N + 1); ++i) mb.addV({0, 0, 0}, {0, 1, 0}, {1, 1, 1}, 0.0f, 0.0f, 1.0f);
     int stride = N + 1;
     for (int iz = 0; iz < N; ++iz) {
         for (int ix = 0; ix < N; ++ix) {
@@ -350,8 +597,83 @@ void buildTerrainChunk(MeshLibrary& lib, Arena& arena, Arena& scratch, int cx, i
             mb.addQuad(a, b, b + 1, a + 1);
         }
     }
+    MeshData md = mb.finalize(arena);
+    fillTerrainChunkVerts(md, cx, cz, getActiveRealm());
+    lib.meshes[MESH_TERRAIN_START + cz * CHUNK_GRID + cx] = md;
+}
 
-    lib.meshes[MESH_TERRAIN_START + cz * CHUNK_GRID + cx] = mb.finalize(arena);
+static void fillWaterAndUpdraftVerts(MeshLibrary& lib, uint32_t realm) {
+    Vec3 riverCol = (realm == 1u) ? Vec3{0.24f, 0.50f, 0.52f} : Vec3{0.10f, 0.52f, 0.68f};
+    Vec3 marshCol = (realm == 1u) ? Vec3{0.34f, 0.48f, 0.34f} : Vec3{0.14f, 0.44f, 0.42f};
+    Vec3 lagCol   = (realm == 1u) ? Vec3{0.24f, 0.56f, 0.58f} : Vec3{0.10f, 0.60f, 0.76f};
+    Vec3 fallCol  = (realm == 1u) ? Vec3{0.92f, 0.78f, 0.52f} : Vec3{0.62f, 0.88f, 0.96f};
+    Vec3 updCol   = (realm == 1u) ? Vec3{1.0f, 0.82f, 0.46f}  : Vec3{0.90f, 0.96f, 1.0f};
+
+    // River ribbon (mesh 64)
+    {
+        MeshData& m = lib.meshes[MESH_WATER_RIVER];
+        constexpr int SEGS = 120;
+        if (m.verts && m.vertCount == (SEGS + 1) * 2) {
+            float zStart = -265.0f, zEnd = 235.0f;
+            for (int i = 0; i <= SEGS; ++i) {
+                float t = static_cast<float>(i) / SEGS;
+                float z = m_lerp(zStart, zEnd, t);
+                float cx = riverCenterX(z);
+                float hw = riverHalfWidth(z) + 1.4f;
+                float y = riverWaterHeight(z);
+                float rapid = (z > 45.0f && z < 98.0f) ? 1.0f : 0.0f;
+                m.verts[i * 2 + 0] = {cx - hw, y, z, 0, 1, 0, riverCol.x, riverCol.y, riverCol.z, rapid, 0.0f, t};
+                m.verts[i * 2 + 1] = {cx + hw, y, z, 0, 1, 0, riverCol.x, riverCol.y, riverCol.z, rapid, 1.0f, t};
+            }
+        }
+    }
+    auto tintMeshCol = [&](MeshId id, const Vec3& c) {
+        MeshData& m = lib.meshes[id];
+        if (!m.verts) return;
+        for (uint32_t i = 0; i < m.vertCount; ++i) {
+            m.verts[i].r = c.x; m.verts[i].g = c.y; m.verts[i].b = c.z;
+        }
+    };
+    tintMeshCol(MESH_WATER_MARSH, marshCol);
+    tintMeshCol(MESH_WATER_LAGOON, lagCol);
+    tintMeshCol(MESH_WATERFALL, fallCol);
+
+    // Updraft ribbons (mesh 116)
+    {
+        MeshData& m = lib.meshes[MESH_UPDRAFT];
+        const float sitesR0[3][2] = { {-148.0f, -36.0f}, {-52.0f, -255.0f}, {188.0f, -148.0f} };
+        const float sitesR1[3][2] = { {  62.0f, -48.0f}, {-102.0f,  56.0f}, {-188.0f, -108.0f} };
+        const float (*sites)[2] = (realm == 1u) ? sitesR1 : sitesR0;
+        constexpr int RIBBONS = 4;
+        constexpr int SEGS = 28;
+        constexpr float HEIGHT = 56.0f;
+        uint32_t expected = 3u * RIBBONS * (SEGS + 1) * 2u;
+        if (m.verts && m.vertCount == expected) {
+            uint32_t cur = 0;
+            for (int s = 0; s < 3; ++s) {
+                float bx = sites[s][0];
+                float bz = sites[s][1];
+                float by = terrainHeight(bx, bz) + 0.5f;
+                for (int r = 0; r < RIBBONS; ++r) {
+                    float baseAng = r * (TWO_PI / RIBBONS) + s * 0.7f;
+                    for (int k = 0; k <= SEGS; ++k) {
+                        float t = static_cast<float>(k) / SEGS;
+                        float ang = baseAng + t * TWO_PI * 2.2f;
+                        float rad = m_lerp(2.4f, 5.8f, t);
+                        float y = by + t * HEIGHT;
+                        float sa, ca; m_sincosf(ang, sa, ca);
+                        Vec3 c{bx + ca * rad, y, bz + sa * rad};
+                        Vec3 n = normalize({ca, 0.2f, sa});
+                        float halfW = m_lerp(0.65f, 1.45f, t);
+                        Vec3 tang{-sa * halfW * 0.45f, halfW * 0.9f, ca * halfW * 0.45f};
+                        Vec3 p0 = c - tang, p1 = c + tang;
+                        m.verts[cur++] = {p0.x, p0.y, p0.z, n.x, n.y, n.z, updCol.x, updCol.y, updCol.z, 3.0f, 0.0f, t};
+                        m.verts[cur++] = {p1.x, p1.y, p1.z, n.x, n.y, n.z, updCol.x, updCol.y, updCol.z, 3.0f, 1.0f, t};
+                    }
+                }
+            }
+        }
+    }
 }
 
 void buildWaterMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
@@ -360,16 +682,10 @@ void buildWaterMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         MeshBuilder mb;
         mb.init(scratch, 400, 1200);
         constexpr int SEGS = 120;
-        float zStart = -265.0f, zEnd = 235.0f;
         for (int i = 0; i <= SEGS; ++i) {
             float t = static_cast<float>(i) / SEGS;
-            float z = m_lerp(zStart, zEnd, t);
-            float cx = riverCenterX(z);
-            float hw = riverHalfWidth(z) + 1.4f;
-            float y = riverWaterHeight(z);
-            float rapid = (z > 45.0f && z < 98.0f) ? 1.0f : 0.0f;
-            mb.addV({cx - hw, y, z}, {0, 1, 0}, {0.10f, 0.52f, 0.68f}, rapid, 0.0f, t);
-            mb.addV({cx + hw, y, z}, {0, 1, 0}, {0.10f, 0.52f, 0.68f}, rapid, 1.0f, t);
+            mb.addV({0, 0, 0}, {0, 1, 0}, {0.10f, 0.52f, 0.68f}, 0.0f, 0.0f, t);
+            mb.addV({0, 0, 0}, {0, 1, 0}, {0.10f, 0.52f, 0.68f}, 0.0f, 1.0f, t);
         }
         for (int i = 0; i < SEGS; ++i) {
             uint32_t a = i * 2;
@@ -422,16 +738,52 @@ void buildWaterMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
 }
 
 void buildRockMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
-    // Sculpted smooth weathered boulders (NO harsh triangle faceting!)
-    for (int v = 0; v < 3; ++v) {
+    // 5 natural cleaved-plane craggy boulder archetypes (eliminates egg-smooth round rocks!)
+    // 0: stepped granite ledge + side outcrop
+    {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 900, 2600);
-        Vec3 col = (v == 0) ? Vec3{0.40f, 0.48f, 0.51f} : (v == 1 ? Vec3{0.50f, 0.46f, 0.41f} : Vec3{0.35f, 0.44f, 0.48f});
-        mb.addSphere({0, 0.52f, 0}, 1.05f, 0.74f, 0.92f, 10, 14, col, 2.0f, 0.0f, 0.24f, 11u + v * 37u);
-        mb.addSphere({0.42f, 0.34f, 0.25f}, 0.62f, 0.50f, 0.58f, 8, 12, col * 0.94f, 2.0f, 0.0f, 0.20f, 71u + v * 13u);
-        mb.computeSmoothNormals(0, 0);
-        lib.meshes[MESH_ROCK_0 + v] = mb.finalize(arena);
+        mb.init(scratch, 1200, 3600);
+        mb.addCragRock({0.0f, 0.48f, 0.0f}, 1.08f, 0.72f, 0.94f, {0.42f, 0.48f, 0.51f}, 11u, 0.62f);
+        mb.addCragRock({0.54f, 0.28f, 0.28f}, 0.58f, 0.44f, 0.54f, {0.37f, 0.44f, 0.48f}, 23u, 0.0f);
+        lib.meshes[MESH_ROCK_0] = mb.finalize(arena);
+    }
+    // 1: tall leaning split monolith
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1200, 3600);
+        mb.addCragRock({-0.08f, 0.68f, 0.04f}, 0.78f, 1.18f, 0.72f, {0.48f, 0.44f, 0.39f}, 47u, 0.0f);
+        mb.addCragRock({0.42f, 0.38f, -0.22f}, 0.46f, 0.62f, 0.48f, {0.42f, 0.39f, 0.35f}, 61u, 0.0f);
+        lib.meshes[MESH_ROCK_1] = mb.finalize(arena);
+    }
+    // 2: wide flat mossy erratic slab
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1200, 3600);
+        mb.addCragRock({0.0f, 0.36f, 0.0f}, 1.32f, 0.54f, 1.02f, {0.36f, 0.44f, 0.47f}, 83u, 0.48f);
+        mb.addCragRock({-0.55f, 0.24f, 0.32f}, 0.66f, 0.36f, 0.62f, {0.33f, 0.41f, 0.43f}, 97u, 0.45f);
+        lib.meshes[MESH_ROCK_2] = mb.finalize(arena);
+    }
+    // 3: triple jagged talus cluster
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1400, 4200);
+        mb.addCragRock({-0.32f, 0.44f, -0.18f}, 0.72f, 0.66f, 0.62f, {0.45f, 0.43f, 0.40f}, 127u, 0.0f);
+        mb.addCragRock({0.46f, 0.32f, 0.16f}, 0.62f, 0.48f, 0.56f, {0.39f, 0.42f, 0.45f}, 149u, 0.0f);
+        mb.addCragRock({0.04f, 0.26f, 0.44f}, 0.48f, 0.40f, 0.52f, {0.49f, 0.45f, 0.39f}, 163u, 0.0f);
+        lib.meshes[MESH_ROCK_3] = mb.finalize(arena);
+    }
+    // 4: overhanging craggy cliff spur
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1200, 3600);
+        mb.addCragRock({0.0f, 0.52f, -0.10f}, 0.96f, 0.88f, 0.74f, {0.41f, 0.45f, 0.48f}, 191u, 0.58f);
+        mb.addCragRock({0.18f, 0.84f, 0.28f}, 0.72f, 0.42f, 0.62f, {0.47f, 0.44f, 0.41f}, 223u, 0.55f);
+        lib.meshes[MESH_ROCK_4] = mb.finalize(arena);
     }
 }
 
@@ -831,6 +1183,121 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         mb.addFoliageCloud({0, 0.55f, 0}, 1.08f, 0.72f, 0.98f, {0.10f, 0.29f, 0.11f}, {0.29f, 0.56f, 0.16f}, 0.35f, 211u);
         lib.meshes[MESH_BUSH] = mb.finalize(arena);
     }
+
+    // Solid Watertight Walk-Through Cave Tunnel ("Tvillinggrottan", x in [-19..+19], open portals along +-X!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 2200, 7200);
+        constexpr int RINGS = 11;
+        constexpr int SEGS = 16;
+        constexpr float X0 = -19.0f, X1 = 19.0f;
+
+        auto tunnelPt = [&](int ri, int si, bool outer, Vec3& outP, Vec3& outN) {
+            float tx = static_cast<float>(ri) / (RINGS - 1);
+            float x = m_lerp(X0, X1, tx);
+            float a = static_cast<float>(si) / SEGS * TWO_PI;
+            float sa, ca; m_sincosf(a, sa, ca);
+            float rockJ = outer ? (fbm2(x * 0.19f + sa * 2.1f, ca * 2.3f + 5.7f, 2) - 0.45f) * 1.15f : 0.0f;
+            float w = outer ? (6.8f + rockJ) : 4.2f;
+            float h = outer ? (5.8f + rockJ * 0.9f) : 4.1f;
+            float cy = 2.65f;
+            float y = cy + sa * h;
+            float z = ca * w;
+            // Flatten tunnel floor cleanly for smooth walking
+            float floorY = outer ? -1.4f : -0.25f;
+            if (y < floorY) y = floorY;
+            outP = {x, y, z};
+            outN = outer ? normalize({0.0f, sa, ca}) : normalize({0.0f, -sa, -ca});
+            if (y <= floorY + 0.02f) outN = outer ? Vec3{0, -1, 0} : Vec3{0, 1, 0};
+        };
+
+        // 1. Outer craggy rock shell
+        uint32_t outerStart = mb.verts.count;
+        uint32_t outerIdx = mb.indices.count;
+        for (int r = 0; r < RINGS; ++r) {
+            for (int s = 0; s < SEGS; ++s) {
+                Vec3 p, n; tunnelPt(r, s, true, p, n);
+                float shade = 0.80f + 0.25f * fbm2(p.x * 0.15f + 2.0f, p.z * 0.22f + p.y * 0.18f, 2);
+                Vec3 col = Vec3{0.26f, 0.27f, 0.30f} * shade;
+                mb.addV(p, n, col, 2.0f, 0.0f, m_clampf(0.68f + (p.y + 1.4f) * 0.04f, 0.55f, 1.0f));
+            }
+        }
+        for (int r = 0; r < RINGS - 1; ++r) {
+            for (int s = 0; s < SEGS; ++s) {
+                int ns = (s + 1) % SEGS;
+                uint32_t o0 = outerStart + r * SEGS;
+                uint32_t o1 = outerStart + (r + 1) * SEGS;
+                mb.addQuad(o0 + s, o1 + s, o1 + ns, o0 + ns);
+            }
+        }
+        mb.computeSmoothNormals(outerStart, outerIdx);
+
+        // 2. Inner cavern shell (facing inward into walkable cavity = outward from rock wall!)
+        uint32_t innerStart = mb.verts.count;
+        uint32_t innerIdx = mb.indices.count;
+        for (int r = 0; r < RINGS; ++r) {
+            for (int s = 0; s < SEGS; ++s) {
+                Vec3 p, n; tunnelPt(r, s, false, p, n);
+                float shade = 0.72f + 0.28f * fbm2(p.x * 0.25f, p.z * 0.30f + p.y * 0.22f, 2);
+                Vec3 col = Vec3{0.24f, 0.20f, 0.19f} * shade;
+                mb.addV(p, n, col, 2.0f, 0.0f, 0.74f);
+            }
+        }
+        for (int r = 0; r < RINGS - 1; ++r) {
+            for (int s = 0; s < SEGS; ++s) {
+                int ns = (s + 1) % SEGS;
+                uint32_t i0 = innerStart + r * SEGS;
+                uint32_t i1 = innerStart + (r + 1) * SEGS;
+                mb.addQuad(i0 + s, i0 + ns, i1 + ns, i1 + s);
+            }
+        }
+        mb.computeSmoothNormals(innerStart, innerIdx);
+
+        // 3. Front portal rim (x = -19, normal -X)
+        uint32_t fOut = mb.verts.count;
+        for (int s = 0; s < SEGS; ++s) {
+            Vec3 p, n; tunnelPt(0, s, true, p, n);
+            mb.addV(p, {-1, 0, 0}, {0.30f, 0.28f, 0.28f}, 2.0f, 0.0f, 0.85f);
+        }
+        uint32_t fIn = mb.verts.count;
+        for (int s = 0; s < SEGS; ++s) {
+            Vec3 p, n; tunnelPt(0, s, false, p, n);
+            mb.addV(p, {-1, 0, 0}, {0.26f, 0.23f, 0.22f}, 2.0f, 0.0f, 0.80f);
+        }
+        for (int s = 0; s < SEGS; ++s) {
+            int ns = (s + 1) % SEGS;
+            mb.addQuad(fOut + s, fOut + ns, fIn + ns, fIn + s);
+        }
+
+        // 4. Back portal rim (x = +19, normal +X)
+        uint32_t bOut = mb.verts.count;
+        for (int s = 0; s < SEGS; ++s) {
+            Vec3 p, n; tunnelPt(RINGS - 1, s, true, p, n);
+            mb.addV(p, {1, 0, 0}, {0.30f, 0.28f, 0.28f}, 2.0f, 0.0f, 0.85f);
+        }
+        uint32_t bIn = mb.verts.count;
+        for (int s = 0; s < SEGS; ++s) {
+            Vec3 p, n; tunnelPt(RINGS - 1, s, false, p, n);
+            mb.addV(p, {1, 0, 0}, {0.26f, 0.23f, 0.22f}, 2.0f, 0.0f, 0.80f);
+        }
+        for (int s = 0; s < SEGS; ++s) {
+            int ns = (s + 1) % SEGS;
+            mb.addQuad(bOut + s, bIn + s, bIn + ns, bOut + ns);
+        }
+
+        // Warm glowing amber lanterns & crimson/gold crystal clusters lining the tunnel interior!
+        const float txPos[4] = {-13.0f, -4.5f, 4.5f, 13.0f};
+        for (int i = 0; i < 4; ++i) {
+            for (int side = -1; side <= 1; side += 2) {
+                float sz = static_cast<float>(side) * 3.72f;
+                mb.addBox({txPos[i], 2.55f, sz}, {0.14f, 0.26f, 0.14f}, {1.0f, 0.72f, 0.26f}, 5.0f);
+                mb.addSphere({txPos[i] + 1.2f, 1.35f, static_cast<float>(side) * 3.85f}, 0.28f, 0.58f, 0.26f, 5, 8,
+                    ((i + (side > 0)) & 1) ? Vec3{1.0f, 0.42f, 0.14f} : Vec3{1.0f, 0.78f, 0.24f}, 5.0f);
+            }
+        }
+        lib.meshes[MESH_CAVE_TUNNEL] = mb.finalize(arena);
+    }
 }
 
 void buildChestsAndKnight(MeshLibrary& lib, Arena& arena, Arena& scratch) {
@@ -863,75 +1330,45 @@ void buildChestsAndKnight(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         lib.meshes[MESH_DIRT_MOUND] = mb.finalize(arena);
     }
 
-    // Resculpted Zelda-proportioned Knight with smooth armor, flared tunic & flowing cape (NO backpack!)
+    // Gleaming Polished Knight Torso (NO static cape — dynamic Verlet MESH_KNIGHT_CAPE attaches separately; NO backpack!)
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 1600, 4200);
+        mb.init(scratch, 1300, 3200);
         // Sculpted flared royal-blue tunic skirt + tapered waist
-        Vec2 skirtProf[5] = { {0.31f, 0.48f}, {0.27f, 0.68f}, {0.21f, 0.80f}, {0.24f, 0.90f}, {0.28f, 1.08f} };
-        mb.addLathe(skirtProf, 5, 14, {0,0,0}, {0.13f, 0.31f, 0.64f}, {0.19f, 0.40f, 0.76f}, 6.0f, 0.08f, 0.0f, 1.05f, 0.78f);
+        Vec2 skirtProf[5] = { {0.31f, 0.50f}, {0.27f, 0.68f}, {0.21f, 0.80f}, {0.24f, 0.90f}, {0.28f, 1.08f} };
+        mb.addLathe(skirtProf, 5, 14, {0,0,0}, {0.14f, 0.33f, 0.68f}, {0.21f, 0.44f, 0.82f}, 6.0f, 0.08f, 0.0f, 1.05f, 0.78f);
 
-        // Smooth contoured silver steel cuirass
+        // Bright gleaming polished steel cuirass
         Vec2 chestProf[5] = { {0.22f, 0.84f}, {0.28f, 1.02f}, {0.31f, 1.18f}, {0.25f, 1.32f}, {0.14f, 1.38f} };
-        mb.addLathe(chestProf, 5, 14, {0,0,0}, {0.66f, 0.71f, 0.79f}, {0.84f, 0.88f, 0.94f}, 4.0f, 0.0f, 0.0f, 1.08f, 0.76f);
+        mb.addLathe(chestProf, 5, 14, {0,0,0}, {0.82f, 0.86f, 0.93f}, {0.94f, 0.96f, 1.00f}, 4.0f, 0.0f, 0.0f, 1.08f, 0.76f);
 
-        // Gold belt trim, collar gorget & buckle
+        // Belt, gold collar gorget & buckle
         Vec2 beltProf[3] = { {0.245f, 0.77f}, {0.258f, 0.81f}, {0.245f, 0.85f} };
         mb.addLathe(beltProf, 3, 14, {0,0,0}, {0.36f, 0.24f, 0.12f}, {0.42f, 0.28f, 0.14f}, 3.0f, 0.0f, 0.0f, 1.06f, 0.80f);
         Vec2 collarProf[3] = { {0.20f, 1.30f}, {0.23f, 1.34f}, {0.17f, 1.39f} };
-        mb.addLathe(collarProf, 3, 14, {0,0,0}, {0.88f, 0.70f, 0.20f}, {0.98f, 0.84f, 0.34f}, 4.0f, 0.0f, 0.0f, 1.08f, 0.82f);
-        mb.addSphere({0, 0.81f, 0.20f}, 0.075f, 0.065f, 0.045f, 5, 8, {0.96f, 0.80f, 0.28f}, 4.0f);
+        mb.addLathe(collarProf, 3, 14, {0,0,0}, {0.92f, 0.74f, 0.24f}, {1.00f, 0.88f, 0.38f}, 4.0f, 0.0f, 0.0f, 1.08f, 0.82f);
+        mb.addSphere({0, 0.81f, 0.20f}, 0.075f, 0.065f, 0.045f, 5, 8, {0.98f, 0.84f, 0.32f}, 4.0f);
 
-        // Smooth beveled shoulder pauldrons with gold rim ridges
-        mb.addSphere({-0.32f, 1.24f, 0}, 0.17f, 0.14f, 0.19f, 7, 10, {0.80f, 0.84f, 0.90f}, 4.0f);
-        mb.addSphere({ 0.32f, 1.24f, 0}, 0.17f, 0.14f, 0.19f, 7, 10, {0.80f, 0.84f, 0.90f}, 4.0f);
-        mb.addSphere({-0.34f, 1.18f, 0}, 0.15f, 0.04f, 0.18f, 4, 8, {0.94f, 0.76f, 0.24f}, 4.0f);
-        mb.addSphere({ 0.34f, 1.18f, 0}, 0.15f, 0.04f, 0.18f, 4, 8, {0.94f, 0.76f, 0.24f}, 4.0f);
+        // Gleaming beveled shoulder pauldrons with gold trim
+        mb.addSphere({-0.32f, 1.24f, 0}, 0.17f, 0.14f, 0.19f, 7, 10, {0.90f, 0.93f, 0.98f}, 4.0f);
+        mb.addSphere({ 0.32f, 1.24f, 0}, 0.17f, 0.14f, 0.19f, 7, 10, {0.90f, 0.93f, 0.98f}, 4.0f);
+        mb.addSphere({-0.34f, 1.18f, 0}, 0.15f, 0.04f, 0.18f, 4, 8, {0.96f, 0.80f, 0.28f}, 4.0f);
+        mb.addSphere({ 0.34f, 1.18f, 0}, 0.15f, 0.04f, 0.18f, 4, 8, {0.96f, 0.80f, 0.28f}, 4.0f);
 
-        // Richly draped heraldic royal-blue cape with golden bottom hem & shadow folds!
-        uint32_t capeStart = mb.verts.count;
-        constexpr int ROWS = 7, COLS = 10;
-        for (int r = 0; r <= ROWS; ++r) {
-            float t = static_cast<float>(r) / ROWS;
-            float y = m_lerp(1.31f, 0.30f, t);
-            float z = -0.19f - t * 0.28f - m_sinf(t * PI) * 0.06f;
-            float halfW = m_lerp(0.28f, 0.45f, t);
-            float w = t * t * 0.82f;
-            Vec3 cCol = (r == ROWS) ? Vec3{0.92f, 0.74f, 0.24f} : lerp({0.10f, 0.26f, 0.58f}, {0.20f, 0.42f, 0.78f}, t);
-            for (int c = 0; c <= COLS; ++c) {
-                float u = static_cast<float>(c) / COLS;
-                float x = (u - 0.5f) * 2.0f * halfW;
-                float fold = m_sinf(u * PI * 4.0f) * 0.036f * t;
-                float curve = (1.0f - (u - 0.5f) * (u - 0.5f) * 4.0f) * -0.055f;
-                Vec3 vCol = cCol * (0.86f + 0.14f * (m_sinf(u * PI * 4.0f) * 0.5f + 0.5f));
-                mb.addV({x, y, z + fold + curve}, normalize({x * 0.5f + m_cosf(u * PI * 4.0f) * 0.22f, 0.16f, -1.0f}), vCol, r == ROWS ? 4.0f : 6.0f, w, m_lerp(0.95f, 0.72f, t));
-            }
-        }
-        int stride = COLS + 1;
-        for (int r = 0; r < ROWS; ++r) {
-            for (int c = 0; c < COLS; ++c) {
-                uint32_t i0 = capeStart + r * stride + c;
-                uint32_t i1 = i0 + stride;
-                mb.addQuad(i0, i1, i1 + 1, i0 + 1);
-                mb.addQuad(i0, i0 + 1, i1 + 1, i1);
-            }
-        }
         lib.meshes[MESH_KNIGHT_TORSO] = mb.finalize(arena);
     }
 
-    // Sculpted rounded Sallet/Armet Helmet + gold brow band + arching feather plume!
+    // Gleaming Polished Sallet/Armet Helmet + gold brow band + arching feather plume
     {
         scratch.reset();
         MeshBuilder mb;
         mb.init(scratch, 1100, 2800);
         Vec2 helmProf[6] = { {0.15f, -0.02f}, {0.20f, 0.06f}, {0.22f, 0.18f}, {0.20f, 0.30f}, {0.13f, 0.38f}, {0.01f, 0.41f} };
-        mb.addLathe(helmProf, 6, 14, {0,0,0}, {0.72f, 0.76f, 0.84f}, {0.88f, 0.91f, 0.96f}, 4.0f, 0.0f, 0.0f, 0.95f, 1.08f);
+        mb.addLathe(helmProf, 6, 14, {0,0,0}, {0.84f, 0.88f, 0.95f}, {0.95f, 0.97f, 1.00f}, 4.0f, 0.0f, 0.0f, 0.95f, 1.08f);
         Vec2 browProf[3] = { {0.215f, 0.21f}, {0.228f, 0.23f}, {0.215f, 0.25f} };
-        mb.addLathe(browProf, 3, 14, {0,0,0}, {0.90f, 0.72f, 0.22f}, {0.98f, 0.84f, 0.32f}, 4.0f, 0.0f, 0.0f, 0.96f, 1.09f);
-        // Subtle dark visor slit
+        mb.addLathe(browProf, 3, 14, {0,0,0}, {0.94f, 0.78f, 0.26f}, {1.00f, 0.88f, 0.36f}, 4.0f, 0.0f, 0.0f, 0.96f, 1.09f);
         mb.addSphere({0, 0.18f, 0.19f}, 0.14f, 0.032f, 0.05f, 4, 8, {0.10f, 0.13f, 0.18f}, 4.0f);
-        // Curved sweeping crimson-gold feather plume arching behind helmet
         Vec3 p0{0, 0.37f,  0.04f};
         Vec3 p1{0, 0.48f, -0.08f};
         Vec3 p2{0, 0.44f, -0.26f};
@@ -942,22 +1379,106 @@ void buildChestsAndKnight(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         lib.meshes[MESH_KNIGHT_HEAD] = mb.finalize(arena);
     }
 
-    // Smooth tapered Knight Arm & Leg
+    // 2-Segment Articulated Knight Arms (Upper arm + Elbow cop / Forearm vambrace + Gauntlet)
     {
         scratch.reset();
         MeshBuilder mb;
         mb.init(scratch, 420, 1000);
-        mb.addCapsule({0, 0.0f, 0}, {0, -0.42f, 0}, 0.095f, 0.075f, 8, 5, {0.72f, 0.76f, 0.84f}, {0.62f, 0.66f, 0.74f}, 4.0f);
-        mb.addSphere({0, -0.45f, 0}, 0.078f, 0.082f, 0.082f, 5, 8, {0.36f, 0.24f, 0.15f}, 3.0f);
+        mb.addCapsule({0, 0.0f, 0}, {0, -0.24f, 0}, 0.095f, 0.082f, 8, 4, {0.84f, 0.88f, 0.94f}, {0.78f, 0.82f, 0.90f}, 4.0f);
+        mb.addSphere({0, -0.24f, 0.01f}, 0.086f, 0.072f, 0.086f, 5, 8, {0.92f, 0.94f, 0.99f}, 4.0f);
         lib.meshes[MESH_KNIGHT_ARM] = mb.finalize(arena);
     }
     {
         scratch.reset();
         MeshBuilder mb;
         mb.init(scratch, 420, 1000);
-        mb.addCapsule({0, 0.0f, 0}, {0, -0.52f, 0}, 0.115f, 0.088f, 8, 5, {0.22f, 0.30f, 0.42f}, {0.34f, 0.23f, 0.14f}, 6.0f);
-        mb.addCapsule({0, -0.56f, -0.02f}, {0, -0.56f, 0.14f}, 0.088f, 0.072f, 8, 4, {0.30f, 0.20f, 0.13f}, {0.26f, 0.17f, 0.11f}, 3.0f);
+        mb.addCapsule({0, 0.0f, 0}, {0, -0.22f, 0}, 0.078f, 0.068f, 8, 4, {0.84f, 0.88f, 0.95f}, {0.76f, 0.80f, 0.88f}, 4.0f);
+        mb.addSphere({0, -0.24f, 0.01f}, 0.072f, 0.074f, 0.076f, 5, 8, {0.38f, 0.25f, 0.16f}, 3.0f);
+        lib.meshes[MESH_KNIGHT_FOREARM] = mb.finalize(arena);
+    }
+
+    // 2-Segment Articulated Knight Legs (Thigh + Steel Knee Cop / Greave Shin + Boot)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 420, 1000);
+        mb.addCapsule({0, 0.0f, 0}, {0, -0.32f, 0}, 0.116f, 0.094f, 8, 4, {0.22f, 0.30f, 0.44f}, {0.76f, 0.80f, 0.88f}, 4.0f);
+        mb.addSphere({0, -0.32f, 0.03f}, 0.095f, 0.078f, 0.092f, 5, 8, {0.90f, 0.93f, 0.98f}, 4.0f);
         lib.meshes[MESH_KNIGHT_LEG] = mb.finalize(arena);
+    }
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 460, 1100);
+        mb.addCapsule({0, 0.0f, 0}, {0, -0.28f, 0}, 0.090f, 0.076f, 8, 4, {0.86f, 0.89f, 0.96f}, {0.74f, 0.78f, 0.86f}, 4.0f);
+        mb.addCapsule({0, -0.30f, -0.02f}, {0, -0.30f, 0.13f}, 0.082f, 0.068f, 8, 4, {0.30f, 0.20f, 0.13f}, {0.24f, 0.16f, 0.11f}, 3.0f);
+        lib.meshes[MESH_KNIGHT_SHIN] = mb.finalize(arena);
+    }
+
+    // Pre-built Watertight Double-Sided Dynamic Verlet Cloth Cape (6x7 grid = 42 outer + 42 inner = 84 verts!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 100, 1200);
+        constexpr int ROWS = 6, COLS = 7, N = ROWS * COLS;
+        for (int r = 0; r < ROWS; ++r) {
+            float t = static_cast<float>(r) / (ROWS - 1);
+            Vec3 cCol = (r == ROWS - 1) ? Vec3{0.96f, 0.78f, 0.26f} : lerp({0.10f, 0.26f, 0.62f}, {0.20f, 0.44f, 0.84f}, t);
+            float mat = (r == ROWS - 1) ? 4.0f : 6.0f;
+            for (int c = 0; c < COLS; ++c) {
+                float u = static_cast<float>(c) / (COLS - 1);
+                float x = (u - 0.5f) * 2.0f * m_lerp(0.28f, 0.45f, t);
+                float y = m_lerp(1.31f, 0.30f, t);
+                Vec3 eOut{0, 0, 0};
+                if (r == 0) eOut.y += 1.0f;
+                if (r == ROWS - 1) eOut.y -= 1.0f;
+                if (c == 0) eOut.x -= 1.0f;
+                if (c == COLS - 1) eOut.x += 1.0f;
+                Vec3 oN = normalize(Vec3{0, 0, -1} + (eOut.lenSq() > 0.0f ? normalize(eOut) * 0.42f : Vec3{0, 0, 0}));
+                mb.addV({x, y, -0.26f - t * 0.22f}, oN, cCol, mat, 0.0f, m_lerp(0.95f, 0.76f, t));
+            }
+        }
+        for (int r = 0; r < ROWS; ++r) {
+            float t = static_cast<float>(r) / (ROWS - 1);
+            Vec3 cCol = (r == ROWS - 1) ? Vec3{0.92f, 0.72f, 0.22f} : lerp({0.08f, 0.20f, 0.50f}, {0.15f, 0.34f, 0.68f}, t);
+            float mat = (r == ROWS - 1) ? 4.0f : 6.0f;
+            for (int c = 0; c < COLS; ++c) {
+                float u = static_cast<float>(c) / (COLS - 1);
+                float x = (u - 0.5f) * 2.0f * m_lerp(0.28f, 0.45f, t);
+                float y = m_lerp(1.31f, 0.30f, t);
+                Vec3 eOut{0, 0, 0};
+                if (r == 0) eOut.y += 1.0f;
+                if (r == ROWS - 1) eOut.y -= 1.0f;
+                if (c == 0) eOut.x -= 1.0f;
+                if (c == COLS - 1) eOut.x += 1.0f;
+                Vec3 iN = normalize(Vec3{0, 0, 1} + (eOut.lenSq() > 0.0f ? normalize(eOut) * 0.42f : Vec3{0, 0, 0}));
+                mb.addV({x, y, -0.22f - t * 0.22f}, iN, cCol, mat, 0.0f, 0.78f);
+            }
+        }
+        // Outer (-Z) & Inner (+Z) grid quads
+        for (int r = 0; r < ROWS - 1; ++r) {
+            for (int c = 0; c < COLS - 1; ++c) {
+                uint32_t o0 = r * COLS + c;
+                uint32_t o1 = o0 + COLS;
+                mb.addQuad(o0, o0 + 1, o1 + 1, o1);
+                uint32_t i0 = N + o0;
+                uint32_t i1 = N + o1;
+                mb.addQuad(i0, i1, i1 + 1, i0 + 1);
+            }
+        }
+        // Watertight perimeter border rim quads
+        for (int c = 0; c < COLS - 1; ++c) {
+            mb.addQuad(c, N + c, N + c + 1, c + 1); // top edge
+            uint32_t br = (ROWS - 1) * COLS + c;
+            mb.addQuad(br, br + 1, N + br + 1, N + br); // bottom hem
+        }
+        for (int r = 0; r < ROWS - 1; ++r) {
+            uint32_t lc = r * COLS;
+            mb.addQuad(lc, lc + COLS, N + lc + COLS, N + lc); // left edge
+            uint32_t rc = r * COLS + (COLS - 1);
+            mb.addQuad(rc, N + rc, N + rc + COLS, rc + COLS); // right edge
+        }
+        lib.meshes[MESH_KNIGHT_CAPE] = mb.finalize(arena);
     }
 
     // Tools: Sword, Axe, Empty Mug, Filled Mug
@@ -995,41 +1516,332 @@ void buildChestsAndKnight(MeshLibrary& lib, Arena& arena, Arena& scratch) {
     };
     buildMug(MESH_TOOL_MUG_EMPTY, false);
     buildMug(MESH_TOOL_MUG_WATER, true);
+
+    // Classic Delta Hang Glider (wingspan 3.6m, pivot {0,0,0} at knight's raised control bar grip!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 900, 2600);
+        // Oak A-frame control bar + central keel spar
+        mb.addCapsule({-0.44f, 0.0f, 0.0f}, {0.44f, 0.0f, 0.0f}, 0.028f, 0.028f, 6, 3, {0.46f, 0.30f, 0.16f}, {0.46f, 0.30f, 0.16f}, 3.0f);
+        mb.addCapsule({-0.40f, 0.0f, 0.0f}, {0.0f, 0.56f, 0.08f}, 0.024f, 0.024f, 6, 3, {0.42f, 0.27f, 0.14f}, {0.42f, 0.27f, 0.14f}, 3.0f);
+        mb.addCapsule({ 0.40f, 0.0f, 0.0f}, {0.0f, 0.56f, 0.08f}, 0.024f, 0.024f, 6, 3, {0.42f, 0.27f, 0.14f}, {0.42f, 0.27f, 0.14f}, 3.0f);
+        mb.addCapsule({0.0f, 0.56f, -0.78f}, {0.0f, 0.56f, 0.72f}, 0.036f, 0.032f, 6, 4, {0.38f, 0.24f, 0.12f}, {0.48f, 0.32f, 0.18f}, 3.0f);
+
+        // Twin gently cambered crimson-and-cream delta wing sails + wooden leading-edge spars
+        Vec3 sailC{0.96f, 0.90f, 0.74f};
+        Vec3 sailR{0.84f, 0.24f, 0.16f};
+        for (int s = -1; s <= 1; s += 2) {
+            float sx = static_cast<float>(s);
+            mb.addCapsule({0.0f, 0.58f, 0.68f}, {sx * 1.82f, 0.44f, -0.64f}, 0.032f, 0.022f, 6, 4, {0.36f, 0.22f, 0.12f}, {0.46f, 0.30f, 0.16f}, 3.0f);
+            uint32_t ws = mb.verts.count;
+            uint32_t wi = mb.indices.count;
+            Vec3 pNose{0.0f, 0.62f, 0.68f};
+            Vec3 pMidL{sx * 0.92f, 0.66f, 0.04f};
+            Vec3 pTip{sx * 1.84f, 0.48f, -0.66f};
+            Vec3 pTailMid{sx * 0.92f, 0.58f, -0.44f};
+            Vec3 pTailC{0.0f, 0.58f, -0.76f};
+            float thick = 0.038f;
+            Vec3 pts[5] = {pNose, pMidL, pTip, pTailMid, pTailC};
+            Vec3 cols[5] = {sailR, sailC, sailR, sailC, sailR};
+            for (int k = 0; k < 5; ++k) mb.addV(pts[k] + Vec3{0, thick, 0}, {0, 1, 0}, cols[k], 6.0f, 0.04f * k, 1.0f);
+            for (int k = 0; k < 5; ++k) mb.addV(pts[k] - Vec3{0, thick, 0}, {0, -1, 0}, cols[k] * 0.86f, 6.0f, 0.04f * k, 0.8f);
+            if (s > 0) {
+                mb.addTri(ws+0, ws+3, ws+4); mb.addTri(ws+0, ws+1, ws+3); mb.addTri(ws+1, ws+2, ws+3);
+                mb.addTri(ws+5, ws+9, ws+8); mb.addTri(ws+5, ws+8, ws+6); mb.addTri(ws+6, ws+8, ws+7);
+            } else {
+                mb.addTri(ws+0, ws+4, ws+3); mb.addTri(ws+0, ws+3, ws+1); mb.addTri(ws+1, ws+3, ws+2);
+                mb.addTri(ws+5, ws+8, ws+9); mb.addTri(ws+5, ws+6, ws+8); mb.addTri(ws+6, ws+7, ws+8);
+            }
+            mb.computeSmoothNormals(ws, wi);
+            // Dedicated outward-normal rim quads for crisp wing edges without normal bleed
+            for (int k = 0; k < 5; ++k) {
+                int nk = (k + 1) % 5;
+                Vec3 aT = pts[k] + Vec3{0, thick, 0};
+                Vec3 aB = pts[k] - Vec3{0, thick, 0};
+                Vec3 bB = pts[nk] - Vec3{0, thick, 0};
+                Vec3 bT = pts[nk] + Vec3{0, thick, 0};
+                Vec3 eN = (s > 0) ? normalize(cross(aB - aT, bB - aT)) : normalize(cross(bB - bT, aB - bT));
+                uint32_t rs = mb.verts.count;
+                mb.addV(aT, eN, cols[k], 6.0f, 0.04f * k, 0.90f);
+                mb.addV(aB, eN, cols[k] * 0.86f, 6.0f, 0.04f * k, 0.85f);
+                mb.addV(bB, eN, cols[nk] * 0.86f, 6.0f, 0.04f * nk, 0.85f);
+                mb.addV(bT, eN, cols[nk], 6.0f, 0.04f * nk, 0.90f);
+                if (s > 0) mb.addQuad(rs + 0, rs + 1, rs + 2, rs + 3);
+                else       mb.addQuad(rs + 3, rs + 2, rs + 1, rs + 0);
+            }
+        }
+        lib.meshes[MESH_GLIDER] = mb.finalize(arena);
+    }
 }
 
 void buildAnimalsAndNpcs(MeshLibrary& lib, Arena& arena, Arena& scratch) {
-    // Richly sculpted Pinto/Painted Horse (echoing bild.png & bild_2.png!)
+    // Sturdy, muscular, naturally sculpted BotW-style Horse (continuous watertight lofts, ~25% thicker frame!)
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 1800, 4400);
-        mb.addCapsule({0, 1.24f, -0.62f}, {0, 1.30f, 0.56f}, 0.38f, 0.39f, 10, 6, {0.42f, 0.25f, 0.15f}, {0.46f, 0.28f, 0.16f}, 6.0f, 0, 0, 0.92f, 1.0f);
-        // Sculpted cream-white pinto flank & rump markings
-        mb.addSphere({0.26f, 1.30f, -0.45f}, 0.18f, 0.28f, 0.36f, 6, 8, {0.90f, 0.88f, 0.82f}, 6.0f);
-        mb.addSphere({-0.25f, 1.28f, -0.35f}, 0.17f, 0.26f, 0.34f, 6, 8, {0.90f, 0.88f, 0.82f}, 6.0f);
-        // Arched muscular neck
-        mb.addCapsule({0, 1.34f, 0.56f}, {0, 1.98f, 0.94f}, 0.28f, 0.17f, 9, 5, {0.44f, 0.26f, 0.15f}, {0.42f, 0.24f, 0.14f}, 6.0f);
-        // Sculpted horse head, muzzle & bridle straps
-        mb.addCapsule({0, 2.02f, 0.92f}, {0, 1.88f, 1.44f}, 0.18f, 0.10f, 8, 5, {0.42f, 0.24f, 0.14f}, {0.30f, 0.18f, 0.11f}, 6.0f);
-        mb.addCapsule({0, 1.94f, 1.18f}, {0, 1.89f, 1.34f}, 0.145f, 0.125f, 8, 3, {0.20f, 0.13f, 0.08f}, {0.20f, 0.13f, 0.08f}, 3.0f);
-        mb.addCone({-0.09f, 2.13f, 0.88f}, 0.045f, 0.16f, 6, {0.42f, 0.24f, 0.14f}, {0.18f, 0.11f, 0.08f}, 6.0f, 0, 0);
-        mb.addCone({ 0.09f, 2.13f, 0.88f}, 0.045f, 0.16f, 6, {0.42f, 0.24f, 0.14f}, {0.18f, 0.11f, 0.08f}, 6.0f, 0, 0);
-        // Flowing cream mane & sweeping tail
-        mb.addCapsule({0, 1.56f, 0.45f}, {0, 2.08f, 0.82f}, 0.075f, 0.065f, 6, 4, {0.88f, 0.84f, 0.74f}, {0.92f, 0.89f, 0.80f}, 6.0f, 0.12f, 0.28f);
-        mb.addCapsule({0, 1.40f, -0.84f}, {0, 1.05f, -1.12f}, 0.095f, 0.115f, 7, 4, {0.88f, 0.84f, 0.74f}, {0.84f, 0.80f, 0.70f}, 6.0f, 0.08f, 0.36f);
-        mb.addCapsule({0, 1.05f, -1.12f}, {0, 0.62f, -1.20f}, 0.115f, 0.04f, 7, 4, {0.84f, 0.80f, 0.70f}, {0.78f, 0.74f, 0.65f}, 6.0f, 0.36f, 0.72f);
-        // Ornate royal saddle blanket + dark leather saddle
-        mb.addSphere({0, 1.52f, -0.02f}, 0.43f, 0.14f, 0.38f, 5, 10, {0.14f, 0.30f, 0.56f}, 6.0f);
-        mb.addSphere({0, 1.63f, -0.02f}, 0.34f, 0.08f, 0.26f, 5, 10, {0.26f, 0.16f, 0.10f}, 3.0f);
+        mb.init(scratch, 4200, 14000);
+
+        const Vec3 coatD{0.44f, 0.26f, 0.15f};
+        const Vec3 coatM{0.53f, 0.33f, 0.19f};
+        const Vec3 coatB{0.58f, 0.39f, 0.24f};
+        const Vec3 maneL{0.90f, 0.85f, 0.74f};
+        const Vec3 maneD{0.72f, 0.65f, 0.54f};
+
+        // 1. Continuous 17-ring loft: broad croup -> strong hindquarters -> concave back -> deep muscular ribcage -> sturdy arched neck
+        const MeshBuilder::LoftRing bodyRings[17] = {
+            {{0.0f, 1.44f, -0.95f}, 0.205f, 0.165f, 0.180f, coatD, coatM, 0.00f},
+            {{0.0f, 1.43f, -0.82f}, 0.350f, 0.285f, 0.305f, coatD, coatM, 0.00f},
+            {{0.0f, 1.38f, -0.66f}, 0.435f, 0.345f, 0.380f, coatD, coatB, 0.00f},
+            {{0.0f, 1.33f, -0.49f}, 0.415f, 0.320f, 0.345f, coatD, coatB, 0.00f},
+            {{0.0f, 1.30f, -0.34f}, 0.370f, 0.295f, 0.320f, coatM, coatB, 0.00f},
+            {{0.0f, 1.27f, -0.18f}, 0.395f, 0.300f, 0.395f, coatM, coatB, 0.00f},
+            {{0.0f, 1.25f, -0.02f}, 0.420f, 0.320f, 0.445f, coatM, coatB, 0.00f},
+            {{0.0f, 1.25f,  0.14f}, 0.445f, 0.355f, 0.470f, coatM, coatB, 0.00f},
+            {{0.0f, 1.26f,  0.29f}, 0.445f, 0.395f, 0.465f, coatD, coatM, 0.00f},
+            {{0.0f, 1.32f,  0.44f}, 0.405f, 0.425f, 0.425f, coatD, coatM, 0.00f},
+            {{0.0f, 1.40f,  0.56f}, 0.340f, 0.385f, 0.350f, coatD, coatM, 0.01f},
+            {{0.0f, 1.50f,  0.65f}, 0.290f, 0.325f, 0.290f, coatD, coatM, 0.02f},
+            {{0.0f, 1.62f,  0.73f}, 0.252f, 0.285f, 0.240f, coatD, coatM, 0.04f},
+            {{0.0f, 1.75f,  0.80f}, 0.220f, 0.248f, 0.205f, coatD, coatM, 0.06f},
+            {{0.0f, 1.88f,  0.86f}, 0.185f, 0.215f, 0.175f, coatD, coatM, 0.08f},
+            {{0.0f, 1.97f,  0.91f}, 0.160f, 0.180f, 0.155f, coatD, coatD, 0.09f},
+            {{0.0f, 2.02f,  0.95f}, 0.145f, 0.155f, 0.138f, coatD, coatD, 0.10f},
+        };
+        mb.addLoft(bodyRings, 17, 18, 6.0f, 0.18f, 0.10f, true);
+
+        // Broad muscular shoulder & haunch pads seating wider articulated legs cleanly
+        for (int s = -1; s <= 1; s += 2) {
+            float sx = static_cast<float>(s);
+            const MeshBuilder::LoftRing shoulder[4] = {
+                {{sx * 0.22f, 1.38f, 0.36f}, 0.175f, 0.20f, 0.20f, coatD, coatM, 0.0f},
+                {{sx * 0.26f, 1.26f, 0.44f}, 0.190f, 0.21f, 0.21f, coatM, coatM, 0.0f},
+                {{sx * 0.27f, 1.15f, 0.49f}, 0.175f, 0.20f, 0.20f, coatM, coatD, 0.0f},
+                {{sx * 0.26f, 1.04f, 0.50f}, 0.150f, 0.16f, 0.16f, coatD, coatD, 0.0f},
+            };
+            mb.addLoft(shoulder, 4, 12, 6.0f, 0.11f, 0.09f, true);
+
+            const MeshBuilder::LoftRing haunch[4] = {
+                {{sx * 0.21f, 1.48f, -0.52f}, 0.200f, 0.225f, 0.225f, coatD, coatM, 0.0f},
+                {{sx * 0.26f, 1.32f, -0.58f}, 0.215f, 0.250f, 0.250f, coatM, coatB, 0.0f},
+                {{sx * 0.28f, 1.17f, -0.60f}, 0.200f, 0.225f, 0.225f, coatM, coatD, 0.0f},
+                {{sx * 0.27f, 1.04f, -0.58f}, 0.165f, 0.185f, 0.185f, coatD, coatD, 0.0f},
+            };
+            mb.addLoft(haunch, 4, 12, 6.0f, 0.11f, 0.09f, true);
+        }
+
+        // Flowing wind-animated mane: continuous crest ridge + 6 wider overlapping locks
+        const MeshBuilder::LoftRing maneCrest[7] = {
+            {{0.01f, 2.16f, 0.95f}, 0.068f, 0.062f, 0.062f, maneL, maneD, 0.08f},
+            {{0.02f, 2.10f, 0.86f}, 0.084f, 0.075f, 0.072f, maneL, maneD, 0.11f},
+            {{0.02f, 2.02f, 0.78f}, 0.088f, 0.080f, 0.075f, maneL, maneD, 0.14f},
+            {{0.02f, 1.92f, 0.69f}, 0.090f, 0.082f, 0.075f, maneL, maneD, 0.16f},
+            {{0.02f, 1.81f, 0.60f}, 0.085f, 0.078f, 0.070f, maneL, maneD, 0.15f},
+            {{0.01f, 1.70f, 0.51f}, 0.072f, 0.066f, 0.062f, maneL, maneD, 0.12f},
+            {{0.01f, 1.60f, 0.42f}, 0.054f, 0.048f, 0.048f, maneD, maneD, 0.08f},
+        };
+        mb.addLoft(maneCrest, 7, 10, 6.0f, 0.04f, 0.05f, false);
+
+        struct ManeLock { Vec3 p0, p1, p2; float w0, w1; };
+        const ManeLock locks[6] = {
+            {{0.04f, 2.11f, 0.85f}, {0.14f, 1.98f, 0.80f}, {0.20f, 1.82f, 0.74f}, 0.078f, 0.026f},
+            {{0.04f, 2.02f, 0.78f}, {0.15f, 1.88f, 0.72f}, {0.22f, 1.71f, 0.66f}, 0.085f, 0.028f},
+            {{0.04f, 1.93f, 0.70f}, {0.16f, 1.78f, 0.64f}, {0.23f, 1.61f, 0.58f}, 0.088f, 0.028f},
+            {{0.04f, 1.83f, 0.62f}, {0.16f, 1.69f, 0.56f}, {0.23f, 1.53f, 0.50f}, 0.085f, 0.028f},
+            {{0.03f, 1.74f, 0.54f}, {0.15f, 1.61f, 0.48f}, {0.21f, 1.46f, 0.43f}, 0.078f, 0.026f},
+            {{0.03f, 1.66f, 0.46f}, {0.13f, 1.54f, 0.41f}, {0.18f, 1.42f, 0.36f}, 0.066f, 0.022f},
+        };
+        for (int i = 0; i < 6; ++i) {
+            const ManeLock& L = locks[i];
+            const MeshBuilder::LoftRing mr[4] = {
+                {L.p0, L.w0 * 0.78f, L.w0 * 1.15f, L.w0 * 0.90f, maneL, maneD, 0.08f},
+                {lerp(L.p0, L.p1, 0.6f), L.w0 * 0.80f, L.w0 * 1.05f, L.w0 * 0.82f, maneL, maneD, 0.18f},
+                {L.p1, L.w0 * 0.62f, L.w0 * 0.86f, L.w0 * 0.66f, maneL, maneD, 0.30f},
+                {L.p2, L.w1, L.w1 * 1.2f, L.w1 * 0.95f, maneD, maneD, 0.46f},
+            };
+            mb.addLoft(mr, 4, 8, 6.0f, 0.035f, 0.055f, false);
+        }
+
+        // Lush sweeping thick tail + 2 layered side wisps
+        const MeshBuilder::LoftRing tailMain[7] = {
+            {{0.0f, 1.46f, -0.92f}, 0.090f, 0.092f, 0.088f, maneL, maneD, 0.06f},
+            {{0.0f, 1.42f, -1.06f}, 0.112f, 0.118f, 0.108f, maneL, maneD, 0.14f},
+            {{0.0f, 1.28f, -1.17f}, 0.135f, 0.145f, 0.125f, maneL, maneD, 0.28f},
+            {{0.0f, 1.07f, -1.21f}, 0.148f, 0.156f, 0.136f, maneL, maneD, 0.44f},
+            {{0.0f, 0.86f, -1.22f}, 0.128f, 0.135f, 0.118f, maneD, maneD, 0.60f},
+            {{0.0f, 0.68f, -1.21f}, 0.088f, 0.094f, 0.082f, maneD, maneD, 0.72f},
+            {{0.0f, 0.56f, -1.19f}, 0.044f, 0.048f, 0.042f, maneD, maneD, 0.82f},
+        };
+        mb.addLoft(tailMain, 7, 10, 6.0f, 0.06f, 0.07f, false);
+        for (int s = -1; s <= 1; s += 2) {
+            float sx = static_cast<float>(s);
+            const MeshBuilder::LoftRing wisp[4] = {
+                {{sx * 0.06f, 1.36f, -1.09f}, 0.062f, 0.066f, 0.060f, maneL, maneD, 0.18f},
+                {{sx * 0.10f, 1.12f, -1.19f}, 0.076f, 0.080f, 0.070f, maneL, maneD, 0.40f},
+                {{sx * 0.085f, 0.86f, -1.24f}, 0.062f, 0.064f, 0.056f, maneD, maneD, 0.62f},
+                {{sx * 0.05f, 0.66f, -1.25f}, 0.028f, 0.032f, 0.026f, maneD, maneD, 0.80f},
+            };
+            mb.addLoft(wisp, 4, 8, 6.0f, 0.035f, 0.055f, false);
+        }
+
         lib.meshes[MESH_HORSE_BODY] = mb.finalize(arena);
     }
+
+    // 2. Articulated Fuller Horse Head (pivot at poll/neck junction {0,0,0}, ~15% fuller!)
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 360, 900);
-        mb.addCapsule({0, 0.0f, 0}, {0, -0.94f, 0}, 0.12f, 0.072f, 8, 5, {0.46f, 0.27f, 0.15f}, {0.32f, 0.19f, 0.11f}, 6.0f);
-        mb.addCylinder({0, -1.04f, 0.02f}, 0.095f, 0.08f, 0.10f, 8, {0.16f, 0.12f, 0.10f}, {0.18f, 0.13f, 0.10f}, 6.0f, 0, 0, true, true);
+        mb.init(scratch, 2200, 7000);
+
+        const Vec3 coatD{0.44f, 0.26f, 0.15f};
+        const Vec3 coatM{0.52f, 0.32f, 0.19f};
+        const Vec3 muzzleC{0.24f, 0.17f, 0.14f};
+        const Vec3 muzzleL{0.34f, 0.23f, 0.18f};
+        const Vec3 maneL{0.90f, 0.85f, 0.74f};
+        const Vec3 maneD{0.72f, 0.65f, 0.54f};
+
+        uint32_t headStart = mb.verts.count;
+        const MeshBuilder::LoftRing headRings[10] = {
+            {{0.0f,  0.04f, -0.06f}, 0.132f, 0.136f, 0.136f, coatD, coatD, 0.0f},
+            {{0.0f,  0.03f,  0.02f}, 0.154f, 0.150f, 0.178f, coatD, coatM, 0.0f},
+            {{0.0f, -0.02f,  0.10f}, 0.165f, 0.146f, 0.204f, coatM, coatM, 0.0f},
+            {{0.0f, -0.08f,  0.18f}, 0.146f, 0.130f, 0.165f, coatM, coatM, 0.0f},
+            {{0.0f, -0.14f,  0.26f}, 0.118f, 0.112f, 0.124f, coatM, coatM, 0.0f},
+            {{0.0f, -0.19f,  0.34f}, 0.108f, 0.102f, 0.110f, coatM, coatD, 0.0f},
+            {{0.0f, -0.24f,  0.42f}, 0.100f, 0.098f, 0.100f, coatD, muzzleL, 0.0f},
+            {{0.0f, -0.28f,  0.48f}, 0.105f, 0.100f, 0.102f, muzzleL, muzzleC, 0.0f},
+            {{0.0f, -0.30f,  0.52f}, 0.108f, 0.098f, 0.100f, muzzleC, muzzleC, 0.0f},
+            {{0.0f, -0.31f,  0.55f}, 0.080f, 0.072f, 0.070f, muzzleC, muzzleC, 0.0f},
+        };
+        mb.addLoft(headRings, 10, 14, 6.0f, 0.09f, 0.062f, false);
+        for (uint32_t i = headStart; i < mb.verts.count; ++i) {
+            Vertex& v = mb.verts[i];
+            if (v.pz > 0.06f && v.pz < 0.44f && v.ny > 0.35f) {
+                float w = 1.0f - m_smoothstep(0.018f, 0.048f, m_fabsf(v.px));
+                float fade = m_smoothstep(0.06f, 0.13f, v.pz) * (1.0f - m_smoothstep(0.36f, 0.44f, v.pz));
+                float b = w * fade * 0.85f;
+                v.r = m_lerp(v.r, 0.94f, b);
+                v.g = m_lerp(v.g, 0.91f, b);
+                v.b = m_lerp(v.b, 0.84f, b);
+            }
+        }
+
+        mb.addSphere({-0.130f, -0.012f, 0.135f}, 0.029f, 0.031f, 0.036f, 6, 10, {0.06f, 0.05f, 0.05f}, 4.0f);
+        mb.addSphere({ 0.130f, -0.012f, 0.135f}, 0.029f, 0.031f, 0.036f, 6, 10, {0.06f, 0.05f, 0.05f}, 4.0f);
+
+        for (int s = -1; s <= 1; s += 2) {
+            float sx = static_cast<float>(s);
+            const MeshBuilder::LoftRing ear[5] = {
+                {{sx * 0.084f, 0.13f, 0.015f}, 0.044f, 0.032f, 0.026f, coatD, coatM, 0.0f},
+                {{sx * 0.100f, 0.18f, 0.028f}, 0.050f, 0.031f, 0.021f, coatD, {0.58f, 0.42f, 0.34f}, 0.02f},
+                {{sx * 0.108f, 0.23f, 0.042f}, 0.043f, 0.026f, 0.018f, coatD, {0.50f, 0.35f, 0.28f}, 0.04f},
+                {{sx * 0.105f, 0.275f, 0.054f}, 0.028f, 0.019f, 0.014f, {0.26f, 0.16f, 0.11f}, {0.30f, 0.19f, 0.14f}, 0.06f},
+                {{sx * 0.098f, 0.305f, 0.062f}, 0.013f, 0.011f, 0.009f, {0.20f, 0.13f, 0.09f}, {0.22f, 0.14f, 0.10f}, 0.08f},
+            };
+            mb.addLoft(ear, 5, 8, 6.0f, 0.022f, 0.028f, false);
+        }
+
+        const MeshBuilder::LoftRing forelock[4] = {
+            {{0.0f, 0.15f, 0.02f}, 0.066f, 0.050f, 0.044f, maneL, maneD, 0.08f},
+            {{0.01f, 0.13f, 0.10f}, 0.062f, 0.044f, 0.038f, maneL, maneD, 0.20f},
+            {{0.02f, 0.06f, 0.17f}, 0.046f, 0.032f, 0.028f, maneL, maneD, 0.36f},
+            {{0.03f, -0.02f, 0.20f}, 0.022f, 0.018f, 0.016f, maneD, maneD, 0.52f},
+        };
+        mb.addLoft(forelock, 4, 8, 6.0f, 0.035f, 0.035f, false);
+
+        lib.meshes[MESH_HORSE_HEAD] = mb.finalize(arena);
+    }
+
+    // 3. Sturdy Front Upper Leg (pivot {0,0,0} at shoulder, knee joint at {0, -0.52, 0.02})
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 650, 2000);
+        const Vec3 cTop{0.52f, 0.32f, 0.18f};
+        const Vec3 cMid{0.46f, 0.27f, 0.15f};
+        const Vec3 cLow{0.39f, 0.23f, 0.13f};
+        const MeshBuilder::LoftRing rings[7] = {
+            {{0.0f,  0.06f, -0.01f}, 0.158f, 0.195f, 0.195f, cTop, cTop, 0.0f},
+            {{0.0f, -0.05f,  0.00f}, 0.152f, 0.182f, 0.182f, cTop, cMid, 0.0f},
+            {{0.0f, -0.16f,  0.00f}, 0.134f, 0.152f, 0.148f, cMid, cMid, 0.0f},
+            {{0.0f, -0.27f,  0.01f}, 0.112f, 0.125f, 0.122f, cMid, cLow, 0.0f},
+            {{0.0f, -0.38f,  0.01f}, 0.096f, 0.105f, 0.105f, cLow, cLow, 0.0f},
+            {{0.0f, -0.46f,  0.02f}, 0.088f, 0.096f, 0.096f, cLow, cLow, 0.0f},
+            {{0.0f, -0.52f,  0.02f}, 0.084f, 0.090f, 0.090f, cLow, cLow, 0.0f},
+        };
+        mb.addLoft(rings, 7, 12, 6.0f, 0.07f, 0.06f, false);
         lib.meshes[MESH_HORSE_LEG] = mb.finalize(arena);
+    }
+
+    // 4. Sturdy Front Lower Leg + Fetlock + Hoof (pivot {0,0,0} at knee, sole at y=-0.56)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 750, 2400);
+        const Vec3 cKnee{0.39f, 0.23f, 0.13f};
+        const Vec3 cCan{0.32f, 0.19f, 0.11f};
+        const Vec3 cFet{0.44f, 0.34f, 0.26f};
+        const Vec3 cHoof{0.17f, 0.14f, 0.12f};
+        const Vec3 cHoofD{0.13f, 0.11f, 0.10f};
+        const MeshBuilder::LoftRing rings[9] = {
+            {{0.0f,  0.03f, 0.000f}, 0.078f, 0.086f, 0.084f, cKnee, cKnee, 0.0f},
+            {{0.0f, -0.06f, 0.000f}, 0.069f, 0.076f, 0.074f, cKnee, cCan, 0.0f},
+            {{0.0f, -0.16f, 0.000f}, 0.063f, 0.072f, 0.070f, cCan, cCan, 0.0f},
+            {{0.0f, -0.26f, 0.000f}, 0.062f, 0.072f, 0.070f, cCan, cCan, 0.0f},
+            {{0.0f, -0.35f, -0.010f}, 0.074f, 0.082f, 0.080f, cFet, cCan, 0.0f},
+            {{0.0f, -0.41f,  0.018f}, 0.066f, 0.072f, 0.070f, cFet, cFet, 0.0f},
+            {{0.0f, -0.46f,  0.048f}, 0.066f, 0.072f, 0.070f, cHoof, cFet, 0.0f},
+            {{0.0f, -0.50f,  0.062f}, 0.079f, 0.086f, 0.084f, cHoof, cHoof, 0.0f},
+            {{0.0f, -0.545f, 0.075f}, 0.088f, 0.095f, 0.092f, cHoofD, cHoofD, 0.0f},
+        };
+        mb.addLoft(rings, 9, 12, 6.0f, 0.045f, 0.015f, false);
+        lib.meshes[MESH_HORSE_FRONT_LOWER] = mb.finalize(arena);
+    }
+
+    // 5. Sturdy Hind Upper Leg (pivot {0,0,0}, hock at {0,-0.56,-0.14})
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 650, 2000);
+        const Vec3 cTop{0.52f, 0.32f, 0.18f};
+        const Vec3 cMid{0.46f, 0.27f, 0.15f};
+        const Vec3 cLow{0.39f, 0.23f, 0.13f};
+        const MeshBuilder::LoftRing rings[7] = {
+            {{0.0f,  0.06f,  0.00f}, 0.195f, 0.258f, 0.246f, cTop, cTop, 0.0f},
+            {{0.0f, -0.06f,  0.03f}, 0.190f, 0.235f, 0.228f, cTop, cMid, 0.0f},
+            {{0.0f, -0.17f,  0.04f}, 0.168f, 0.204f, 0.190f, cMid, cMid, 0.0f},
+            {{0.0f, -0.29f, -0.02f}, 0.135f, 0.158f, 0.152f, cMid, cLow, 0.0f},
+            {{0.0f, -0.40f, -0.07f}, 0.110f, 0.132f, 0.125f, cLow, cLow, 0.0f},
+            {{0.0f, -0.49f, -0.11f}, 0.095f, 0.114f, 0.108f, cLow, cLow, 0.0f},
+            {{0.0f, -0.56f, -0.14f}, 0.084f, 0.104f, 0.098f, cLow, cLow, 0.0f},
+        };
+        mb.addLoft(rings, 7, 12, 6.0f, 0.07f, 0.06f, false);
+        lib.meshes[MESH_HORSE_HIND_UPPER] = mb.finalize(arena);
+    }
+
+    // 6. Sturdy Hind Lower Leg + Hock + Fetlock + Hoof (pivot {0,0,0} at hock, sole at y=-0.52)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 750, 2400);
+        const Vec3 cHock{0.39f, 0.23f, 0.13f};
+        const Vec3 cCan{0.32f, 0.19f, 0.11f};
+        const Vec3 cFet{0.44f, 0.34f, 0.26f};
+        const Vec3 cHoof{0.17f, 0.14f, 0.12f};
+        const Vec3 cHoofD{0.13f, 0.11f, 0.10f};
+        const MeshBuilder::LoftRing rings[9] = {
+            {{0.0f,  0.03f, 0.000f}, 0.078f, 0.096f, 0.086f, cHock, cHock, 0.0f},
+            {{0.0f, -0.05f, 0.008f}, 0.069f, 0.082f, 0.074f, cHock, cCan, 0.0f},
+            {{0.0f, -0.15f, 0.015f}, 0.063f, 0.072f, 0.070f, cCan, cCan, 0.0f},
+            {{0.0f, -0.25f, 0.020f}, 0.062f, 0.072f, 0.070f, cCan, cCan, 0.0f},
+            {{0.0f, -0.34f, 0.010f}, 0.074f, 0.082f, 0.080f, cFet, cCan, 0.0f},
+            {{0.0f, -0.39f, 0.035f}, 0.066f, 0.072f, 0.070f, cFet, cFet, 0.0f},
+            {{0.0f, -0.43f, 0.060f}, 0.066f, 0.072f, 0.070f, cHoof, cFet, 0.0f},
+            {{0.0f, -0.47f, 0.076f}, 0.079f, 0.086f, 0.084f, cHoof, cHoof, 0.0f},
+            {{0.0f, -0.505f, 0.090f}, 0.088f, 0.095f, 0.092f, cHoofD, cHoofD, 0.0f},
+        };
+        mb.addLoft(rings, 9, 12, 6.0f, 0.045f, 0.015f, false);
+        lib.meshes[MESH_HORSE_HIND_LOWER] = mb.finalize(arena);
     }
 
     // Smooth sculpted Wolf
@@ -1161,11 +1973,94 @@ void buildAnimalsAndNpcs(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         mb.addCapsule({0, 0, 0}, {0, -0.44f, 0}, 0.09f, 0.072f, 8, 4, {0.86f, 0.70f, 0.56f}, {0.90f, 0.74f, 0.60f}, 6.0f);
         lib.meshes[MESH_NPC_ARM] = mb.finalize(arena);
     }
+
+    // Peaceful ~6.2m Giant (Nordic fur mantle, gentle bearded head, glowing warm amber eyes, articulated arms & legs!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 2200, 7200);
+        const Vec3 skin{0.78f, 0.80f, 0.82f};
+        const Vec3 cloak{0.34f, 0.36f, 0.40f};
+        const Vec3 fur{0.84f, 0.86f, 0.88f};
+        const Vec3 belt{0.38f, 0.24f, 0.14f};
+        const Vec3 beard{0.88f, 0.90f, 0.92f};
+
+        // Broad mighty torso loft (pelvis y=2.35 -> deep chest y=4.65 -> strong shoulders y=4.85)
+        const MeshBuilder::LoftRing torso[8] = {
+            {{0.0f, 2.30f,  0.00f}, 0.88f, 0.56f, 0.56f, cloak, cloak, 0.0f},
+            {{0.0f, 2.75f,  0.02f}, 0.92f, 0.62f, 0.60f, belt, belt, 0.0f},
+            {{0.0f, 3.25f,  0.06f}, 1.04f, 0.72f, 0.68f, skin, cloak, 0.0f},
+            {{0.0f, 3.80f,  0.08f}, 1.18f, 0.84f, 0.74f, skin, skin, 0.0f},
+            {{0.0f, 4.30f,  0.06f}, 1.24f, 0.88f, 0.78f, fur, skin, 0.0f},
+            {{0.0f, 4.66f,  0.02f}, 1.08f, 0.76f, 0.68f, fur, fur, 0.0f},
+            {{0.0f, 4.88f,  0.00f}, 0.66f, 0.56f, 0.52f, skin, fur, 0.0f},
+            {{0.0f, 5.10f,  0.02f}, 0.50f, 0.46f, 0.46f, skin, skin, 0.0f},
+        };
+        mb.addLoft(torso, 8, 14, 6.0f, 0.14f, 0.12f, false);
+
+        // Gentle bearded head + brow + kind glowing amber eyes
+        mb.addSphere({0.0f, 5.52f, 0.08f}, 0.56f, 0.60f, 0.58f, 8, 12, skin, 6.0f, 0.0f, 0.04f, 307u);
+        mb.addSphere({0.0f, 5.54f, 0.62f}, 0.16f, 0.15f, 0.22f, 5, 8, skin * 0.94f, 6.0f);
+        mb.addSphere({-0.22f, 5.64f, 0.56f}, 0.08f, 0.07f, 0.06f, 5, 8, {1.0f, 0.80f, 0.36f}, 5.0f);
+        mb.addSphere({ 0.22f, 5.64f, 0.56f}, 0.08f, 0.07f, 0.06f, 5, 8, {1.0f, 0.80f, 0.36f}, 5.0f);
+        // Sweeping thick beard loft hanging across broad chest
+        const MeshBuilder::LoftRing beardR[4] = {
+            {{0.0f, 5.36f, 0.42f}, 0.42f, 0.24f, 0.22f, beard, beard, 0.04f},
+            {{0.0f, 4.96f, 0.54f}, 0.46f, 0.26f, 0.24f, beard, beard, 0.12f},
+            {{0.0f, 4.50f, 0.62f}, 0.36f, 0.22f, 0.20f, beard, beard, 0.24f},
+            {{0.0f, 4.10f, 0.64f}, 0.18f, 0.12f, 0.12f, beard * 0.90f, beard * 0.90f, 0.36f},
+        };
+        mb.addLoft(beardR, 4, 10, 6.0f, 0.06f, 0.08f, false);
+        // Flowing Nordic tunic skirt draping down over hips
+        const MeshBuilder::LoftRing skirt[4] = {
+            {{0.0f, 2.55f, 0.0f}, 0.96f, 0.66f, 0.66f, cloak, cloak, 0.0f},
+            {{0.0f, 2.15f, 0.0f}, 1.06f, 0.72f, 0.72f, cloak, cloak, 0.04f},
+            {{0.0f, 1.75f, 0.0f}, 1.12f, 0.76f, 0.76f, cloak * 0.88f, cloak * 0.88f, 0.08f},
+            {{0.0f, 1.55f, 0.0f}, 1.08f, 0.72f, 0.72f, fur * 0.85f, fur * 0.85f, 0.10f},
+        };
+        mb.addLoft(skirt, 4, 12, 6.0f, 0.08f, 0.06f, false);
+
+        lib.meshes[MESH_GIANT_BODY] = mb.finalize(arena);
+    }
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 550, 1600);
+        const Vec3 skin{0.78f, 0.80f, 0.82f};
+        const Vec3 bracer{0.42f, 0.28f, 0.16f};
+        const MeshBuilder::LoftRing armR[6] = {
+            {{0.0f,  0.10f, 0.0f}, 0.36f, 0.36f, 0.36f, skin, skin, 0.0f},
+            {{0.0f, -0.45f, 0.0f}, 0.34f, 0.34f, 0.34f, skin, skin, 0.0f},
+            {{0.0f, -1.00f, 0.02f}, 0.30f, 0.30f, 0.30f, skin, skin, 0.0f},
+            {{0.0f, -1.55f, 0.05f}, 0.28f, 0.28f, 0.28f, bracer, bracer, 0.0f},
+            {{0.0f, -1.96f, 0.06f}, 0.24f, 0.24f, 0.24f, bracer, bracer, 0.0f},
+            {{0.0f, -2.25f, 0.08f}, 0.29f, 0.26f, 0.26f, skin, skin, 0.0f},
+        };
+        mb.addLoft(armR, 6, 10, 6.0f, 0.10f, 0.12f, false);
+        lib.meshes[MESH_GIANT_ARM] = mb.finalize(arena);
+    }
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 550, 1600);
+        const Vec3 pant{0.34f, 0.36f, 0.40f};
+        const Vec3 boot{0.32f, 0.22f, 0.14f};
+        const MeshBuilder::LoftRing legR[6] = {
+            {{0.0f,  0.12f, 0.00f}, 0.42f, 0.44f, 0.44f, pant, pant, 0.0f},
+            {{0.0f, -0.58f, 0.02f}, 0.38f, 0.40f, 0.40f, pant, pant, 0.0f},
+            {{0.0f, -1.25f, 0.00f}, 0.34f, 0.36f, 0.36f, pant, pant, 0.0f},
+            {{0.0f, -1.85f, 0.00f}, 0.32f, 0.34f, 0.34f, boot, boot, 0.0f},
+            {{0.0f, -2.26f, 0.06f}, 0.34f, 0.36f, 0.36f, boot, boot, 0.0f},
+            {{0.0f, -2.40f, 0.20f}, 0.36f, 0.22f, 0.22f, boot * 0.85f, boot * 0.85f, 0.0f},
+        };
+        mb.addLoft(legR, 6, 10, 6.0f, 0.10f, 0.06f, false);
+        lib.meshes[MESH_GIANT_LEG] = mb.finalize(arena);
+    }
 }
 
 void buildGrassAndQuad(MeshLibrary& lib, Arena& arena, Arena& scratch) {
     // Gladiator-style natural meadow cluster:
-    // 7 slender, gracefully arching 3-segment stalks + 1 delicate optional wildflower stem!
+    // 7 slender, gracefully arching 3-segment stalks + 2 delicate optional wildflowers
     {
         scratch.reset();
         MeshBuilder mb;
@@ -1180,12 +2075,12 @@ void buildGrassAndQuad(MeshLibrary& lib, Arena& arena, Arena& scratch) {
             Vec3 fwd{-sa, 0.0f, ca};
             Vec3 n = normalize({-sa * 0.45f, 0.85f, ca * 0.45f});
 
-            // 3 segments curving smoothly outward like real Elysium / Gladiator tall grass!
+            // 3 segments curving smoothly outward with lifted root brightness so blades melt seamlessly into the meadow!
             float t[4] = {0.0f, 0.34f, 0.69f, 1.0f};
             float w[4] = {wBase, wBase * 0.78f, wBase * 0.42f, 0.0f};
             Vec3 col[4] = {
-                {0.06f, 0.19f, 0.05f}, // deep grounded painterly root AO
-                {0.19f, 0.44f, 0.10f}, // lush mid blade
+                {0.14f, 0.35f, 0.09f}, // meadow-matched soft root blending seamlessly into ground!
+                {0.22f, 0.48f, 0.11f}, // lush mid blade
                 {0.40f, 0.62f, 0.16f}, // sunlit olive-emerald upper blade
                 {0.70f, 0.74f, 0.24f}, // sun-kissed golden-wheat tip!
             };
@@ -1196,7 +2091,7 @@ void buildGrassAndQuad(MeshLibrary& lib, Arena& arena, Arena& scratch) {
                 float bend = u * u * curveOut;
                 float py = u * h - u * u * curveOut * 0.18f;
                 Vec3 center{ox + fwd.x * bend, py, oz + fwd.z * bend};
-                float ao = m_lerp(0.32f, 1.04f, u);
+                float ao = m_lerp(0.64f, 1.06f, u);
                 rowL[k] = mb.addV(center - r * w[k], n, col[k], 1.0f, u, ao);
                 rowR[k] = mb.addV(center + r * w[k], n, col[k], 1.0f, u, ao);
             }
@@ -1209,7 +2104,6 @@ void buildGrassAndQuad(MeshLibrary& lib, Arena& arena, Arena& scratch) {
             mb.addTri(rowL[2], rowR[2], tip);
         };
 
-        // 7 naturally scattered slender blades radiating within a 0.42m patch
         for (int i = 0; i < 7; ++i) {
             float rad = gr.range(0.03f, 0.21f);
             float posA = i * (TWO_PI / 7.0f) + gr.range(-0.32f, 0.32f);
@@ -1222,7 +2116,6 @@ void buildGrassAndQuad(MeshLibrary& lib, Arena& arena, Arena& scratch) {
             addArchingBlade(ox, oz, bladeAng, h, wb, curve);
         }
 
-        // 2 delicate offset wildflower blossom heads tagged matType=2.0 (hidden unless flower > 0.5!)
         auto addBlossom = [&](float fx, float fz, float fh, float rad) {
             Vec3 n{0, 1, 0};
             uint32_t fc = mb.addV({fx, fh, fz}, n, {1, 1, 1}, 2.0f, 0.96f, 1.08f);
@@ -1272,6 +2165,16 @@ void buildAllMeshes(MeshLibrary& lib, Arena& arena) {
     buildChestsAndKnight(lib, arena, scratch);
     buildAnimalsAndNpcs(lib, arena, scratch);
     buildGrassAndQuad(lib, arena, scratch);
+    fillWaterAndUpdraftVerts(lib, getActiveRealm());
+}
+
+void rebuildRealmTerrainAndWater(MeshLibrary& lib, uint32_t realm) {
+    for (int cz = 0; cz < CHUNK_GRID; ++cz) {
+        for (int cx = 0; cx < CHUNK_GRID; ++cx) {
+            fillTerrainChunkVerts(lib.meshes[MESH_TERRAIN_START + cz * CHUNK_GRID + cx], cx, cz, realm);
+        }
+    }
+    fillWaterAndUpdraftVerts(lib, realm);
 }
 
 } // namespace ra

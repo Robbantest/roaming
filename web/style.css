@@ -255,6 +255,9 @@ kbd {
   position: absolute; top: 16px; left: 20px; right: 20px;
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
 }
+.hud-top-left {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
 .zone-pill {
   background: var(--glass-bg); border: 1px solid var(--glass-border);
   box-shadow: 0 8px 24px rgba(6, 16, 20, 0.34), var(--glass-sheen);
@@ -262,6 +265,17 @@ kbd {
   font-weight: 600; font-size: 14px;
 }
 .zone-counter { color: var(--gold); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.realm-pill {
+  background: var(--glass-soft); border: 1px solid rgba(110, 231, 183, 0.42);
+  color: var(--emerald);
+  box-shadow: 0 6px 18px rgba(6, 16, 20, 0.28), var(--glass-sheen);
+  border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 700; letter-spacing: 0.3px;
+}
+.realm-pill.ember {
+  border-color: rgba(249, 115, 22, 0.62);
+  color: #fdba74;
+  background: rgba(46, 18, 12, 0.84);
+}
 
 .compass-pill {
   position: absolute; left: 50%; transform: translateX(-50%);
@@ -420,6 +434,21 @@ kbd {
   font-size: 12px;
   font-weight: 700;
   animation: popUpIn 0.16s ease-out both;
+}
+.glider-pill {
+  background: rgba(16, 36, 40, 0.84);
+  border: 1px solid rgba(242, 206, 122, 0.45);
+  color: var(--gold);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  animation: popUpIn 0.16s ease-out both;
+}
+.glider-pill.active {
+  background: linear-gradient(135deg, rgba(220, 68, 48, 0.86), rgba(212, 134, 42, 0.86));
+  border-color: rgba(255, 238, 196, 0.82);
+  color: #fffaf0;
 }
 
 .whistle-hint {

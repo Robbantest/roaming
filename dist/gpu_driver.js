@@ -75,13 +75,13 @@ export class GpuDriver {
     };
     this.uShadowStatic = getU(this.progShadowStatic, ['uLightVP']);
     this.uShadowInst = getU(this.progShadowInst, ['uLightVP']);
-    this.uWorldStatic = getU(this.progWorldStatic, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality']);
-    this.uWorldInst = getU(this.progWorldInst, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality']);
-    this.uGrass = getU(this.progGrass, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uPlayerPos', 'uTime']);
-    this.uWater = getU(this.progWater, ['uViewProj', 'uCamPos', 'uSunDir', 'uTime']);
-    this.uSky = getU(this.progSky, ['uInvViewProj', 'uCamPos', 'uSunDir', 'uTime']);
+    this.uWorldStatic = getU(this.progWorldStatic, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor']);
+    this.uWorldInst = getU(this.progWorldInst, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor']);
+    this.uGrass = getU(this.progGrass, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uPlayerPos', 'uTime', 'uRealmBlend', 'uCaveFactor']);
+    this.uWater = getU(this.progWater, ['uViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor']);
+    this.uSky = getU(this.progSky, ['uInvViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor']);
     this.uParticle = getU(this.progParticle, ['uViewProj', 'uCamRight', 'uCamUp']);
-    this.uPost = getU(this.progPost, ['uScene', 'uDepth', 'uTexelSize', 'uWakeFade', 'uQuality']);
+    this.uPost = getU(this.progPost, ['uScene', 'uDepth', 'uTexelSize', 'uWakeFade', 'uQuality', 'uSunScreen', 'uRealmBlend', 'uCaveFactor']);
   }
 
   _initBuffers() {
@@ -176,6 +176,8 @@ export class GpuDriver {
   _uploadAllMeshes() {
     const gl = this.gl;
     const count = this.wasm.get_mesh_count();
+    this.capeMeshId = this.wasm.get_dynamic_cape_mesh_id ? this.wasm.get_dynamic_cape_mesh_id() : 130;
+    this.worldMeshVersion = this.wasm.get_world_mesh_version ? this.wasm.get_world_mesh_version() : 1;
     this.meshes = new Array(count);
     const mem = this.wasm.memory.buffer;
 
@@ -196,7 +198,8 @@ export class GpuDriver {
 
       const vbo = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+      const isDynamic = (id === this.capeMeshId || id < 68 || id === 116);
+      gl.bufferData(gl.ARRAY_BUFFER, verts, isDynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
 
       const ibo = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
@@ -265,12 +268,34 @@ export class GpuDriver {
     gl.bindVertexArray(null);
   }
 
+  _reuploadMeshVerts(id, mem) {
+    const gl = this.gl;
+    const m = this.meshes[id];
+    if (!m) return;
+    const vCount = this.wasm.get_mesh_vert_count(id);
+    if (vCount === 0) return;
+    const vPtr = this.wasm.get_mesh_verts(id);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(mem, vPtr, vCount * 12));
+  }
+
   render() {
     const gl = this.gl;
     const mem = this.wasm.memory.buffer;
 
+    // Upload dynamic Verlet cape vertices BEFORE shadow pass so cape casts real-time moving shadows
+    this._reuploadMeshVerts(this.capeMeshId, mem);
+
+    // Zero-allocation in-place terrain/water re-upload when switching realms via Tvillinggrottan
+    const wVer = this.wasm.get_world_mesh_version ? this.wasm.get_world_mesh_version() : this.worldMeshVersion;
+    if (wVer !== this.worldMeshVersion) {
+      this.worldMeshVersion = wVer;
+      for (let id = 0; id < 68; ++id) this._reuploadMeshVerts(id, mem);
+      this._reuploadMeshVerts(116, mem);
+    }
+
     const uPtr = this.wasm.get_uniforms_ptr();
-    const uF = new Float32Array(mem, uPtr, 72);
+    const uF = new Float32Array(mem, uPtr, 80);
     const viewProj = uF.subarray(0, 16);
     const invViewProj = uF.subarray(16, 32);
     const lightVP = uF.subarray(32, 48);
@@ -282,6 +307,9 @@ export class GpuDriver {
     const time = uF[68];
     const quality = uF[70];
     const wakeFade = uF[71];
+    const sunScreen = uF.subarray(72, 76);
+    const realmBlend = uF[76];
+    const caveFactor = uF[77];
 
     const terrainCount = this.wasm.get_terrain_draw_count();
     const terrainDraws = new Uint32Array(mem, this.wasm.get_terrain_draws_ptr(), terrainCount);
@@ -361,6 +389,8 @@ export class GpuDriver {
     gl.uniform3fv(this.uSky.uCamPos, camPos);
     gl.uniform3fv(this.uSky.uSunDir, sunDir);
     gl.uniform1f(this.uSky.uTime, time);
+    gl.uniform1f(this.uSky.uRealmBlend, realmBlend);
+    gl.uniform1f(this.uSky.uCaveFactor, caveFactor);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -379,6 +409,8 @@ export class GpuDriver {
     gl.uniform3fv(this.uWorldStatic.uSunDir, sunDir);
     gl.uniform1f(this.uWorldStatic.uTime, time);
     gl.uniform1f(this.uWorldStatic.uQuality, quality);
+    gl.uniform1f(this.uWorldStatic.uRealmBlend, realmBlend);
+    gl.uniform1f(this.uWorldStatic.uCaveFactor, caveFactor);
 
     for (let i = 0; i < terrainCount; ++i) {
       const m = this.meshes[terrainDraws[i]];
@@ -387,7 +419,7 @@ export class GpuDriver {
       gl.drawElements(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0);
     }
 
-    // 2c. Instanced World Objects (rocks, trees, cottages, wells, chests, knight, wildlife, NPCs)
+    // 2c. Instanced World Objects (rocks, trees, cottages, wells, chests, knight, cape, glider, wildlife, giants, NPCs)
     gl.useProgram(this.progWorldInst);
     gl.uniformMatrix4fv(this.uWorldInst.uViewProj, false, viewProj);
     gl.uniformMatrix4fv(this.uWorldInst.uLightVP, false, lightVP);
@@ -396,6 +428,8 @@ export class GpuDriver {
     gl.uniform3fv(this.uWorldInst.uSunDir, sunDir);
     gl.uniform1f(this.uWorldInst.uTime, time);
     gl.uniform1f(this.uWorldInst.uQuality, quality);
+    gl.uniform1f(this.uWorldInst.uRealmBlend, realmBlend);
+    gl.uniform1f(this.uWorldInst.uCaveFactor, caveFactor);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
 
     for (let b = 0; b < batchCount; ++b) {
@@ -424,6 +458,8 @@ export class GpuDriver {
         gl.uniform3fv(this.uGrass.uSunDir, sunDir);
         gl.uniform3fv(this.uGrass.uPlayerPos, playerPos);
         gl.uniform1f(this.uGrass.uTime, time);
+        gl.uniform1f(this.uGrass.uRealmBlend, realmBlend);
+        gl.uniform1f(this.uGrass.uCaveFactor, caveFactor);
         gl.bindVertexArray(gm.vaoInst);
         gl.drawElementsInstanced(gl.TRIANGLES, gm.indexCount, gl.UNSIGNED_INT, 0, grassCount);
       }
@@ -439,6 +475,8 @@ export class GpuDriver {
     gl.uniform3fv(this.uWater.uCamPos, camPos);
     gl.uniform3fv(this.uWater.uSunDir, sunDir);
     gl.uniform1f(this.uWater.uTime, time);
+    gl.uniform1f(this.uWater.uRealmBlend, realmBlend);
+    gl.uniform1f(this.uWater.uCaveFactor, caveFactor);
     for (const wid of [64, 65, 66, 67, 116]) {
       const wm = this.meshes[wid];
       if (!wm) continue;
@@ -462,7 +500,7 @@ export class GpuDriver {
     gl.disable(gl.BLEND);
     gl.depthMask(true);
 
-    // 3. Post-Process SSAO + ACES Tone Mapping & Bloom Pass
+    // 3. Post-Process SSAO + Volumetric God Rays + ACES Tone Mapping & Bloom Pass
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.fboW, this.fboH);
     gl.disable(gl.DEPTH_TEST);
@@ -476,6 +514,9 @@ export class GpuDriver {
     gl.uniform2f(this.uPost.uTexelSize, 1.0 / this.fboW, 1.0 / this.fboH);
     gl.uniform1f(this.uPost.uWakeFade, wakeFade);
     gl.uniform1f(this.uPost.uQuality, quality);
+    gl.uniform4fv(this.uPost.uSunScreen, sunScreen);
+    gl.uniform1f(this.uPost.uRealmBlend, realmBlend);
+    gl.uniform1f(this.uPost.uCaveFactor, caveFactor);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.activeTexture(gl.TEXTURE1);

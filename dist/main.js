@@ -7,7 +7,7 @@ const COLOR_HEX = {
   5: '#eab308', 6: '#06b6d4', 7: '#ec4899', 8: '#92400e', 9: '#cbd5e1'
 };
 const ITEM_ICON = {
-  1: '💎', 2: '🌲', 3: '💍', 4: '✨', 5: '⚔️', 6: '🪓', 7: '🍺'
+  1: '💎', 2: '🌲', 3: '💍', 4: '✨', 5: '⚔️', 6: '🪓', 7: '🍺', 8: '🪂'
 };
 
 const $ = (id) => document.getElementById(id);
@@ -349,7 +349,7 @@ async function boot() {
 
   const updateHudFromWasm = () => {
     const ptr = wasm.get_hud_ptr();
-    const dv = new DataView(wasm.memory.buffer, ptr, 348);
+    const dv = new DataView(wasm.memory.buffer, ptr, 364);
     const bytes = new Uint8Array(wasm.memory.buffer);
     mode = dv.getUint32(0, true);
     const eqTool = dv.getUint32(4, true);
@@ -379,6 +379,10 @@ async function boot() {
     const tameProgress = dv.getFloat32(336, true);
     const spurCharge = dv.getFloat32(340, true);
     const mountGait = dv.getUint32(344, true);
+    const hasGlider = !!dv.getUint32(348, true);
+    const gliding = !!dv.getUint32(352, true);
+    const currentRealm = dv.getUint32(356, true);
+    const inCave = !!dv.getUint32(360, true);
 
     const promptText = readFixedCStr(bytes, ptr + 112, 96);
     const toastText = readFixedCStr(bytes, ptr + 208, 112);
@@ -392,6 +396,11 @@ async function boot() {
     $('hud-zone-name').textContent = readCStr(wasm.get_zone_name(curZone));
     $('hud-zone-count').textContent = `${discCount}/${totalZones}`;
     $('pause-zones-count').textContent = `${discCount}/${totalZones}`;
+    const realmPill = $('realm-pill');
+    if (realmPill) {
+      realmPill.textContent = inCave ? 'Tvillinggrottan' : (currentRealm === 1 ? 'Glöddalen' : 'Gröna dalen');
+      realmPill.classList.toggle('ember', currentRealm === 1);
+    }
     $('bag-badge').textContent = bagTotal;
     $('active-device').textContent = input.activeDevice;
 
@@ -424,6 +433,12 @@ async function boot() {
       }
     }
     $('sneak-pill').classList.toggle('hidden', !sneaking || mounted);
+    const gliderPill = $('glider-pill');
+    if (gliderPill) {
+      gliderPill.classList.toggle('hidden', !hasGlider);
+      gliderPill.classList.toggle('active', gliding);
+      gliderPill.textContent = gliding ? '🪂 Glidflyger' : '🪂 Hängglidare (Mellanslag i luften)';
+    }
     $('whistle-hint').classList.toggle('hidden', !hasTamedMount || mounted);
 
     const banner = $('discovery-banner');

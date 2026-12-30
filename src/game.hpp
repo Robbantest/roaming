@@ -37,7 +37,9 @@ enum AudioEventType : uint32_t {
     AUDIO_SOOTHE,
     AUDIO_BUCK,
     AUDIO_WHISTLE,
-    AUDIO_SPUR
+    AUDIO_SPUR,
+    AUDIO_GLIDE_OPEN,
+    AUDIO_REALM_SHIFT
 };
 
 struct BagSlot {
@@ -100,11 +102,21 @@ struct HudSnapshot {
     float    tameProgress;     // byte 336: 0..1 calm/tame meter
     float    spurCharge;       // byte 340: 0..1 recharge of next spur
     uint32_t mountGait;        // byte 344: 0=still, 1=skritt, 2=trav, 3=galopp, 4=spurt
+    // Appended at byte offset 348 (preserves existing offsets 0..347!)
+    uint32_t hasGlider;        // byte 348
+    uint32_t gliding;          // byte 352
+    uint32_t currentRealm;     // byte 356: 0=Gröna dalen, 1=Glöddalen
+    uint32_t inCave;           // byte 360: 0/1 inside Tvillinggrottan
 };
+static_assert(sizeof(HudSnapshot) == 364, "HudSnapshot must be 364 bytes");
 
 static constexpr uint32_t MAX_AUDIO_EVENTS = 24;
 
 struct GameState {
+    static constexpr int CAPE_ROWS = 6;
+    static constexpr int CAPE_COLS = 7;
+    static constexpr int CAPE_NODES = CAPE_ROWS * CAPE_COLS;
+
     // Arenas
     Arena permArena;
     Arena bagArena;
@@ -119,7 +131,15 @@ struct GameState {
     float time = 0.0f;
     float menuOrbitAngle = 0.55f;
     float wakeTimer = 0.0f;
-    float wakeDuration = 3.2f;
+    float wakeDuration = 3.6f;
+
+    // Dual-realm & cave state
+    uint32_t activeRealm = 0;
+    uint32_t worldMeshVersion = 1;
+    float realmFadeTimer = 0.0f;
+    float realmCooldown = 0.0f;
+    float caveFactor = 0.0f;
+    bool discoveredZones[2][MAX_DISCOVERY_ZONES]{};
 
     // Player knight
     Vec3 playerPos{0, 18.2f, 0};
@@ -128,6 +148,7 @@ struct GameState {
     bool grounded = true;
     float walkPhase = 0.0f;
     float stepTimer = 0.0f;
+    float airTime = 0.0f;
 
     // Camera
     float camYaw = 0.0f; // 0 => camera behind knight at +Z looking toward -Z
@@ -160,9 +181,21 @@ struct GameState {
     bool hasAxe = false;
     bool hasMug = false;
     bool mugFilled = false;
+    bool hasGlider = false;
+    bool gliding = false;
     float actionAnimTimer = 0.0f;
     float actionCooldown = 0.0f;
     uint8_t actionKind = 0; // 1=sword, 2=axe, 3=dig, 4=fill, 5=drink
+
+    // Dynamic Verlet cloth cape state & cached knight skeleton for tight collision
+    Vec3 capePos[CAPE_NODES]{};
+    Vec3 capePrev[CAPE_NODES]{};
+    bool capeReady = false;
+    Vec3 kPelvisW{}, kChestW{}, kHeadW{}, kTorsoFwdW{0, 0, -1};
+    Vec3 kTorsoRightW{1, 0, 0}, kTorsoUpW{0, 1, 0};
+    Vec3 kPinAnchorW[CAPE_COLS]{};
+    Vec3 kHipL{}, kKneeL{}, kFootL{};
+    Vec3 kHipR{}, kKneeR{}, kFootR{};
 
     // Unlimited stacking bag (NO backpack mesh on knight!)
     GrowArray<BagSlot> bag;
@@ -183,6 +216,7 @@ struct GameState {
     void startNewGame();
     void setMode(GameMode m);
     void respawnHilltop();
+    void switchRealm(uint32_t targetRealm);
     void update(float dt, const InputState& in);
     void buildRenderFrame(float aspect);
 
@@ -197,8 +231,14 @@ struct GameState {
     void addItem(ItemKind kind, ColorId color, uint32_t count);
     void pushAudio(AudioEventType ev);
     void showToast(const char* msg, float dur = 3.0f);
+    void resetCape();
+    void updateCape(float dt);
+    void rebuildCapeMesh();
 
 private:
+    void computeKnightTransforms(Mat4& outRoot, Mat4& outTorso, Mat4& outHead,
+        Mat4& outLArm, Mat4& outLFore, Mat4& outRArm, Mat4& outRFore,
+        Mat4& outLThigh, Mat4& outLShin, Mat4& outRThigh, Mat4& outRShin);
     void updatePlayer(float dt, const InputState& in);
     void updateAnimals(float dt);
     void updateNpcs(float dt);

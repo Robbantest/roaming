@@ -12,15 +12,15 @@ static constexpr int   CUT_GRID_RES = 256;
 static constexpr float CUT_WORLD_SPAN = 512.0f; // [-256, +256] dense playable center
 static constexpr float CUT_CELL_SIZE = CUT_WORLD_SPAN / CUT_GRID_RES; // 2.0m
 
-static constexpr int MAX_DISCOVERY_ZONES = 14;
-static constexpr int MAX_BUILDINGS = 140;
+static constexpr int MAX_DISCOVERY_ZONES = 16;
+static constexpr int MAX_BUILDINGS = 170;
 static constexpr int MAX_WELLS = 8;
 static constexpr int MAX_TREES = 520;
 static constexpr int MAX_ROCKS = 320;
 static constexpr int MAX_CHESTS = 36;
 static constexpr int MAX_PICKUPS = 8;
 static constexpr int MAX_ANIMALS = 112;
-static constexpr int MAX_NPCS = 12;
+static constexpr int MAX_NPCS = 20;
 
 enum ItemKind : uint8_t {
     ITEM_NONE = 0,
@@ -30,14 +30,16 @@ enum ItemKind : uint8_t {
     ITEM_CURIO,
     ITEM_SWORD,
     ITEM_AXE,
-    ITEM_MUG
+    ITEM_MUG,
+    ITEM_GLIDER
 };
 
 enum ToolId : uint8_t {
     TOOL_NONE = 0,
     TOOL_SWORD = 1,
     TOOL_AXE = 2,
-    TOOL_MUG = 3
+    TOOL_MUG = 3,
+    TOOL_GLIDER = 4
 };
 
 enum ColorId : uint8_t {
@@ -69,7 +71,8 @@ enum BuildingKind : uint8_t {
     BLD_FENCE,
     BLD_ANCIENT_TOWER,
     BLD_ANCIENT_RELIC,
-    BLD_BUSH
+    BLD_BUSH,
+    BLD_CAVE_TUNNEL
 };
 
 enum TreeKind : uint8_t {
@@ -89,7 +92,8 @@ enum AnimalKind : uint8_t {
 enum NpcKind : uint8_t {
     NPC_GNOME = 0,
     NPC_HUMAN = 1,
-    NPC_TROLL = 2
+    NPC_TROLL = 2,
+    NPC_GIANT = 3
 };
 
 enum ChestState : uint8_t {
@@ -106,6 +110,8 @@ struct BiomeSample {
     float marsh = 0.0f;
     float snow = 0.0f;
     float waterDepth = 0.0f;
+    float ice = 0.0f;
+    float volcano = 0.0f;
 };
 
 struct DiscoveryZone {
@@ -149,6 +155,8 @@ struct Rock {
     float yaw;
     float sx, sy, sz;
     uint8_t variant;
+    float pitch = 0.0f;
+    float roll = 0.0f;
 };
 
 struct LootEntry {
@@ -207,6 +215,11 @@ struct Npc {
     float waveAmount;
     float wavePhase;
     uint8_t variant;
+    Vec3 home{};
+    float walkPhase = 0.0f;
+    float patrolRadius = 0.0f;
+    float patrolAngle = 0.0f;
+    float moveSpeed = 0.0f;
 };
 
 struct Updraft {
@@ -253,7 +266,7 @@ struct WorldData {
     WaterBody waterBodies[8];
     uint32_t waterBodyCount = 0;
 
-    Updraft updrafts[3];
+    Updraft updrafts[4];
     uint32_t updraftCount = 0;
 
     // Persistent sword-cut tall grass map (0=tall, 1=cut stubble)
@@ -265,9 +278,15 @@ struct WorldData {
     Vec3 waterfallTop;
     Vec3 waterfallBottom;
     Vec3 minePos;
+    uint32_t realm = 0;
+    Vec3 volcanoPos{};
+    Vec3 everestSummit{};
+    Vec3 caveEntryPos{};
 };
 
 // Analytic queries
+void  setActiveRealm(uint32_t realm);
+uint32_t getActiveRealm();
 float riverCenterX(float z);
 float riverHalfWidth(float z);
 float riverWaterHeight(float z);
@@ -278,6 +297,9 @@ BiomeSample sampleBiome(float x, float z);
 float waterLevelAt(float x, float z, bool& outHasWater);
 bool  isNearWaterSource(const WorldData& world, float x, float z, bool& outIsWell);
 float trailMask(float x, float z);
+bool  everestTrailEval(float x, float z, float& outDist, float& outY);
+float volcanoMaskAt(float x, float z);
+float grassDensityAt(float x, float z);
 bool  isGrassAllowed(float x, float z);
 float getCutFactor(const WorldData& world, float x, float z);
 void  cutGrassCone(WorldData& world, const Vec3& origin, const Vec3& forward, float radius, float cosHalfAngle, uint32_t& outCutCells);

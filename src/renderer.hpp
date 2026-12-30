@@ -23,7 +23,13 @@ struct FrameUniforms {
     float aspect;
     float quality;
     float wakeFade;
+    float sunScreen[4]; // xy = UV, z = facing strength, w = outdoor visibility
+    float realmBlend;   // 0=Gröna dalen, 1=Glöddalen
+    float caveFactor;   // 0=outside, 1=deep cave
+    float pad0;
+    float pad1;
 };
+static_assert(sizeof(FrameUniforms) == 320, "FrameUniforms must be 320 bytes");
 
 struct InstanceData {
     float model[16];
@@ -107,7 +113,7 @@ struct Renderer {
     Rng particleRng;
 
     void init(Arena& arena);
-    void beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_);
+    void beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_, float realmBlend_ = 0.0f, float caveFactor_ = 0.0f);
     void submitInstance(uint16_t meshId, const Mat4& model, const Vec3& tint = {1, 1, 1}, float shimmer = 0.0f, bool castShadow = true);
     void cullTerrain(const MeshLibrary& lib);
     void finalizeBatches();

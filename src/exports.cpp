@@ -172,6 +172,8 @@ GAME_EXPORT const void* get_mesh_verts(uint32_t id) { return id < ra::MESH_COUNT
 GAME_EXPORT uint32_t get_mesh_vert_count(uint32_t id) { return id < ra::MESH_COUNT ? g_game().meshes.meshes[id].vertCount : 0; }
 GAME_EXPORT const void* get_mesh_indices(uint32_t id) { return id < ra::MESH_COUNT ? g_game().meshes.meshes[id].indices : nullptr; }
 GAME_EXPORT uint32_t get_mesh_index_count(uint32_t id) { return id < ra::MESH_COUNT ? g_game().meshes.meshes[id].indexCount : 0; }
+GAME_EXPORT uint32_t get_world_mesh_version() { return g_game().worldMeshVersion; }
+GAME_EXPORT uint32_t get_dynamic_cape_mesh_id() { return ra::MESH_KNIGHT_CAPE; }
 
 GAME_EXPORT const void* get_uniforms_ptr() { return &g_game().renderer.uniforms; }
 GAME_EXPORT const uint32_t* get_terrain_draws_ptr() { return g_game().renderer.terrainDraws; }

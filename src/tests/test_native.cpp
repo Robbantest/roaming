@@ -24,7 +24,7 @@ int main() {
     // 2. Initialize game & verify world generation
     game_init();
     ra::GameState& gs = debug_get_game_state();
-    assert(gs.world.zoneCount == 14);
+    assert(gs.world.zoneCount == 16);
     assert(gs.world.treeCount > 200);
     assert(gs.world.rockCount > 150);
     assert(gs.world.chestCount >= 27);
@@ -191,13 +191,20 @@ int main() {
     // 12. Outward triangle winding verification across solid meshes (prevents back-face culling see-through bugs!)
     {
         const ra::MeshId solidIds[] = {
-            ra::MESH_ROCK_0, ra::MESH_ROCK_1, ra::MESH_ROCK_2,
+            ra::MESH_ROCK_0, ra::MESH_ROCK_1, ra::MESH_ROCK_2, ra::MESH_ROCK_3, ra::MESH_ROCK_4,
             ra::MESH_TREE_PINE, ra::MESH_TREE_OAK, ra::MESH_TREE_HERO_OAK, ra::MESH_STUMP,
             ra::MESH_COTTAGE, ra::MESH_WELL, ra::MESH_STONE_ARCH, ra::MESH_ANCIENT_RELIC, ra::MESH_BUSH,
-            ra::MESH_CHEST_BASE, ra::MESH_DIRT_MOUND, ra::MESH_KNIGHT_HEAD,
-            ra::MESH_HORSE_BODY, ra::MESH_HORSE_LEG, ra::MESH_WOLF_BODY, ra::MESH_BEAR_BODY,
-            ra::MESH_FROG, ra::MESH_GNOME_BODY, ra::MESH_HUMAN_BODY, ra::MESH_TROLL_BODY
+            ra::MESH_CHEST_BASE, ra::MESH_DIRT_MOUND,
+            ra::MESH_KNIGHT_TORSO, ra::MESH_KNIGHT_HEAD, ra::MESH_KNIGHT_ARM, ra::MESH_KNIGHT_FOREARM,
+            ra::MESH_KNIGHT_LEG, ra::MESH_KNIGHT_SHIN, ra::MESH_KNIGHT_CAPE,
+            ra::MESH_CAVE_TUNNEL, ra::MESH_GLIDER,
+            ra::MESH_HORSE_BODY, ra::MESH_HORSE_HEAD, ra::MESH_HORSE_LEG,
+            ra::MESH_HORSE_FRONT_LOWER, ra::MESH_HORSE_HIND_UPPER, ra::MESH_HORSE_HIND_LOWER,
+            ra::MESH_WOLF_BODY, ra::MESH_BEAR_BODY,
+            ra::MESH_FROG, ra::MESH_GNOME_BODY, ra::MESH_HUMAN_BODY, ra::MESH_TROLL_BODY,
+            ra::MESH_GIANT_BODY, ra::MESH_GIANT_ARM, ra::MESH_GIANT_LEG
         };
+        const size_t meshCount = sizeof(solidIds) / sizeof(solidIds[0]);
         for (ra::MeshId mid : solidIds) {
             const ra::MeshData& m = gs.meshes.meshes[mid];
             uint32_t outTris = 0, totalTris = 0;
@@ -227,7 +234,7 @@ int main() {
                 assert(false);
             }
         }
-        std::printf("[PASS] Solid mesh outward winding & positive volume (23 meshes verified)\n");
+        std::printf("[PASS] Solid mesh outward winding & positive volume (%zu meshes verified)\n", meshCount);
     }
 
     // 13. BotW horse catching: mount -> soothe to tame -> spur burst -> dismount -> whistle summon!
@@ -272,6 +279,189 @@ int main() {
         std::printf("[PASS] BotW horse taming, spurs (3->2), and whistle summon (%.1fm -> %.1fm)\n", startDist, endDist);
     }
 
-    std::printf("\nALL TESTS PASSED!\n");
+    // 14. Twin Peaks: Everest snow/ice + switchback trail, Volcano ~half height concave caldera (snow-free)
+    {
+        ra::setActiveRealm(0u);
+        float evY = ra::terrainHeight(-310.0f, 4.0f);
+        float volCenterY = ra::terrainHeight(-312.0f, -52.0f);
+        float volRimY = volCenterY;
+        for (int k = 0; k < 16; ++k) {
+            float a = k * (ra::TWO_PI / 16.0f);
+            float ry = ra::terrainHeight(-312.0f + std::cos(a) * 14.0f, -52.0f + std::sin(a) * 14.0f);
+            if (ry > volRimY) volRimY = ry;
+        }
+        float ratio = volRimY / evY;
+        if (evY <= 95.0f || ratio < 0.40f || ratio > 0.68f || volRimY <= volCenterY + 3.0f) {
+            std::printf("[FAIL] Twin Peaks evY=%.2f volCenterY=%.2f volRimY=%.2f ratio=%.3f\n", evY, volCenterY, volRimY, ratio);
+            assert(false);
+        }
+        ra::BiomeSample bv = ra::sampleBiome(-312.0f, -52.0f);
+        assert(bv.snow < 0.05f && bv.volcano > 0.5f);
+
+        ra::BiomeSample beTop = ra::sampleBiome(-310.0f, 4.0f);
+        ra::BiomeSample beMid = ra::sampleBiome(-290.0f, 22.0f);
+        assert(beTop.snow > 0.5f);
+        assert((beMid.snow + beMid.ice) > 0.1f);
+
+        float dTrail = 999.0f, yTrail = 0.0f;
+        assert(ra::everestTrailEval(-310.0f, 4.0f, dTrail, yTrail));
+        assert(dTrail < 5.0f && yTrail > 90.0f);
+        std::printf("[PASS] Twin Peaks (Everest=%.1fm snow=%.2f, Volcano rim=%.1fm / crater=%.1fm ratio=%.2f)\n",
+            evY, beTop.snow, volRimY, volCenterY, ratio);
+    }
+
+    // 15. Peaceful patrolling Giants who wave on approach
+    {
+        int giantIdx = -1, giantCount = 0;
+        for (uint32_t i = 0; i < gs.world.npcCount; ++i) {
+            if (gs.world.npcs[i].kind == ra::NPC_GIANT) {
+                if (giantIdx < 0) giantIdx = static_cast<int>(i);
+                ++giantCount;
+            }
+        }
+        assert(giantCount >= 5 && giantIdx >= 0);
+        ra::Npc& g = gs.world.npcs[giantIdx];
+        gs.playerPos = g.pos + ra::Vec3{60.0f, 0, 60.0f}; // keep player far so Giant patrols
+        ra::Vec3 startPos = g.pos;
+        for (int i = 0; i < 40; ++i) gs.update(0.05f, empty);
+        float moved = (g.pos - startPos).lenXZ();
+        assert(moved > 0.5f);
+
+        // Approach closely -> Giant turns and waves peacefully
+        gs.playerPos = g.pos + ra::Vec3{8.0f, 0, 0};
+        for (int i = 0; i < 30; ++i) gs.update(0.03f, empty);
+        assert(g.waveAmount > 0.4f);
+        std::printf("[PASS] Peaceful Giants (%d in Realm 0, patrolled %.2fm, wave=%.2f)\n", giantCount, moved, g.waveAmount);
+    }
+
+    // 16. Hang Glider pickup, deploy in air, slow descent, updraft lift, auto-fold on landing
+    {
+        int gliderIdx = -1;
+        for (uint32_t i = 0; i < gs.world.pickupCount; ++i) {
+            if (gs.world.pickups[i].tool == ra::TOOL_GLIDER) { gliderIdx = static_cast<int>(i); break; }
+        }
+        assert(gliderIdx >= 0);
+        gs.playerPos = gs.world.pickups[gliderIdx].pos + ra::Vec3{1.0f, 0, 0};
+        assert(gs.tryInteract());
+        assert(gs.hasGlider);
+
+        // Launch high over dry hilltop & deploy glider
+        gs.playerPos = {10.0f, ra::terrainHeight(10.0f, 10.0f) + 30.0f, 10.0f};
+        gs.playerVel = {0, -1.0f, 0};
+        gs.grounded = false;
+        gs.airTime = 0.25f;
+        gs.gliding = false;
+        gs.prevInput = {};
+        ra::InputState glideIn{};
+        glideIn.jump = 1;
+        glideIn.moveZ = 1.0f;
+        gs.update(0.02f, glideIn);
+        assert(gs.gliding);
+        for (int i = 0; i < 30; ++i) gs.update(0.02f, empty);
+        assert(gs.gliding && gs.playerVel.y >= -2.2f);
+
+        // Move into updraft while gliding -> upward thermal lift
+        const ra::Updraft& up = gs.world.updrafts[0];
+        gs.playerPos = up.pos + ra::Vec3{0, 8.0f, 0};
+        gs.playerVel.y = -1.2f;
+        float vyBefore = gs.playerVel.y;
+        gs.update(0.04f, empty);
+        assert(gs.playerVel.y > vyBefore + 0.2f);
+
+        // Touch down -> auto-folds glider
+        gs.playerPos = {10.0f, ra::terrainHeight(10.0f, 10.0f) - 0.1f, 10.0f};
+        gs.playerVel.y = -1.0f;
+        gs.update(0.02f, empty);
+        assert(gs.grounded && !gs.gliding);
+        std::printf("[PASS] Hang Glider pickup, deploy, slow glide, updraft lift & auto-fold\n");
+    }
+
+    // 17. Dynamic Verlet cloth cape: moves organically, stays behind back-plane & above terrain
+    {
+        gs.playerPos = {0.0f, ra::terrainHeight(0.0f, 0.0f), 0.0f};
+        gs.playerYaw = 0.0f;
+        gs.grounded = true;
+        gs.gliding = false;
+        gs.resetCape();
+        ra::Vec3 initHem = gs.capePos[(ra::GameState::CAPE_ROWS - 1) * ra::GameState::CAPE_COLS + 3];
+
+        // Walk + turn + sneak
+        for (int i = 0; i < 40; ++i) {
+            ra::InputState mv{};
+            mv.moveZ = 1.0f;
+            mv.moveX = (i < 20) ? 0.4f : -0.4f;
+            mv.sneak = (i >= 25) ? 1 : 0;
+            gs.update(0.02f, mv);
+        }
+        ra::Vec3 movedHem = gs.capePos[(ra::GameState::CAPE_ROWS - 1) * ra::GameState::CAPE_COLS + 3];
+        assert((movedHem - initHem).len() > 0.2f);
+
+        // Mount horse & step 20 frames; check strict back-plane & terrain clearance on lower rows
+        int hIdx = -1;
+        for (uint32_t i = 0; i < gs.world.animalCount; ++i) {
+            if (gs.world.animals[i].kind == ra::ANIMAL_HORSE) { hIdx = static_cast<int>(i); break; }
+        }
+        assert(hIdx >= 0);
+        gs.world.animals[hIdx].tamed = true;
+        gs.playerPos = gs.world.animals[hIdx].pos + ra::Vec3{1.2f, 0, 0};
+        assert(gs.tryToggleMount());
+        for (int i = 0; i < 20; ++i) {
+            ra::InputState rd{}; rd.moveZ = 1.0f;
+            gs.update(0.02f, rd);
+            for (int r = 2; r < ra::GameState::CAPE_ROWS; ++r) {
+                for (int c = 0; c < ra::GameState::CAPE_COLS; ++c) {
+                    const ra::Vec3& p = gs.capePos[r * ra::GameState::CAPE_COLS + c];
+                    assert(p.y >= ra::terrainHeight(p.x, p.z) - 0.01f);
+                    if (gs.kTorsoUpW.y > 0.35f) {
+                        ra::Vec3 rel = p - gs.kPelvisW;
+                        float sh = ra::m_clampf(ra::dot(rel, gs.kTorsoUpW), -0.25f, 0.80f);
+                        ra::Vec3 spine = gs.kPelvisW + gs.kTorsoUpW * sh;
+                        float dFwd = ra::dot(p - spine, gs.kTorsoFwdW);
+                        assert(dFwd <= -0.18f);
+                    }
+                }
+            }
+        }
+        assert(gs.tryToggleMount());
+        std::printf("[PASS] Verlet cloth cape collision (zero torso penetration, terrain-safe)\n");
+    }
+
+    // 18. Tvillinggrottan dual-realm transition: Realm 0 -> Glöddalen (Realm 1) -> Realm 0
+    {
+        uint32_t ver0 = gs.worldMeshVersion;
+        uint32_t bagSlotsBefore = gs.bag.count;
+        uint32_t bagItemsBefore = 0;
+        for (uint32_t i = 0; i < gs.bag.count; ++i) bagItemsBefore += gs.bag[i].count;
+        double permBeforeMB = static_cast<double>(gs.permArena.offset) / (1024.0 * 1024.0);
+
+        gs.realmCooldown = 0.0f;
+        gs.playerPos = {-320.0f, ra::terrainHeight(-320.0f, -24.0f), -24.0f};
+        gs.playerVel = {-2.0f, 0, 0};
+        gs.update(0.02f, empty);
+
+        assert(gs.activeRealm == 1u && gs.world.realm == 1u);
+        assert(gs.worldMeshVersion == ver0 + 1u);
+        assert(gs.world.treeCount > 200 && gs.world.zoneCount >= 10);
+        int g1 = 0;
+        for (uint32_t i = 0; i < gs.world.npcCount; ++i) if (gs.world.npcs[i].kind == ra::NPC_GIANT) ++g1;
+        assert(g1 >= 3);
+        uint32_t bagItemsAfter = 0;
+        for (uint32_t i = 0; i < gs.bag.count; ++i) bagItemsAfter += gs.bag[i].count;
+        assert(gs.bag.count == bagSlotsBefore && bagItemsAfter == bagItemsBefore);
+        double permAfterMB = static_cast<double>(gs.permArena.offset) / (1024.0 * 1024.0);
+        assert(permAfterMB < 44.0 && std::fabs(permAfterMB - permBeforeMB) < 0.01);
+
+        // Return through Realm 1 eastern cave back to Gröna dalen (Realm 0)
+        gs.realmCooldown = 0.0f;
+        gs.playerPos = {320.0f, ra::terrainHeight(320.0f, -24.0f), -24.0f};
+        gs.playerVel = {2.0f, 0, 0};
+        gs.update(0.02f, empty);
+        assert(gs.activeRealm == 0u && gs.world.realm == 0u);
+        assert(gs.worldMeshVersion == ver0 + 2u);
+        assert(static_cast<double>(gs.permArena.offset) / (1024.0 * 1024.0) == permBeforeMB);
+        std::printf("[PASS] Dual-realm cave transition (0 -> Glöddalen [%d giants] -> 0, 0B alloc, permArena %.2f MB)\n", g1, permAfterMB);
+    }
+
+    std::printf("\nALL 18 TESTS PASSED!\n");
     return 0;
 }

@@ -87,7 +87,25 @@ enum MeshId : uint16_t {
     MESH_ANCIENT_RELIC = 117,
     MESH_BUSH = 118,
 
-    MESH_COUNT = 119
+    // Articulated organic horse parts (appended to keep IDs 0..118 stable)
+    MESH_HORSE_HEAD = 119,
+    MESH_HORSE_FRONT_LOWER = 120,
+    MESH_HORSE_HIND_UPPER = 121,
+    MESH_HORSE_HIND_LOWER = 122,
+
+    // Giants, varied craggy rocks, articulated knight limbs, Verlet cape, cave tunnel & hang glider
+    MESH_GIANT_BODY = 123,
+    MESH_GIANT_ARM = 124,
+    MESH_GIANT_LEG = 125,
+    MESH_ROCK_3 = 126,
+    MESH_ROCK_4 = 127,
+    MESH_KNIGHT_SHIN = 128,
+    MESH_KNIGHT_FOREARM = 129,
+    MESH_KNIGHT_CAPE = 130,
+    MESH_CAVE_TUNNEL = 131,
+    MESH_GLIDER = 132,
+
+    MESH_COUNT = 133
 };
 
 struct MeshData {
@@ -105,5 +123,6 @@ struct MeshLibrary {
 };
 
 void buildAllMeshes(MeshLibrary& lib, Arena& arena);
+void rebuildRealmTerrainAndWater(MeshLibrary& lib, uint32_t realm);
 
 } // namespace ra

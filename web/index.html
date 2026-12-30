@@ -34,7 +34,7 @@
         <button id="btn-resume" class="btn primary">Fortsätt</button>
         <button id="btn-pause-controls" class="btn">Kontroller &amp; Inställningar</button>
         <button id="btn-pause-graphics" class="btn">Grafik &amp; Prestanda</button>
-        <button id="btn-pause-zones" class="btn">Upptäckter (<span id="pause-zones-count">1/14</span>)</button>
+        <button id="btn-pause-zones" class="btn">Upptäckter (<span id="pause-zones-count">1/16</span>)</button>
         <button id="btn-respawn" class="btn">Återvänd till Solängskullen</button>
         <button id="btn-to-main" class="btn subtle">Huvudmeny</button>
       </div>
@@ -135,9 +135,12 @@
   <!-- Minimal Painterly In-Game HUD -->
   <div id="hud" class="hidden">
     <div class="hud-top">
-      <div class="zone-pill">
-        <span id="hud-zone-name">Solängskullen</span>
-        <span class="zone-counter" id="hud-zone-count">1/14</span>
+      <div class="hud-top-left">
+        <div class="zone-pill">
+          <span id="hud-zone-name">Solängskullen</span>
+          <span class="zone-counter" id="hud-zone-count">1/16</span>
+        </div>
+        <div id="realm-pill" class="realm-pill">Gröna dalen</div>
       </div>
       <div class="compass-pill" id="hud-compass" aria-label="Kompass">
         <span class="compass-mark">✦</span>
@@ -204,6 +207,7 @@
           <span id="speed-bonus" class="bonus hidden">+60</span>
         </div>
         <div id="sneak-pill" class="sneak-pill hidden">Smyger</div>
+        <div id="glider-pill" class="glider-pill hidden">🪂 Hängglidare (Mellanslag i luften)</div>
       </div>
     </div>
 

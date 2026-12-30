@@ -21,10 +21,10 @@ void Renderer::init(Arena& arena) {
     quality = 1.0f;
     wakeFade = 1.0f;
     particleRng.seed(90210u);
-    sunDir = normalize({-0.54f, 0.48f, 0.69f});
+    sunDir = normalize({-0.66f, 0.42f, 0.62f});
 }
 
-void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_) {
+void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_, float realmBlend_, float caveFactor_) {
     camPos = camPos_;
     camTarget = camTarget_;
     aspect = aspect_ > 0.1f ? aspect_ : 16.0f / 9.0f;
@@ -42,18 +42,33 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
     invertMat4(viewProj, invViewProj);
     frustum.extract(viewProj);
 
-    // Directional shadow frustum centered ahead of player/camera for crisp nearby shadows
-    Vec3 focus = playerPos_ + fwd * 8.0f;
+    // Directional shadow frustum widened for dramatic cozy long shadows
+    Vec3 focus = playerPos_ + fwd * 18.0f;
     Vec3 snapFocus{
         m_floorf(focus.x / 2.0f) * 2.0f,
         m_floorf(focus.y / 2.0f) * 2.0f,
         m_floorf(focus.z / 2.0f) * 2.0f
     };
-    Vec3 lightEye = snapFocus + sunDir * 110.0f;
+    Vec3 lightEye = snapFocus + sunDir * 135.0f;
     Mat4 lightView = Mat4::lookAt(lightEye, snapFocus, {0, 1, 0});
-    float shSize = quality < 0.5f ? 52.0f : 68.0f;
-    Mat4 lightProj = Mat4::ortho(-shSize, shSize, -shSize, shSize, 10.0f, 240.0f);
+    float shSize = quality < 0.5f ? 62.0f : 86.0f;
+    Mat4 lightProj = Mat4::ortho(-shSize, shSize, -shSize, shSize, 10.0f, 290.0f);
     lightViewProj = lightProj * lightView;
+
+    // Project distant sun position into screen UV for volumetric god rays
+    Vec3 sunW = camPos + sunDir * 420.0f;
+    const float* vp = viewProj.m;
+    float cx = vp[0] * sunW.x + vp[4] * sunW.y + vp[8]  * sunW.z + vp[12];
+    float cy = vp[1] * sunW.x + vp[5] * sunW.y + vp[9]  * sunW.z + vp[13];
+    float cw = vp[3] * sunW.x + vp[7] * sunW.y + vp[11] * sunW.z + vp[15];
+    float suvX = 0.5f, suvY = 0.5f, facing = 0.0f;
+    if (cw > 0.001f) {
+        suvX = (cx / cw) * 0.5f + 0.5f;
+        suvY = (cy / cw) * 0.5f + 0.5f;
+        float outDist = m_maxf(m_maxf(-suvX, suvX - 1.0f), m_maxf(-suvY, suvY - 1.0f));
+        float edgeFade = 1.0f - m_smoothstep(0.0f, 0.72f, m_maxf(0.0f, outDist));
+        facing = m_smoothstep(0.02f, 0.78f, dot(fwd, sunDir)) * edgeFade;
+    }
 
     memcpy(uniforms.viewProj, viewProj.m, sizeof(uniforms.viewProj));
     memcpy(uniforms.invViewProj, invViewProj.m, sizeof(uniforms.invViewProj));
@@ -67,6 +82,14 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
     uniforms.aspect = aspect;
     uniforms.quality = quality;
     uniforms.wakeFade = wakeFade;
+    uniforms.sunScreen[0] = suvX;
+    uniforms.sunScreen[1] = suvY;
+    uniforms.sunScreen[2] = facing;
+    uniforms.sunScreen[3] = m_clampf(1.0f - caveFactor_, 0.0f, 1.0f);
+    uniforms.realmBlend = m_clampf(realmBlend_, 0.0f, 1.0f);
+    uniforms.caveFactor = m_clampf(caveFactor_, 0.0f, 1.0f);
+    uniforms.pad0 = 0.0f;
+    uniforms.pad1 = 0.0f;
 
     pendingCount = 0;
     instanceCount = 0;
@@ -77,7 +100,6 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
 
 void Renderer::submitInstance(uint16_t meshId, const Mat4& model, const Vec3& tint, float shimmer, bool castShadow) {
     if (meshId >= MESH_COUNT || pendingCount >= MAX_INSTANCE_DATA) return;
-    // Distance culling for small props/vegetation beyond horizon
     Vec3 p{model.m[12], model.m[13], model.m[14]};
     float d2 = (p - camPos).lenSq();
     if (meshId == MESH_FROG || meshId == MESH_BUTTERFLY_BODY || meshId == MESH_BUTTERFLY_WING_L || meshId == MESH_BUTTERFLY_WING_R) {
@@ -106,7 +128,6 @@ void Renderer::cullTerrain(const MeshLibrary& lib) {
 }
 
 void Renderer::finalizeBatches() {
-    // Counting sort by meshId into contiguous GPU instance buffer (O(N), zero alloc!)
     uint32_t counts[MESH_COUNT]{};
     uint8_t shadows[MESH_COUNT]{};
     for (uint32_t i = 0; i < pendingCount; ++i) {
@@ -136,10 +157,10 @@ void Renderer::finalizeBatches() {
 
 void Renderer::streamGrass(const WorldData& world, const Vec3& focusPos) {
     grassCount = 0;
-    float innerR = (quality < 0.5f) ? 20.0f : (quality < 1.5f ? 28.0f : 34.0f);
+    float innerR = (quality < 0.5f) ? 22.0f : (quality < 1.5f ? 30.0f : 36.0f);
     float innerSp = (quality < 0.5f) ? 0.65f : (quality < 1.5f ? 0.52f : 0.44f);
-    float outerR = (quality < 0.5f) ? 48.0f : (quality < 1.5f ? 64.0f : 78.0f);
-    float outerSp = (quality < 0.5f) ? 1.45f : (quality < 1.5f ? 1.12f : 0.96f);
+    float outerR = (quality < 0.5f) ? 54.0f : (quality < 1.5f ? 72.0f : 88.0f);
+    float outerSp = (quality < 0.5f) ? 1.40f : (quality < 1.5f ? 1.08f : 0.94f);
     uint32_t cap = (quality < 0.5f) ? 7500u : (quality < 1.5f ? 19500u : MAX_GRASS_INSTANCES);
 
     Vec2 camFwd2{camTarget.x - camPos.x, camTarget.z - camPos.z};
@@ -147,7 +168,7 @@ void Renderer::streamGrass(const WorldData& world, const Vec3& focusPos) {
     if (fl > 1e-4f) { camFwd2.x /= fl; camFwd2.y /= fl; }
     else { camFwd2 = {0.0f, -1.0f}; }
 
-    auto emitRing = [&](float minRad, float maxRad, float spacing, float scaleMul, float backCutoff) {
+    auto emitRing = [&](float minRad, float maxRad, float spacing, float scaleMul, float backCutoff, bool isOuter) {
         int minX = static_cast<int>(m_floorf((focusPos.x - maxRad) / spacing));
         int maxX = static_cast<int>(m_ceilf((focusPos.x + maxRad) / spacing));
         int minZ = static_cast<int>(m_floorf((focusPos.z - maxRad) / spacing));
@@ -157,9 +178,9 @@ void Renderer::streamGrass(const WorldData& world, const Vec3& focusPos) {
 
         for (int gz = minZ; gz <= maxZ && grassCount < cap; ++gz) {
             for (int gx = minX; gx <= maxX && grassCount < cap; ++gx) {
-                uint32_t h = hash2(gx + (minRad > 1.0f ? 4099 : 0), gz);
-                float jx = (static_cast<float>(h & 0xFFu) / 255.0f - 0.5f) * spacing * 0.96f;
-                float jz = (static_cast<float>((h >> 8) & 0xFFu) / 255.0f - 0.5f) * spacing * 0.96f;
+                uint32_t h = hash2(gx + (isOuter ? 4099 : 0), gz);
+                float jx = (static_cast<float>(h & 0xFFu) / 255.0f - 0.5f) * spacing * 0.98f;
+                float jz = (static_cast<float>((h >> 8) & 0xFFu) / 255.0f - 0.5f) * spacing * 0.98f;
                 float wx = gx * spacing + jx;
                 float wz = gz * spacing + jz;
 
@@ -168,36 +189,46 @@ void Renderer::streamGrass(const WorldData& world, const Vec3& focusPos) {
                 float d2 = dx * dx + dz * dz;
                 if (d2 < minR2 || d2 > maxR2) continue;
 
-                // Keep camera rear light so forward view gets maximum lush density!
-                if (d2 > 10.0f * 10.0f) {
+                if (d2 > 11.0f * 11.0f) {
                     float dp = (dx * camFwd2.x + dz * camFwd2.y) / m_sqrtf(d2);
                     if (dp < backCutoff) continue;
                 }
 
-                if (!isGrassAllowed(wx, wz)) continue;
-                float wy = terrainHeight(wx, wz) - 0.04f;
-                float cut = getCutFactor(world, wx, wz);
+                float edge = grassDensityAt(wx, wz);
+                if (edge <= 0.06f) continue;
 
                 float density = static_cast<float>((h >> 16) & 0xFFu) / 255.0f;
-                float yaw = static_cast<float>((h >> 20) & 0x3FFu) * (TWO_PI / 1024.0f);
+                // Smooth stochastic feathering along trail edges, slopes & outer horizon ring!
                 float dist = m_sqrtf(d2);
-                float distFade = (minRad > 1.0f) ? (1.0f - m_smoothstep(maxRad * 0.68f, maxRad, dist)) : 1.0f;
-                float scale = (0.86f + density * 0.44f) * scaleMul * m_maxf(0.32f, distFade);
+                float ringAlpha = 1.0f;
+                if (!isOuter) {
+                    ringAlpha = 1.0f - m_smoothstep(innerR * 0.72f, innerR, dist);
+                } else {
+                    ringAlpha = m_smoothstep(innerR * 0.76f, innerR * 1.04f, dist) * (1.0f - m_smoothstep(outerR * 0.54f, outerR, dist));
+                }
+                if (density > edge * m_maxf(0.18f, ringAlpha * 1.15f)) continue;
 
-                // Delicate scattered wildflowers (~12% of tufts!)
+                float wy = terrainHeight(wx, wz) - 0.04f;
+                float cut = getCutFactor(world, wx, wz);
+                float yaw = static_cast<float>((h >> 20) & 0x3FFu) * (TWO_PI / 1024.0f);
+
+                // Smooth height taper all the way down into distant terrain (no hard cutoff floor!)
+                float distFade = isOuter ? (1.0f - m_smoothstep(outerR * 0.50f, outerR, dist)) : 1.0f;
+                float edgeScale = m_lerp(0.28f, 1.0f, edge);
+                float scale = (0.86f + density * 0.44f) * scaleMul * edgeScale * m_maxf(0.05f, distFade);
+
                 float flower = 0.0f;
                 float fr = static_cast<float>((h >> 4) & 0xFFu) / 255.0f;
-                if (fr > 0.88f) flower = 1.0f + static_cast<float>((h >> 12) & 3u);
+                if (fr > 0.88f && edge > 0.55f) flower = 1.0f + static_cast<float>((h >> 12) & 3u);
 
                 grass[grassCount++] = {wx, wy, wz, yaw, scale, flower, cut, density};
             }
         }
     };
 
-    // Ring 1: Unbroken dense Gladiator grass carpet around the knight
-    emitRing(0.0f, innerR, innerSp, 1.04f, -0.30f);
-    // Ring 2: Broader rolling hillside fill blending into the valley
-    emitRing(innerR, outerR, outerSp, 1.38f, 0.02f);
+    // Ring 1 & overlapping Ring 2 dissolve seamlessly into hillside terrain
+    emitRing(0.0f, innerR, innerSp, 1.04f, -0.32f, false);
+    emitRing(innerR * 0.76f, outerR, outerSp, 1.32f, -0.02f, true);
 }
 
 void Renderer::spawnParticle(const Vec3& pos, const Vec3& vel, float size, float life, const Vec3& col, float alpha, float gravity, float growRate) {
@@ -206,7 +237,6 @@ void Renderer::spawnParticle(const Vec3& pos, const Vec3& vel, float size, float
 }
 
 void Renderer::updateParticles(float dt, const WorldData& world) {
-    // Update existing particles
     for (uint32_t i = 0; i < activeParticleCount; ) {
         ActiveParticle& p = activeParticles[i];
         p.life -= dt;
@@ -220,10 +250,8 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
         ++i;
     }
 
-    // Gentle ambient valley mist, cottage chimney smoke, and waterfall spray
     Rng& pRng = particleRng;
     if (pRng.next01() < dt * 8.0f && activeParticleCount < MAX_PARTICLES - 200) {
-        // Chimney smoke from cottages
         for (uint32_t b = 0; b < world.buildingCount; ++b) {
             const Building& bld = world.buildings[b];
             if (!bld.hasChimneySmoke) continue;
@@ -236,52 +264,80 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
         }
     }
 
-    // Soft pale green-gold & luminous white-cyan valley mist banks drifting around Twin Peaks & Ancient Tower!
+    // Crisp charcoal-grey volcano smoke plume & glowing embers rising from Vulkanen crater rim (visible up to 480m!)
+    if (world.realm == 0 && world.volcanoPos.y > 0.0f && activeParticleCount < MAX_PARTICLES - 120) {
+        float vd2 = (world.volcanoPos - camPos).lenSq();
+        if (vd2 < 480.0f * 480.0f) {
+            if (pRng.next01() < dt * 14.0f) {
+                Vec3 vp = world.volcanoPos + Vec3{pRng.range(-6.0f, 6.0f), pRng.range(10.0f, 15.0f), pRng.range(-6.0f, 6.0f)};
+                float shade = pRng.range(0.16f, 0.28f);
+                spawnParticle(vp, {pRng.range(1.2f, 2.8f), pRng.range(5.5f, 8.5f), pRng.range(-1.4f, 1.0f)},
+                    pRng.range(5.5f, 11.0f), pRng.range(7.5f, 11.5f), {shade, shade * 1.02f, shade * 1.08f}, 0.34f, -0.15f, 0.95f);
+            }
+            if (pRng.next01() < dt * 12.0f) {
+                Vec3 ep = world.volcanoPos + Vec3{pRng.range(-8.0f, 8.0f), pRng.range(6.0f, 11.0f), pRng.range(-8.0f, 8.0f)};
+                spawnParticle(ep, {pRng.range(-3.5f, 4.5f), pRng.range(6.0f, 12.0f), pRng.range(-3.5f, 3.5f)},
+                    pRng.range(0.8f, 1.7f), pRng.range(2.0f, 4.0f), {1.0f, pRng.range(0.32f, 0.65f), 0.08f}, 0.95f, 3.2f, -0.05f);
+            }
+        }
+    }
+
+    // Soft valley mist banks drifting across the vista
     if (pRng.next01() < dt * 7.5f && activeParticleCount < MAX_PARTICLES - 180) {
         float ang = pRng.range(0.0f, TWO_PI);
         float dist = pRng.range(24.0f, 125.0f);
         float mx = camPos.x + m_cosf(ang) * dist;
         float mz = camPos.z + m_sinf(ang) * dist;
         float my = terrainHeight(mx, mz) + pRng.range(0.8f, 4.5f);
+        Vec3 mistCol = (world.realm == 1) ? Vec3{1.0f, 0.78f, 0.52f} : Vec3{0.82f, 0.94f, 0.96f};
         spawnParticle({mx, my, mz}, {pRng.range(0.5f, 1.4f), pRng.range(-0.06f, 0.14f), pRng.range(-0.5f, 0.5f)},
-            pRng.range(8.5f, 18.0f), pRng.range(6.0f, 10.5f), {0.82f, 0.94f, 0.96f}, 0.19f, 0.0f, 0.55f);
+            pRng.range(8.5f, 18.0f), pRng.range(6.0f, 10.5f), mistCol, 0.14f, 0.0f, 0.55f);
     }
 
-    // Billowing cloud wisps hugging the western valley floor & Twin Peaks canyon (bild.png & bild_2.png!)
-    if (pRng.next01() < dt * 6.0f && activeParticleCount < MAX_PARTICLES - 120) {
+    // Subtle cloud wisps hugging the western valley floor & Twin Peaks canyon
+    if (world.realm == 0 && pRng.next01() < dt * 4.5f && activeParticleCount < MAX_PARTICLES - 120) {
         float bx = pRng.range(-315.0f, -110.0f);
         float bz = pRng.range(-95.0f, 55.0f);
         float by = m_maxf(terrainHeight(bx, bz) + 2.0f, pRng.range(16.0f, 46.0f));
         spawnParticle({bx, by, bz}, {pRng.range(-0.8f, 1.2f), pRng.range(0.1f, 0.45f), pRng.range(-0.8f, 0.8f)},
-            pRng.range(18.0f, 36.0f), pRng.range(7.0f, 12.0f), {0.90f, 0.95f, 0.98f}, 0.24f, 0.0f, 0.85f);
+            pRng.range(18.0f, 34.0f), pRng.range(7.0f, 12.0f), {0.90f, 0.95f, 0.98f}, 0.11f, 0.0f, 0.80f);
     }
 
-    // Glowing turquoise firefly motes & drifting white wind petals in foreground grass (bild_2.png!)
-    if (pRng.next01() < dt * 11.0f && activeParticleCount < MAX_PARTICLES - 90) {
-        Vec3 fp = camPos + Vec3{pRng.range(-18.0f, 18.0f), pRng.range(-2.5f, 2.5f), pRng.range(-18.0f, 18.0f)};
+    // Cozy warm golden dust/pollen motes drifting in sunbeams, plus fireflies/embers
+    if (pRng.next01() < dt * 15.0f && activeParticleCount < MAX_PARTICLES - 90) {
+        Vec3 fp = camPos + Vec3{pRng.range(-18.0f, 18.0f), pRng.range(-2.5f, 3.5f), pRng.range(-18.0f, 18.0f)};
         float gy = terrainHeight(fp.x, fp.z);
-        fp.y = gy + pRng.range(0.45f, 2.4f);
-        if (pRng.next01() < 0.55f) {
-            // Glowing cyan/turquoise fairy firefly
+        fp.y = gy + pRng.range(0.45f, 3.0f);
+        float pick = pRng.next01();
+        if (world.realm == 1) {
+            spawnParticle(fp, {pRng.range(0.4f, 1.8f), pRng.range(0.3f, 1.2f), pRng.range(-0.8f, 0.8f)},
+                pRng.range(0.18f, 0.34f), pRng.range(2.2f, 4.4f), {1.0f, pRng.range(0.48f, 0.82f), 0.18f}, 0.88f, 0.0f, 0.0f);
+        } else if (pick < 0.42f) {
+            // Cozy golden sunlit pollen mote
+            spawnParticle(fp, {pRng.range(-0.5f, 1.2f), pRng.range(0.08f, 0.32f), pRng.range(-0.5f, 0.5f)},
+                pRng.range(0.14f, 0.25f), pRng.range(2.6f, 4.8f), {1.0f, 0.90f, 0.52f}, 0.78f, 0.0f, 0.0f);
+        } else if (pick < 0.75f) {
+            // Glowing turquoise fairy firefly
             spawnParticle(fp, {pRng.range(-0.4f, 0.4f), pRng.range(0.12f, 0.42f), pRng.range(-0.4f, 0.4f)},
                 pRng.range(0.16f, 0.28f), pRng.range(2.2f, 4.2f), {0.32f, 0.95f, 1.0f}, 0.85f, 0.0f, 0.0f);
         } else {
-            // Pale drifting wind petal / grass seed
+            // Pale drifting wind petal
             spawnParticle(fp, {pRng.range(1.6f, 3.2f), pRng.range(-0.2f, 0.35f), pRng.range(-0.8f, 0.8f)},
                 pRng.range(0.18f, 0.30f), pRng.range(1.8f, 3.2f), {0.96f, 0.98f, 0.92f}, 0.72f, 0.0f, 0.0f);
         }
     }
 
-    // Waterfall spray mist at Silverfallet
+    // Waterfall spray mist
     if ((world.waterfallBottom - camPos).lenSq() < 220.0f * 220.0f && activeParticleCount < MAX_PARTICLES - 80) {
         if (pRng.next01() < dt * 16.0f) {
             Vec3 wp = world.waterfallBottom + Vec3{pRng.range(-4.5f, 4.5f), pRng.range(0.2f, 2.2f), pRng.range(-4.5f, 4.5f)};
+            Vec3 wc = (world.realm == 1) ? Vec3{1.0f, 0.90f, 0.68f} : Vec3{0.90f, 0.97f, 0.98f};
             spawnParticle(wp, {pRng.range(-0.8f, 1.6f), pRng.range(0.8f, 2.6f), pRng.range(-0.8f, 1.6f)},
-                pRng.range(3.2f, 6.2f), pRng.range(2.2f, 3.8f), {0.90f, 0.97f, 0.98f}, 0.34f, 0.0f, 1.2f);
+                pRng.range(3.2f, 6.2f), pRng.range(2.2f, 3.8f), wc, 0.34f, 0.0f, 1.2f);
         }
     }
 
-    // Slow rising faint glittering wind motes inside the 3 updrafts ("uppåtvindar")!
+    // Slow rising glittering wind motes inside the 3 updrafts
     for (uint32_t u = 0; u < world.updraftCount; ++u) {
         const Updraft& up = world.updrafts[u];
         float d2 = (up.pos - camPos).lenSq();
@@ -292,14 +348,13 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
             float h = pRng.range(0.5f, up.height * 0.72f);
             float sa, ca; m_sincosf(ang, sa, ca);
             Vec3 mp{up.pos.x + ca * rad, up.pos.y + h, up.pos.z + sa * rad};
-            // Gentle tangential swirl + slow steady rise
             Vec3 mv{-sa * 1.1f, pRng.range(2.0f, 3.6f), ca * 1.1f};
-            Vec3 mc = (pRng.next01() < 0.55f) ? Vec3{1.0f, 0.95f, 0.68f} : Vec3{0.88f, 0.96f, 1.0f};
+            Vec3 mc = (pRng.next01() < 0.55f) ? Vec3{1.0f, 0.95f, 0.68f} : ((world.realm == 1) ? Vec3{1.0f, 0.62f, 0.30f} : Vec3{0.88f, 0.96f, 1.0f});
             spawnParticle(mp, mv, pRng.range(0.32f, 0.65f), pRng.range(3.2f, 5.5f), mc, pRng.range(0.52f, 0.80f), 0.0f, 0.0f);
         }
     }
 
-    // Crackling gold sparks rising continuously from grand chests!
+    // Crackling gold sparks rising continuously from grand chests
     for (uint32_t c = 0; c < world.chestCount; ++c) {
         const Chest& ch = world.chests[c];
         if (!ch.goldSparkle || ch.state == CHEST_OPEN) continue;

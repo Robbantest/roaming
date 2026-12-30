@@ -334,6 +334,17 @@ export class SoundEngine {
         this._tone(132 * j, 0.08, 'triangle', 0.09, 54 * j);
         this._tone(146 * j, 0.09, 'triangle', 0.085, 62 * j, 0.09);
         break;
+      case 23: // AUDIO_GLIDE_OPEN: crisp sail snap + rising airy whoosh
+        this._noiseBurst(0.14, 1650 * j, 0.12, 1.1);
+        this._noiseBurst(0.32, 680 * j, 0.075, 0.7, 0.04);
+        this._tone(180 * j, 0.24, 'sine', 0.06, 420 * j, 0.02);
+        break;
+      case 24: // AUDIO_REALM_SHIFT: warm resonant low chime + fifth harmonic swell
+        this._tone(110, 1.6, 'sine', 0.09, 146.83);
+        this._pluck(220.0, 2.2, 0.08, -0.2);
+        setTimeout(() => this._pluck(329.63, 2.4, 0.075, 0.2), 140);
+        setTimeout(() => this._pluck(440.0, 2.0, 0.06, 0), 280);
+        break;
     }
   }
 }
