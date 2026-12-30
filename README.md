@@ -14,7 +14,9 @@ Utforska en kuperad värld (`960 × 960 m`) med berg, ängar, skogar, bäckar, f
 - **Hoppa / Springa:** `Mellanslag` / `Shift`
 - **Interagera / Gräva / Öppna kista / Fyll mugg:** `E` (eller klicka)
 - **Använd verktyg (Svärd / Yxa / Mugg):** Vänsterklick / `RT`
-- **Rida / Stiga av:** `F` / `B`
+- **Rida / Stiga av:** `F` / `B` *(tämj vilda djur med `E`, spurt med `Shift`)*
+- **Smyga (på/av):** `C` / `L3` *(kom nära vildhästar utan att skrämma dem)*
+- **Vissla på riddjur:** `G` / `Ner`
 - **Ryggsäck:** `B` / `Tab` / `Y`
 - **Pausmeny:** `Esc` / `Start`
 
@@ -24,7 +26,7 @@ Kräver `clang++` (18+), `lld` (`wasm-ld`) och `python3`.
 ```bash
 ./build.sh                        # Bygger dist/game.wasm (~2–3 s) och kopierar web/* -> dist/
 python3 tools/make_standalone.py  # Skapar fristående dist/roaming_standalone.html
-make test                         # Kompilerar och kör 11 nativa C++-enhetstester
+make test                         # Kompilerar och kör 13 nativa C++-enhetstester
 ```
 
 För arkitektur, ABI-kontrakt och viktiga tekniska detaljer för vidareutveckling, se [`AGENTS.md`](AGENTS.md).

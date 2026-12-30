@@ -313,6 +313,14 @@ async function boot() {
     if (canvas.requestPointerLock) canvas.requestPointerLock();
   });
 
+  // Protect against accidental Ctrl+W closing the tab while playing
+  window.addEventListener('beforeunload', (e) => {
+    if (mode === 2) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+
   // Subtle click sound for all menu/modal buttons
   document.addEventListener('click', (e) => {
     if (e.target.closest('.btn, .icon-btn, .quality-opt, .tool-slot')) {

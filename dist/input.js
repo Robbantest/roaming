@@ -10,7 +10,7 @@ export const DEFAULT_BINDINGS = {
   interact:  { label: 'Interagera / Gräva', key: 'KeyE',       pad: 2  }, // X
   useTool:   { label: 'Använd verktyg',     key: 'Mouse0',     pad: 7  }, // RT
   mount:     { label: 'Rida / Stiga av',    key: 'KeyF',       pad: 1  }, // B
-  sneak:     { label: 'Smyga (hästar)',     key: 'KeyC',       pad: 10 }, // L3
+  sneak:     { label: 'Smyga (på/av)',      key: 'KeyC',       pad: 10 }, // L3
   whistle:   { label: 'Vissla på riddjur',  key: 'KeyG',       pad: 13 }, // Ner
   bag:       { label: 'Öppna ryggsäck',     key: 'KeyB',       pad: 3  }, // Y
   cycleTool: { label: 'Byt verktyg',        key: 'KeyR',       pad: 5  }, // RB
@@ -57,6 +57,8 @@ export class InputManager {
     this.lastMouseY = 0;
     this.prevPadPause = false;
     this.prevPadBag = false;
+    this.prevPadSneak = false;
+    this.sneakToggled = false;
     this.prevPadButtons = [];
     this.rebindTarget = null; // { action, kind: 'key'|'pad', onDone }
     this.activeDevice = 'Tangentbord & Mus';
@@ -133,6 +135,12 @@ export class InputManager {
       this.activeDevice = 'Tangentbord & Mus';
       this.keys.add(e.code);
 
+      if (e.ctrlKey && ['KeyS', 'KeyA', 'KeyD', 'KeyF', 'KeyG', 'KeyE'].includes(e.code)) {
+        e.preventDefault();
+      }
+      if (e.code === this.bindings.sneak.key && !e.repeat) {
+        this.sneakToggled = !this.sneakToggled;
+      }
       if (e.code === this.bindings.pause.key || e.code === 'Escape') {
         e.preventDefault();
         this.cb.onPauseToggle();
@@ -158,6 +166,7 @@ export class InputManager {
       this.keys.clear();
       this.mouseButtons.clear();
       this.draggingOrbit = false;
+      this.sneakToggled = false;
     });
 
     document.addEventListener('pointerlockchange', () => {
@@ -230,7 +239,6 @@ export class InputManager {
     let useTool = (this.bindings.useTool.key !== 'Mouse0' && this._isCodeDown(this.bindings.useTool.key)) ? 1 : 0;
     let mount = this._isCodeDown(this.bindings.mount.key) ? 1 : 0;
     let cycleTool = this._isCodeDown(this.bindings.cycleTool.key) ? 1 : 0;
-    let sneak = (this._isCodeDown(this.bindings.sneak.key) || (this.bindings.sneak.key === 'KeyC' && this._isCodeDown('ControlLeft'))) ? 1 : 0;
     let whistle = this._isCodeDown(this.bindings.whistle.key) ? 1 : 0;
 
     // Gamepad API polling (works cleanly in Firefox & Chrome!)
@@ -272,9 +280,12 @@ export class InputManager {
         if (btn(this.bindings.interact.pad)) interact = 1;
         if (btn(this.bindings.useTool.pad)) useTool = 1;
         if (btn(this.bindings.mount.pad)) mount = 1;
-        if (btn(this.bindings.sneak.pad)) sneak = 1;
         if (btn(this.bindings.whistle.pad)) whistle = 1;
         if (btn(this.bindings.cycleTool.pad)) cycleTool = 1;
+
+        const padSneakNow = btn(this.bindings.sneak.pad);
+        if (padSneakNow && !this.prevPadSneak) this.sneakToggled = !this.sneakToggled;
+        this.prevPadSneak = padSneakNow;
 
         const pauseNow = btn(this.bindings.pause.pad) || btn(9);
         if (pauseNow && !this.prevPadPause) this.cb.onPauseToggle();
@@ -287,6 +298,9 @@ export class InputManager {
 
       this.prevPadButtons = pad.buttons.map((b) => !!b?.pressed);
     }
+
+    if (sprint || jump || mount) this.sneakToggled = false;
+    const sneak = this.sneakToggled ? 1 : 0;
 
     const out = {
       moveX: Math.max(-1, Math.min(1, moveX)),
