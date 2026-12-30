@@ -134,6 +134,16 @@ GAME_EXPORT uint32_t game_equip_tool(uint32_t toolId) {
     return g_game().equipTool(static_cast<ra::ToolId>(toolId)) ? 1u : 0u;
 }
 
+GAME_EXPORT void game_set_extra_input(uint32_t sneak, uint32_t whistle) {
+    ra::InputState& in = g_input();
+    in.sneak = sneak ? 1 : 0;
+    in.whistle = whistle ? 1 : 0;
+}
+
+GAME_EXPORT uint32_t game_whistle() {
+    return g_game().tryWhistle() ? 1u : 0u;
+}
+
 // --- Zero-copy Renderer Pointers ---
 GAME_EXPORT const char* get_shader(uint32_t id) {
     switch (id) {

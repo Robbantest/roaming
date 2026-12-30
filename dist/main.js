@@ -337,9 +337,11 @@ async function boot() {
   let fpsAcc = 0;
   const CARDINALS = ['N', 'NÖ', 'Ö', 'SÖ', 'S', 'SV', 'V', 'NV'];
 
+  const GAIT_LABELS = ['Stilla', 'Skritt', 'Trav', 'Galopp', 'Spurt'];
+
   const updateHudFromWasm = () => {
     const ptr = wasm.get_hud_ptr();
-    const dv = new DataView(wasm.memory.buffer, ptr, 320);
+    const dv = new DataView(wasm.memory.buffer, ptr, 348);
     const bytes = new Uint8Array(wasm.memory.buffer);
     mode = dv.getUint32(0, true);
     const eqTool = dv.getUint32(4, true);
@@ -347,6 +349,7 @@ async function boot() {
     const hasAxe = !!dv.getUint32(12, true);
     const hasMug = !!dv.getUint32(16, true);
     const mugFilled = !!dv.getUint32(20, true);
+    const mounted = !!dv.getUint32(24, true);
     const moveSpeed = dv.getUint32(32, true);
     const speedBonus = dv.getUint32(36, true);
     const discCount = dv.getUint32(40, true);
@@ -360,6 +363,14 @@ async function boot() {
     const npcTimer = dv.getFloat32(100, true);
     const npcIdx = dv.getUint32(104, true);
     const toastTimer = dv.getFloat32(108, true);
+
+    const mountSpurs = dv.getUint32(320, true);
+    const mountTamed = !!dv.getUint32(324, true);
+    const sneaking = !!dv.getUint32(328, true);
+    const hasTamedMount = !!dv.getUint32(332, true);
+    const tameProgress = dv.getFloat32(336, true);
+    const spurCharge = dv.getFloat32(340, true);
+    const mountGait = dv.getUint32(344, true);
 
     const promptText = readFixedCStr(bytes, ptr + 112, 96);
     const toastText = readFixedCStr(bytes, ptr + 208, 112);
@@ -387,6 +398,25 @@ async function boot() {
 
     $('speed-val').textContent = moveSpeed;
     $('speed-bonus').classList.toggle('hidden', speedBonus === 0);
+
+    // BotW Mount HUD (taming bar when wild, 3 golden spurs + gait when tamed)
+    $('mount-hud').classList.toggle('hidden', !mounted);
+    if (mounted) {
+      $('tame-wrap').classList.toggle('hidden', mountTamed);
+      $('spur-wrap').classList.toggle('hidden', !mountTamed);
+      if (!mountTamed) {
+        $('tame-fill').style.width = `${Math.round(Math.max(0, Math.min(1, tameProgress)) * 100)}%`;
+      } else {
+        for (let i = 0; i < 3; ++i) {
+          const el = $(`spur-${i}`);
+          el.classList.toggle('ready', i < mountSpurs);
+          el.classList.toggle('charging', i === mountSpurs && spurCharge > 0.05);
+        }
+        $('mount-gait').textContent = GAIT_LABELS[mountGait] || 'Stilla';
+      }
+    }
+    $('sneak-pill').classList.toggle('hidden', !sneaking || mounted);
+    $('whistle-hint').classList.toggle('hidden', !hasTamedMount || mounted);
 
     const banner = $('discovery-banner');
     banner.classList.toggle('hidden', discTimer <= 0);
@@ -423,12 +453,15 @@ async function boot() {
     const qScale = quality === 0 ? 0.72 : (quality === 1 ? 0.90 : Math.min(window.devicePixelRatio || 1, 1.25));
     const aspect = gpu.resize(window.innerWidth, window.innerHeight, qScale);
 
-    const inState = (bagOpen || modalOpen) ? { moveX:0, moveZ:0, lookDX:0, lookDY:0, zoomDelta:0, jump:0, sprint:0, interact:0, useTool:0, mount:0, cycleTool:0 } : input.sample(dt);
+    const inState = (bagOpen || modalOpen) ? { moveX:0, moveZ:0, lookDX:0, lookDY:0, zoomDelta:0, jump:0, sprint:0, interact:0, useTool:0, mount:0, cycleTool:0, sneak:0, whistle:0 } : input.sample(dt);
 
     wasm.game_set_input(
       inState.moveX, inState.moveZ, inState.lookDX, inState.lookDY, inState.zoomDelta,
       inState.jump, inState.sprint, inState.interact, inState.useTool, inState.mount, inState.cycleTool
     );
+    if (wasm.game_set_extra_input) {
+      wasm.game_set_extra_input(inState.sneak, inState.whistle);
+    }
     wasm.game_update(dt);
     wasm.game_render(aspect);
     gpu.render();

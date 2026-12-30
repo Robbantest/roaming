@@ -80,7 +80,7 @@ struct MeshBuilder {
         }
         for (int i = 0; i < segs; ++i) {
             uint32_t a = start + i * 2;
-            addQuad(a, a + 2, a + 3, a + 1);
+            addQuad(a, a + 1, a + 3, a + 2);
         }
         if (capTop && rTop > 0.005f) {
             uint32_t c = addV({base.x, base.y + h, base.z}, {0, 1, 0}, colTop, mat, windTop, 1.0f);
@@ -140,7 +140,7 @@ struct MeshBuilder {
             for (int s = 0; s < segs; ++s) {
                 uint32_t a = start + p * stride + s;
                 uint32_t b = a + stride;
-                addQuad(a, a + 1, b + 1, b);
+                addQuad(a, b, b + 1, a + 1);
             }
         }
     }
@@ -225,7 +225,7 @@ struct MeshBuilder {
             for (int sl = 0; sl < slices; ++sl) {
                 uint32_t a = start + st * stride + sl;
                 uint32_t b = a + stride;
-                addQuad(a, b, b + 1, a + 1);
+                addQuad(a, a + 1, b + 1, b);
             }
         }
     }
@@ -568,7 +568,7 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
             uint32_t a = mb.addV({x, 3.3f, -2.2f}, n, wallCol, 3.0f);
             uint32_t b = mb.addV({x, 3.3f,  2.2f}, n, wallCol, 3.0f);
             uint32_t c = mb.addV({x, 5.12f, 0.0f}, n, wallCol, 3.0f);
-            if (sx > 0) mb.addTri(a, b, c); else mb.addTri(b, a, c);
+            if (sx > 0) mb.addTri(b, a, c); else mb.addTri(a, b, c);
         }
         mb.addCapsule({1.8f, 3.2f, -0.8f}, {1.8f, 5.65f, -0.8f}, 0.56f, 0.46f, 10, 4, {0.42f, 0.42f, 0.42f}, {0.48f, 0.47f, 0.45f}, 2.0f);
         mb.addBox({0.0f, 1.25f, 2.24f}, {0.56f, 0.92f, 0.09f}, {0.31f, 0.19f, 0.11f}, 3.0f);

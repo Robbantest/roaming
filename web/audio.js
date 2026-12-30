@@ -313,6 +313,27 @@ export class SoundEngine {
         this._tone(170, 0.14, 'triangle', 0.075, 115);
         this._noiseBurst(0.06, 620, 0.035, 1.5);
         break;
+      case 19: // AUDIO_SOOTHE: warm gentle pat + ascending heart chime
+        this._noiseBurst(0.08, 420, 0.055, 1.0);
+        this._pluck(523.25, 0.55, 0.055, -0.1);
+        setTimeout(() => this._pluck(659.25, 0.65, 0.055, 0.1), 85);
+        break;
+      case 20: // AUDIO_BUCK: snorty pitch-bent whinny + heavy hoof thud
+        this._tone(420, 0.28, 'sawtooth', 0.045, 760);
+        this._tone(740, 0.22, 'triangle', 0.04, 340, 0.14);
+        this._tone(108, 0.14, 'triangle', 0.095, 48, 0.06);
+        this._noiseBurst(0.16, 480, 0.09, 0.9, 0.06);
+        break;
+      case 21: // AUDIO_WHISTLE: crisp 2-tone BotW whistle
+        this._tone(1560, 0.16, 'sine', 0.065, 2090);
+        this._tone(2090, 0.22, 'sine', 0.06, 1860, 0.15);
+        this._noiseBurst(0.22, 2200, 0.018, 2.5);
+        break;
+      case 22: // AUDIO_SPUR: energetic air whoosh + double hoofbeat
+        this._noiseBurst(0.18, 1250, 0.085, 1.2);
+        this._tone(132 * j, 0.08, 'triangle', 0.09, 54 * j);
+        this._tone(146 * j, 0.09, 'triangle', 0.085, 62 * j, 0.09);
+        break;
     }
   }
 }

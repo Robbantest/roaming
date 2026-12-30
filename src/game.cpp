@@ -115,6 +115,18 @@ void GameState::init(uint8_t* permMem, size_t permCap, uint8_t* bagMem, size_t b
     wakeDuration = 3.2f;
     qualityLevel = 1.0f;
     mountedAnimalIdx = -1;
+    lastTamedAnimalIdx = -1;
+    mountSpeed = 0.0f;
+    mountSpurTimer = 0.0f;
+    mountSpurRecharge = 0.0f;
+    mountSpurs = 3;
+    tameProgress = 0.0f;
+    buckTimer = 0.0f;
+    buckPhase = 0.0f;
+    patAnimTimer = 0.0f;
+    sneakAmount = 0.0f;
+    wildDriftTimer = 0.0f;
+    wildDriftDir = 0.0f;
     hasSword = hasAxe = hasMug = mugFilled = false;
     equippedTool = TOOL_NONE;
 
@@ -135,6 +147,7 @@ void GameState::init(uint8_t* permMem, size_t permCap, uint8_t* bagMem, size_t b
     memset(&hud, 0, sizeof(hud));
     hud.totalZones = world.zoneCount;
     hud.movementSpeed = 100;
+    hud.mountSpurs = 3;
 }
 
 void GameState::startNewGame() {
@@ -148,6 +161,18 @@ void GameState::startNewGame() {
     mugFilled = false;
     equippedTool = TOOL_NONE;
     mountedAnimalIdx = -1;
+    lastTamedAnimalIdx = -1;
+    mountSpeed = 0.0f;
+    mountSpurTimer = 0.0f;
+    mountSpurRecharge = 0.0f;
+    mountSpurs = 3;
+    tameProgress = 0.0f;
+    buckTimer = 0.0f;
+    buckPhase = 0.0f;
+    patAnimTimer = 0.0f;
+    sneakAmount = 0.0f;
+    wildDriftTimer = 0.0f;
+    wildDriftDir = 0.0f;
     actionAnimTimer = 0.0f;
     actionCooldown = 0.0f;
     actionKind = 0;
@@ -180,7 +205,13 @@ void GameState::setMode(GameMode m) {
 }
 
 void GameState::respawnHilltop() {
+    if (mountedAnimalIdx >= 0) world.animals[mountedAnimalIdx].mounted = false;
     mountedAnimalIdx = -1;
+    mountSpeed = 0.0f;
+    buckTimer = 0.0f;
+    mountSpurTimer = 0.0f;
+    patAnimTimer = 0.0f;
+    sneakAmount = 0.0f;
     playerPos = {world.spawnPos.x, world.spawnPos.y + 0.1f, world.spawnPos.z};
     playerVel = {0, 0, 0};
     grounded = true;
@@ -312,6 +343,70 @@ void GameState::collectPickup(WorldPickup& p) {
     }
 }
 
+bool GameState::trySootheMount() {
+    if (mountedAnimalIdx < 0) return false;
+    Animal& a = world.animals[mountedAnimalIdx];
+    patAnimTimer = 0.35f;
+    pushAudio(AUDIO_SOOTHE);
+
+    // Warm pink-gold heart/sparkle particles rising around the mount's neck
+    Vec3 neck = playerPos + Vec3{m_sinf(playerYaw) * 0.9f, 1.85f, m_cosf(playerYaw) * 0.9f};
+    for (int i = 0; i < 8; ++i) {
+        Vec3 pc = (i & 1) ? Vec3{1.0f, 0.56f, 0.76f} : Vec3{1.0f, 0.88f, 0.45f};
+        renderer.spawnParticle(neck + Vec3{rng.range(-0.45f, 0.45f), rng.range(-0.2f, 0.3f), rng.range(-0.45f, 0.45f)},
+            {rng.range(-0.45f, 0.45f), rng.range(1.1f, 2.2f), rng.range(-0.45f, 0.45f)},
+            rng.range(0.24f, 0.38f), rng.range(0.7f, 1.25f), pc, 0.95f, -0.35f);
+    }
+
+    if (!a.tamed) {
+        tameProgress += (a.variant == 0) ? 0.32f : 0.25f;
+        buckTimer = m_minf(6.5f, buckTimer + 1.2f);
+        if (tameProgress >= 1.0f) {
+            tameProgress = 1.0f;
+            a.tamed = true;
+            a.bond = 0.35f;
+            lastTamedAnimalIdx = mountedAnimalIdx;
+            buckTimer = 0.0f;
+            pushAudio(AUDIO_CHEST_OPEN);
+            for (int i = 0; i < 18; ++i) {
+                Vec3 pc = (i & 1) ? Vec3{1.0f, 0.56f, 0.76f} : Vec3{1.0f, 0.88f, 0.45f};
+                renderer.spawnParticle(neck + Vec3{rng.range(-0.7f, 0.7f), rng.range(0.0f, 0.5f), rng.range(-0.7f, 0.7f)},
+                    {rng.range(-1.4f, 1.4f), rng.range(1.4f, 3.2f), rng.range(-1.4f, 1.4f)},
+                    rng.range(0.26f, 0.44f), rng.range(0.85f, 1.55f), pc, 0.96f, -0.25f);
+            }
+            showToast("Du tämjde djuret! Tryck G för att vissla på det.", 3.6f);
+        }
+        return true;
+    }
+
+    a.bond = m_minf(1.0f, a.bond + 0.25f);
+    wildDriftTimer = 0.0f;
+    showToast("Djuret gillar dig! (Band stärkt)", 2.0f);
+    return true;
+}
+
+bool GameState::tryWhistle() {
+    pushAudio(AUDIO_WHISTLE);
+    // Expanding white-gold sound-ring particles around player
+    for (int i = 0; i < 16; ++i) {
+        float ang = (static_cast<float>(i) / 16.0f) * TWO_PI;
+        float sa, ca; m_sincosf(ang, sa, ca);
+        renderer.spawnParticle(playerPos + Vec3{ca * 0.6f, 1.35f, sa * 0.6f},
+            {ca * 4.5f, rng.range(0.2f, 0.6f), sa * 4.5f},
+            0.34f, 0.55f, {1.0f, 0.95f, 0.72f}, 0.85f, 0.0f, 0.45f);
+    }
+
+    if (mountedAnimalIdx < 0) {
+        if (lastTamedAnimalIdx >= 0 && lastTamedAnimalIdx < static_cast<int32_t>(world.animalCount)) {
+            world.animals[lastTamedAnimalIdx].calledByWhistle = true;
+            showToast("Du visslar — ditt riddjur kommer springande!", 2.8f);
+            return true;
+        }
+        showToast("Tämj en häst, varg eller björn först för att kunna vissla på den.", 3.0f);
+    }
+    return false;
+}
+
 bool GameState::tryToggleMount() {
     if (mountedAnimalIdx >= 0) {
         // Dismount gently to the right of the creature
@@ -321,6 +416,9 @@ bool GameState::tryToggleMount() {
         playerPos = a.pos + right * 1.35f;
         playerPos.y = terrainHeight(playerPos.x, playerPos.z);
         mountedAnimalIdx = -1;
+        mountSpeed = 0.0f;
+        buckTimer = 0.0f;
+        mountSpurTimer = 0.0f;
         pushAudio(AUDIO_DISMOUNT);
         showToast("Du steg av.", 1.6f);
         return true;
@@ -339,19 +437,44 @@ bool GameState::tryToggleMount() {
     }
     if (best >= 0) {
         mountedAnimalIdx = best;
-        world.animals[best].mounted = true;
-        pushAudio(AUDIO_MOUNT);
-        char msg[80];
-        copyStr(msg, sizeof(msg), "Rider på ");
-        appendStr(msg, sizeof(msg), animalMountName(world.animals[best].kind));
-        appendStr(msg, sizeof(msg), "! (+60 rörelsehastighet)");
-        showToast(msg, 3.0f);
+        Animal& a = world.animals[best];
+        a.mounted = true;
+        a.calledByWhistle = false;
+        mountSpeed = 0.0f;
+        mountSpurs = 3;
+        mountSpurTimer = 0.0f;
+        mountSpurRecharge = 0.0f;
+        sneakAmount = 0.0f;
+        wildDriftTimer = 0.0f;
+        if (!a.tamed) {
+            tameProgress = (a.variant == 0) ? 0.35f : 0.15f;
+            buckTimer = 6.5f;
+            buckPhase = 0.0f;
+            pushAudio(AUDIO_BUCK);
+            char msg[96];
+            copyStr(msg, sizeof(msg), "Vild ");
+            appendStr(msg, sizeof(msg), animalMountName(a.kind));
+            appendStr(msg, sizeof(msg), "! Tryck E upprepade gånger för att lugna!");
+            showToast(msg, 3.6f);
+        } else {
+            tameProgress = 1.0f;
+            buckTimer = 0.0f;
+            lastTamedAnimalIdx = best;
+            pushAudio(AUDIO_MOUNT);
+            char msg[96];
+            copyStr(msg, sizeof(msg), "Rider på ");
+            appendStr(msg, sizeof(msg), animalMountName(a.kind));
+            appendStr(msg, sizeof(msg), "! (+60 hastighet • Shift: Spurt • E: Klappa)");
+            showToast(msg, 3.2f);
+        }
         return true;
     }
     return false;
 }
 
 bool GameState::tryInteract() {
+    if (mountedAnimalIdx >= 0) return trySootheMount();
+
     // 1. Check nearby pickups first
     for (uint32_t i = 0; i < world.pickupCount; ++i) {
         WorldPickup& p = world.pickups[i];
@@ -627,7 +750,9 @@ void GameState::updatePlayer(float dt, const InputState& in) {
     camDist = m_clampf(camDist + in.zoomDelta, 4.4f, 14.5f);
 
     // One-shot actions
+    if (patAnimTimer > 0.0f) patAnimTimer = m_maxf(0.0f, patAnimTimer - dt);
     if (in.mount && !prevInput.mount) tryToggleMount();
+    if (in.whistle && !prevInput.whistle) tryWhistle();
     if (in.interact && !prevInput.interact) tryInteract();
     if (in.useTool && !prevInput.useTool) tryUseTool();
     if (in.cycleTool && !prevInput.cycleTool) {
@@ -648,35 +773,164 @@ void GameState::updatePlayer(float dt, const InputState& in) {
     float wishLen = wishDir.len();
     if (wishLen > 1.0f) wishDir *= (1.0f / wishLen);
 
-    // Speed calculation: Base = 100 (7.5 m/s), Mounted = 160 (+60 exact bonus!), Sprint = +30
     bool isMounted = (mountedAnimalIdx >= 0);
-    uint32_t speedUnits = 100u + (isMounted ? 60u : 0u) + ((in.sprint && wishLen > 0.1f) ? 30u : 0u);
-    float moveSpeed = static_cast<float>(speedUnits) * 0.075f; // 7.5 m/s base, 12.0 m/s mounted (+60%)
+    // Speed calculation: Base = 100 (7.5 m/s), Mounted = 160 (+60 exact bonus!), Sprint/Spur = +30
+    uint32_t speedUnits = 100u + (isMounted ? 60u : 0u) + (((isMounted && mountSpurTimer > 0.0f) || (in.sprint && wishLen > 0.1f)) ? 30u : 0u);
     hud.movementSpeed = speedUnits;
     hud.speedBonus = isMounted ? 60u : 0u;
     hud.mounted = isMounted ? 1u : 0u;
     hud.mountKind = isMounted ? static_cast<uint32_t>(world.animals[mountedAnimalIdx].kind) : 0u;
 
-    Vec3 targetVel = wishDir * moveSpeed;
-    float accel = grounded ? 14.0f : 5.5f;
-    playerVel.x = m_lerp(playerVel.x, targetVel.x, m_clampf(accel * dt, 0.0f, 1.0f));
-    playerVel.z = m_lerp(playerVel.z, targetVel.z, m_clampf(accel * dt, 0.0f, 1.0f));
+    if (isMounted) {
+        sneakAmount = 0.0f;
+        Animal& a = world.animals[mountedAnimalIdx];
 
-    if (wishLen > 0.08f) {
-        float desiredYaw = m_atan2f(wishDir.x, wishDir.z);
-        float yawDiff = desiredYaw - playerYaw;
-        while (yawDiff > PI) yawDiff -= TWO_PI;
-        while (yawDiff < -PI) yawDiff += TWO_PI;
-        turnLean = m_lerp(turnLean, m_clampf(yawDiff * 1.8f, -0.22f, 0.22f), m_clampf(9.0f * dt, 0.0f, 1.0f));
-        playerYaw = m_lerpAngle(playerYaw, desiredYaw, m_clampf(11.0f * dt, 0.0f, 1.0f));
+        if (!a.tamed) {
+            // Wild bucking taming phase! Either E or Space calms the creature.
+            if (in.jump && !prevInput.jump) trySootheMount();
+            buckPhase += dt * 11.5f;
+            buckTimer -= dt;
+            mountSpeed = 0.0f;
+            playerVel.x = m_lerp(playerVel.x, 0.0f, m_clampf(10.0f * dt, 0.0f, 1.0f));
+            playerVel.z = m_lerp(playerVel.z, 0.0f, m_clampf(10.0f * dt, 0.0f, 1.0f));
+            playerYaw += m_sinf(buckPhase * 0.7f) * 1.4f * dt;
+            turnLean = m_sinf(buckPhase) * 0.16f;
+            hud.mountGait = 0;
+
+            if (rng.next01() < dt * 12.0f) {
+                renderer.spawnParticle(playerPos + Vec3{rng.range(-0.6f, 0.6f), 0.18f, rng.range(-0.6f, 0.6f)},
+                    {rng.range(-0.8f, 0.8f), rng.range(0.4f, 1.2f), rng.range(-0.8f, 0.8f)},
+                    0.75f, 0.55f, {0.74f, 0.68f, 0.54f}, 0.36f);
+            }
+
+            if (buckTimer <= 0.0f) {
+                tryToggleMount();
+                playerVel.y = 4.2f;
+                grounded = false;
+                pushAudio(AUDIO_BUCK);
+                showToast("Djuret kastade av dig! Smyg närmare och tryck E snabbare för att lugna.", 3.6f);
+                return;
+            }
+        } else {
+            // Bonded BotW riding: momentum, 3 spurs, trail auto-follow & subtle low-bond drift!
+            if (mountSpurTimer > 0.0f) {
+                mountSpurTimer = m_maxf(0.0f, mountSpurTimer - dt);
+                if (rng.next01() < dt * 16.0f) {
+                    Vec3 rSide{m_cosf(playerYaw), 0.0f, -m_sinf(playerYaw)};
+                    Vec3 pOff = rSide * rng.range(-0.8f, 0.8f) + Vec3{0, rng.range(0.8f, 1.8f), 0};
+                    renderer.spawnParticle(playerPos + pOff,
+                        {-m_sinf(playerYaw) * 4.5f, 0.2f, -m_cosf(playerYaw) * 4.5f},
+                        0.26f, 0.28f, {0.96f, 0.98f, 1.0f}, 0.58f);
+                }
+            }
+            if (in.sprint && !prevInput.sprint && mountSpurs > 0) {
+                mountSpurs--;
+                mountSpurTimer = 2.1f;
+                mountSpurRecharge = 0.0f;
+                pushAudio(AUDIO_SPUR);
+                for (int i = 0; i < 10; ++i) {
+                    renderer.spawnParticle(playerPos + Vec3{rng.range(-0.6f, 0.6f), 0.22f, rng.range(-0.6f, 0.6f)},
+                        {-m_sinf(playerYaw) * rng.range(2.0f, 4.5f), rng.range(0.5f, 1.5f), -m_cosf(playerYaw) * rng.range(2.0f, 4.5f)},
+                        0.68f, 0.55f, {0.82f, 0.76f, 0.62f}, 0.40f);
+                }
+            } else if (mountSpurs < 3 && mountSpurTimer <= 0.0f) {
+                mountSpurRecharge += dt / 3.0f;
+                if (mountSpurRecharge >= 1.0f) {
+                    mountSpurRecharge -= 1.0f;
+                    mountSpurs++;
+                }
+            }
+
+            // Realistic steering & gentle banking
+            float steerRate = (mountSpeed > 3.0f) ? 2.4f : 3.2f;
+            float steer = -in.moveX;
+            if (m_fabsf(steer) > 0.05f) {
+                playerYaw += steer * steerRate * dt;
+                turnLean = m_lerp(turnLean, m_clampf(-steer * 0.20f, -0.22f, 0.22f), m_clampf(8.0f * dt, 0.0f, 1.0f));
+            } else {
+                turnLean = m_lerp(turnLean, 0.0f, m_clampf(6.5f * dt, 0.0f, 1.0f));
+            }
+
+            // Subtle wild drift when bond is still low
+            if (a.bond < 0.8f && mountSpeed > 4.0f) {
+                wildDriftTimer -= dt;
+                if (wildDriftTimer <= -2.6f && rng.next01() < dt * 0.8f) {
+                    wildDriftTimer = 0.8f;
+                    wildDriftDir = (rng.next01() < 0.5f) ? -1.0f : 1.0f;
+                }
+                if (wildDriftTimer > 0.0f) {
+                    playerYaw += wildDriftDir * 0.35f * dt;
+                }
+            } else {
+                wildDriftTimer = 0.0f;
+            }
+
+            // BotW Trail Auto-Follow when rider isn't manually steering
+            if (m_fabsf(in.moveX) < 0.08f && mountSpeed > 3.5f && trailMask(playerPos.x, playerPos.z) > 0.35f) {
+                float lookDist = 5.5f;
+                float aL = playerYaw + 0.38f;
+                float aR = playerYaw - 0.38f;
+                float tL = trailMask(playerPos.x + m_sinf(aL) * lookDist, playerPos.z + m_cosf(aL) * lookDist);
+                float tR = trailMask(playerPos.x + m_sinf(aR) * lookDist, playerPos.z + m_cosf(aR) * lookDist);
+                if (tL > tR + 0.08f) playerYaw += 0.65f * dt;
+                else if (tR > tL + 0.08f) playerYaw -= 0.65f * dt;
+            }
+
+            // Momentum & gait acceleration
+            float maxMountSpd = (mountSpurTimer > 0.0f) ? 14.8f : 12.0f;
+            if (in.moveZ > 0.1f) {
+                mountSpeed = m_lerp(mountSpeed, maxMountSpd, m_clampf(3.8f * dt, 0.0f, 1.0f));
+            } else if (in.moveZ < -0.1f) {
+                mountSpeed = m_maxf(0.0f, mountSpeed - 11.0f * dt);
+            } else {
+                // Gentle coast/cruise momentum feel
+                mountSpeed = m_maxf(0.0f, mountSpeed - 1.35f * dt);
+            }
+
+            float mFwdX = m_sinf(playerYaw);
+            float mFwdZ = m_cosf(playerYaw);
+            playerVel.x = m_lerp(playerVel.x, mFwdX * mountSpeed, m_clampf(8.5f * dt, 0.0f, 1.0f));
+            playerVel.z = m_lerp(playerVel.z, mFwdZ * mountSpeed, m_clampf(8.5f * dt, 0.0f, 1.0f));
+
+            if (mountSpurTimer > 0.0f) hud.mountGait = 4;
+            else if (mountSpeed < 0.6f) hud.mountGait = 0;
+            else if (mountSpeed < 4.5f) hud.mountGait = 1;
+            else if (mountSpeed < 8.5f) hud.mountGait = 2;
+            else hud.mountGait = 3;
+
+            if (in.jump && !prevInput.jump && grounded) {
+                playerVel.y = 9.8f;
+                grounded = false;
+                pushAudio(AUDIO_JUMP);
+            }
+        }
     } else {
-        turnLean = m_lerp(turnLean, 0.0f, m_clampf(8.0f * dt, 0.0f, 1.0f));
-    }
+        // Unmounted knight movement + sneak crouch
+        bool isSneaking = (in.sneak != 0 && grounded);
+        sneakAmount = m_lerp(sneakAmount, isSneaking ? 1.0f : 0.0f, m_clampf(10.0f * dt, 0.0f, 1.0f));
+        float moveSpeed = static_cast<float>(speedUnits) * 0.075f * (isSneaking ? 0.55f : 1.0f);
+        Vec3 targetVel = wishDir * moveSpeed;
+        float accel = grounded ? 14.0f : 5.5f;
+        playerVel.x = m_lerp(playerVel.x, targetVel.x, m_clampf(accel * dt, 0.0f, 1.0f));
+        playerVel.z = m_lerp(playerVel.z, targetVel.z, m_clampf(accel * dt, 0.0f, 1.0f));
 
-    if (in.jump && !prevInput.jump && grounded) {
-        playerVel.y = isMounted ? 9.8f : 8.4f;
-        grounded = false;
-        pushAudio(AUDIO_JUMP);
+        if (wishLen > 0.08f) {
+            float desiredYaw = m_atan2f(wishDir.x, wishDir.z);
+            float yawDiff = desiredYaw - playerYaw;
+            while (yawDiff > PI) yawDiff -= TWO_PI;
+            while (yawDiff < -PI) yawDiff += TWO_PI;
+            turnLean = m_lerp(turnLean, m_clampf(yawDiff * 1.8f, -0.22f, 0.22f), m_clampf(9.0f * dt, 0.0f, 1.0f));
+            playerYaw = m_lerpAngle(playerYaw, desiredYaw, m_clampf(11.0f * dt, 0.0f, 1.0f));
+        } else {
+            turnLean = m_lerp(turnLean, 0.0f, m_clampf(8.0f * dt, 0.0f, 1.0f));
+        }
+
+        if (in.jump && !prevInput.jump && grounded) {
+            playerVel.y = 8.4f;
+            grounded = false;
+            pushAudio(AUDIO_JUMP);
+        }
+        hud.mountGait = 0;
     }
 
     playerVel.y -= 21.5f * dt;
@@ -730,7 +984,8 @@ void GameState::updatePlayer(float dt, const InputState& in) {
         walkPhase += dt * hSpeed * (isMounted ? 1.05f : 1.65f);
         stepTimer -= dt;
         if (stepTimer <= 0.0f) {
-            stepTimer = isMounted ? (0.34f / m_maxf(0.8f, hSpeed / 11.0f)) : (0.44f / m_maxf(0.8f, hSpeed / 7.5f));
+            float sneakSlow = (sneakAmount > 0.3f) ? 1.45f : 1.0f;
+            stepTimer = (isMounted ? (0.34f / m_maxf(0.8f, hSpeed / 11.0f)) : (0.44f / m_maxf(0.8f, hSpeed / 7.5f))) * sneakSlow;
             pushAudio(isMounted ? AUDIO_GALLOP : AUDIO_STEP);
             if (isMounted && hSpeed > 8.0f) {
                 renderer.spawnParticle(playerPos + Vec3{rng.range(-0.3f, 0.3f), 0.18f, rng.range(-0.3f, 0.3f)},
@@ -749,6 +1004,7 @@ void GameState::updatePlayer(float dt, const InputState& in) {
 }
 
 void GameState::updateAnimals(float dt) {
+    float pHSpeed = m_sqrtf(playerVel.x * playerVel.x + playerVel.z * playerVel.z);
     for (uint32_t i = 0; i < world.animalCount; ++i) {
         Animal& a = world.animals[i];
         if (a.mounted) continue;
@@ -800,6 +1056,47 @@ void GameState::updateAnimals(float dt) {
             if (hasW) gy = m_maxf(gy, wl + 0.04f);
             a.pos.y = gy + a.hopHeight;
             continue;
+        }
+
+        // Whistle summon: briskly gallop straight to the player!
+        if (a.calledByWhistle) {
+            Vec3 toPlayer = playerPos - a.pos;
+            float dist = toPlayer.lenXZ();
+            if (dist <= 4.2f) {
+                a.calledByWhistle = false;
+                a.moving = 0;
+                a.speed = 0.0f;
+                a.stateTimer = 4.0f;
+            } else {
+                a.targetYaw = m_atan2f(toPlayer.x, toPlayer.z);
+                a.yaw = m_lerpAngle(a.yaw, a.targetYaw, dt * 6.0f);
+                a.speed = 9.5f;
+                a.moving = 1;
+                a.pos.x += m_sinf(a.yaw) * a.speed * dt;
+                a.pos.z += m_cosf(a.yaw) * a.speed * dt;
+                a.animPhase += dt * a.speed * 1.4f;
+                a.home = a.pos;
+            }
+            a.pos.y = terrainHeight(a.pos.x, a.pos.z);
+            continue;
+        }
+
+        // Wild horse spook if player approaches loudly without sneaking
+        if (a.kind == ANIMAL_HORSE && !a.tamed && mode == MODE_PLAYING) {
+            Vec3 away = a.pos - playerPos;
+            float d = away.lenXZ();
+            if (d < 9.5f && pHSpeed > 4.8f && sneakAmount < 0.35f) {
+                a.spookTimer += dt;
+                if (a.spookTimer > 0.25f) {
+                    a.targetYaw = m_atan2f(away.x, away.z) + rng.range(-0.4f, 0.4f);
+                    a.speed = 6.2f;
+                    a.moving = 1;
+                    a.stateTimer = 2.4f;
+                    a.spookTimer = 0.0f;
+                }
+            } else {
+                a.spookTimer = 0.0f;
+            }
         }
 
         // Horse, Wolf, Bear gentle wandering
@@ -916,6 +1213,23 @@ void GameState::updateContextPrompt() {
     hud.promptTarget = -1;
     hud.promptText[0] = '\0';
     if (mode != MODE_PLAYING) return;
+
+    // 0. Mounted soothe / pat prompt
+    if (mountedAnimalIdx >= 0) {
+        const Animal& a = world.animals[mountedAnimalIdx];
+        if (!a.tamed) {
+            hud.promptKind = 9;
+            hud.promptTarget = mountedAnimalIdx;
+            copyStr(hud.promptText, sizeof(hud.promptText), "Lugna djuret!");
+            return;
+        }
+        if (a.bond < 0.95f) {
+            hud.promptKind = 9;
+            hud.promptTarget = mountedAnimalIdx;
+            copyStr(hud.promptText, sizeof(hud.promptText), "Klappa djuret");
+            return;
+        }
+    }
 
     // 1. World pickup
     for (uint32_t i = 0; i < world.pickupCount; ++i) {
@@ -1038,6 +1352,12 @@ void GameState::update(float dt, const InputState& in) {
     hud.playerYaw = playerYaw;
     hud.camYaw = camYaw;
     hud.wakeProgress = m_clampf(wakeTimer / wakeDuration, 0.0f, 1.0f);
+    hud.mountSpurs = mountSpurs;
+    hud.mountTamed = (mountedAnimalIdx >= 0 && world.animals[mountedAnimalIdx].tamed) ? 1u : 0u;
+    hud.sneaking = (mountedAnimalIdx < 0 && sneakAmount > 0.35f) ? 1u : 0u;
+    hud.hasTamedMount = (lastTamedAnimalIdx >= 0) ? 1u : 0u;
+    hud.tameProgress = m_clampf(tameProgress, 0.0f, 1.0f);
+    hud.spurCharge = m_clampf(mountSpurRecharge, 0.0f, 1.0f);
 
     prevInput = in;
 }
@@ -1142,11 +1462,14 @@ void GameState::submitWorldVisuals() {
         float hSpeed = m_sqrtf(playerVel.x * playerVel.x + playerVel.z * playerVel.z);
         float moveAmt = m_clampf(hSpeed / 7.0f, 0.0f, 1.0f);
         bool isSprinting = (hud.movementSpeed > (mountedAnimalIdx >= 0 ? 165u : 105u));
+        bool isBucking = (mountedAnimalIdx >= 0 && !world.animals[mountedAnimalIdx].tamed);
         float breath = m_sinf(time * 2.2f) * 0.025f;
         float walkBob = (grounded && mountedAnimalIdx < 0) ? m_fabsf(m_sinf(walkPhase)) * 0.09f * moveAmt : 0.0f;
+        float sneakDrop = (mountedAnimalIdx < 0) ? sneakAmount * 0.34f : 0.0f;
+        float buckLift = isBucking ? m_fabsf(m_sinf(buckPhase)) * 0.24f : 0.0f;
         float squashY = 1.0f - m_sinf(landSquash * PI) * 0.12f;
         float squashXZ = 1.0f + m_sinf(landSquash * PI) * 0.06f;
-        float fwdLean = (mountedAnimalIdx < 0) ? moveAmt * (isSprinting ? 0.18f : 0.08f) : moveAmt * 0.12f;
+        float fwdLean = (mountedAnimalIdx < 0) ? (moveAmt * (isSprinting ? 0.18f : 0.08f) + sneakAmount * 0.34f) : (isBucking ? -0.18f + m_sinf(buckPhase) * 0.16f : moveAmt * 0.12f);
         float torsoTwist = m_sinf(walkPhase) * 0.09f * moveAmt;
         float headIdleYaw = (1.0f - moveAmt) * m_sinf(time * 0.85f) * 0.14f;
 
@@ -1155,7 +1478,7 @@ void GameState::submitWorldVisuals() {
             torsoTwist += m_sinf(p * TWO_PI) * 0.34f;
         }
 
-        Mat4 root = Mat4::translate(kBase + Vec3{0.0f, walkBob + breath * 0.6f, 0.0f}) * Mat4::rotateY(playerYaw);
+        Mat4 root = Mat4::translate(kBase + Vec3{0.0f, walkBob + breath * 0.6f - sneakDrop + buckLift, 0.0f}) * Mat4::rotateY(playerYaw);
         if (mode == MODE_WAKEUP) {
             // 2-stage wake-up: reclining -> sitting up (0..0.55) -> standing tall with curious glance (0.55..1.0)
             float sitT = m_smoothstep(0.0f, 0.55f, rawWake);
@@ -1194,9 +1517,10 @@ void GameState::submitWorldVisuals() {
         float brushZ = brushingGrass ? 0.52f + m_sinf(walkPhase * 0.5f) * 0.06f : 0.0f;
         float brushX = brushingGrass ? -0.34f : armSwing;
         float lArmZ = airborne ? -0.28f : 0.0f;
+        float rArmX = (mountedAnimalIdx >= 0) ? ((patAnimTimer > 0.0f) ? (-1.25f + m_sinf(patAnimTimer * 28.0f) * 0.18f) : -0.35f) : (brushX - sneakAmount * 0.25f);
 
-        renderer.submitInstance(MESH_KNIGHT_ARM, torsoM * Mat4::translate(-0.34f, 1.26f, 0) * Mat4::rotateZ(lArmZ) * Mat4::rotateX(mountedAnimalIdx >= 0 ? -0.5f : (airborne ? -0.42f : -armSwing)));
-        Mat4 rArm = torsoM * Mat4::translate(0.34f, 1.26f, 0) * Mat4::rotateZ(airborne ? 0.28f : brushZ) * Mat4::rotateX(mountedAnimalIdx >= 0 ? -0.35f : brushX);
+        renderer.submitInstance(MESH_KNIGHT_ARM, torsoM * Mat4::translate(-0.34f, 1.26f, 0) * Mat4::rotateZ(lArmZ) * Mat4::rotateX(mountedAnimalIdx >= 0 ? -0.5f : (airborne ? -0.42f : -armSwing - sneakAmount * 0.25f)));
+        Mat4 rArm = torsoM * Mat4::translate(0.34f, 1.26f, 0) * Mat4::rotateZ(airborne ? 0.28f : brushZ) * Mat4::rotateX(rArmX);
         renderer.submitInstance(MESH_KNIGHT_ARM, rArm);
         // Legs
         if (mountedAnimalIdx >= 0) {
@@ -1206,8 +1530,9 @@ void GameState::submitWorldVisuals() {
             renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate(-0.14f, 0.68f, 0.04f) * Mat4::rotateX(-0.42f));
             renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate( 0.14f, 0.68f, -0.02f) * Mat4::rotateX( 0.28f));
         } else {
-            renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate(-0.14f, 0.64f, 0) * Mat4::rotateX(legSwing));
-            renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate( 0.14f, 0.64f, 0) * Mat4::rotateX(-legSwing));
+            float sneakKnee = sneakAmount * 0.34f;
+            renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate(-0.14f, 0.64f + sneakAmount * 0.14f, 0.06f * sneakAmount) * Mat4::rotateX(legSwing - sneakKnee));
+            renderer.submitInstance(MESH_KNIGHT_LEG, root * Mat4::translate( 0.14f, 0.64f + sneakAmount * 0.14f, -0.04f * sneakAmount) * Mat4::rotateX(-legSwing + sneakKnee * 0.6f));
         }
 
         // Held tool in knight's right hand
@@ -1224,49 +1549,50 @@ void GameState::submitWorldVisuals() {
         const Animal& a = world.animals[i];
         if ((a.pos - renderer.camPos).lenSq() > 210.0f * 210.0f) continue;
 
+        bool bucking = (a.mounted && !a.tamed);
         float aBreath = 1.0f + m_sinf(time * 2.0f + static_cast<float>(i) * 1.7f) * 0.02f;
         float p = a.animPhase;
         Mat4 root = Mat4::translate(a.pos) * Mat4::rotateY(a.yaw);
         if (a.kind == ANIMAL_HORSE) {
-            float fl = a.moving ? m_sinf(p) * 0.62f : 0.0f;
-            float fr = a.moving ? m_sinf(p + 0.55f) * 0.62f : 0.0f;
-            float hl = a.moving ? m_sinf(p + PI) * 0.62f : 0.0f;
-            float hr = a.moving ? m_sinf(p + PI + 0.55f) * 0.62f : 0.0f;
-            float bob = a.moving ? m_fabsf(m_sinf(p)) * 0.10f : m_sinf(time * 2.0f + i) * 0.015f;
-            float pitch = a.moving ? m_sinf(p) * 0.06f : 0.0f;
+            float fl = bucking ? (-0.75f + m_sinf(buckPhase) * 0.45f) : (a.moving ? m_sinf(p) * 0.62f : 0.0f);
+            float fr = bucking ? (-0.65f - m_sinf(buckPhase) * 0.45f) : (a.moving ? m_sinf(p + 0.55f) * 0.62f : 0.0f);
+            float hl = bucking ? ( 0.35f + m_sinf(buckPhase) * 0.25f) : (a.moving ? m_sinf(p + PI) * 0.62f : 0.0f);
+            float hr = bucking ? ( 0.35f - m_sinf(buckPhase) * 0.25f) : (a.moving ? m_sinf(p + PI + 0.55f) * 0.62f : 0.0f);
+            float bob = bucking ? m_fabsf(m_sinf(buckPhase)) * 0.26f : (a.moving ? m_fabsf(m_sinf(p)) * 0.10f : m_sinf(time * 2.0f + i) * 0.015f);
+            float pitch = bucking ? (-0.32f + m_sinf(buckPhase) * 0.28f) : (a.moving ? m_sinf(p) * 0.06f : 0.0f);
             Vec3 t = horseTint(a.variant);
             Mat4 bodyM = root * Mat4::translate(0, bob, 0) * Mat4::rotateX(pitch) * Mat4::scale(1.0f, aBreath, 1.0f);
             renderer.submitInstance(MESH_HORSE_BODY, bodyM, t);
-            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate(-0.26f, 0.98f,  0.62f) * Mat4::rotateX(fl), t);
-            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate( 0.26f, 0.98f,  0.62f) * Mat4::rotateX(fr), t);
+            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate(-0.26f, 0.98f + bob * 0.6f,  0.62f) * Mat4::rotateX(fl), t);
+            renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate( 0.26f, 0.98f + bob * 0.6f,  0.62f) * Mat4::rotateX(fr), t);
             renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate(-0.26f, 0.98f, -0.62f) * Mat4::rotateX(hl), t);
             renderer.submitInstance(MESH_HORSE_LEG, root * Mat4::translate( 0.26f, 0.98f, -0.62f) * Mat4::rotateX(hr), t);
         } else if (a.kind == ANIMAL_WOLF) {
-            float fl = a.moving ? m_sinf(p) * 0.58f : 0.0f;
-            float fr = a.moving ? m_sinf(p + 0.55f) * 0.58f : 0.0f;
-            float hl = a.moving ? m_sinf(p + PI) * 0.58f : 0.0f;
-            float hr = a.moving ? m_sinf(p + PI + 0.55f) * 0.58f : 0.0f;
-            float bob = a.moving ? m_fabsf(m_sinf(p)) * 0.07f : m_sinf(time * 2.4f + i) * 0.012f;
-            float pitch = a.moving ? m_sinf(p) * 0.06f : 0.0f;
+            float fl = bucking ? (-0.65f + m_sinf(buckPhase) * 0.35f) : (a.moving ? m_sinf(p) * 0.58f : 0.0f);
+            float fr = bucking ? (-0.55f - m_sinf(buckPhase) * 0.35f) : (a.moving ? m_sinf(p + 0.55f) * 0.58f : 0.0f);
+            float hl = bucking ? 0.30f : (a.moving ? m_sinf(p + PI) * 0.58f : 0.0f);
+            float hr = bucking ? 0.30f : (a.moving ? m_sinf(p + PI + 0.55f) * 0.58f : 0.0f);
+            float bob = bucking ? m_fabsf(m_sinf(buckPhase)) * 0.22f : (a.moving ? m_fabsf(m_sinf(p)) * 0.07f : m_sinf(time * 2.4f + i) * 0.012f);
+            float pitch = bucking ? (-0.28f + m_sinf(buckPhase) * 0.24f) : (a.moving ? m_sinf(p) * 0.06f : 0.0f);
             Vec3 t = wolfTint(a.variant);
             Mat4 bodyM = root * Mat4::translate(0, bob, 0) * Mat4::rotateX(pitch) * Mat4::scale(1.0f, aBreath, 1.0f);
             renderer.submitInstance(MESH_WOLF_BODY, bodyM, t);
-            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate(-0.18f, 0.66f,  0.42f) * Mat4::rotateX(fl), t);
-            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate( 0.18f, 0.66f,  0.42f) * Mat4::rotateX(fr), t);
+            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate(-0.18f, 0.66f + bob * 0.5f,  0.42f) * Mat4::rotateX(fl), t);
+            renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate( 0.18f, 0.66f + bob * 0.5f,  0.42f) * Mat4::rotateX(fr), t);
             renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate(-0.18f, 0.66f, -0.42f) * Mat4::rotateX(hl), t);
             renderer.submitInstance(MESH_WOLF_LEG, root * Mat4::translate( 0.18f, 0.66f, -0.42f) * Mat4::rotateX(hr), t);
         } else if (a.kind == ANIMAL_BEAR) {
-            float fl = a.moving ? m_sinf(p) * 0.44f : 0.0f;
-            float fr = a.moving ? m_sinf(p + 0.55f) * 0.44f : 0.0f;
-            float hl = a.moving ? m_sinf(p + PI) * 0.44f : 0.0f;
-            float hr = a.moving ? m_sinf(p + PI + 0.55f) * 0.44f : 0.0f;
-            float bob = a.moving ? m_fabsf(m_sinf(p)) * 0.08f : m_sinf(time * 1.6f + i) * 0.018f;
-            float pitch = a.moving ? m_sinf(p) * 0.05f : 0.0f;
+            float fl = bucking ? (-0.55f + m_sinf(buckPhase) * 0.30f) : (a.moving ? m_sinf(p) * 0.44f : 0.0f);
+            float fr = bucking ? (-0.45f - m_sinf(buckPhase) * 0.30f) : (a.moving ? m_sinf(p + 0.55f) * 0.44f : 0.0f);
+            float hl = bucking ? 0.25f : (a.moving ? m_sinf(p + PI) * 0.44f : 0.0f);
+            float hr = bucking ? 0.25f : (a.moving ? m_sinf(p + PI + 0.55f) * 0.44f : 0.0f);
+            float bob = bucking ? m_fabsf(m_sinf(buckPhase)) * 0.20f : (a.moving ? m_fabsf(m_sinf(p)) * 0.08f : m_sinf(time * 1.6f + i) * 0.018f);
+            float pitch = bucking ? (-0.26f + m_sinf(buckPhase) * 0.22f) : (a.moving ? m_sinf(p) * 0.05f : 0.0f);
             Vec3 t = bearTint(a.variant);
             Mat4 bodyM = root * Mat4::translate(0, bob, 0) * Mat4::rotateX(pitch) * Mat4::scale(1.0f, aBreath, 1.0f);
             renderer.submitInstance(MESH_BEAR_BODY, bodyM, t);
-            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate(-0.42f, 0.78f,  0.56f) * Mat4::rotateX(fl), t);
-            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate( 0.42f, 0.78f,  0.56f) * Mat4::rotateX(fr), t);
+            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate(-0.42f, 0.78f + bob * 0.5f,  0.56f) * Mat4::rotateX(fl), t);
+            renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate( 0.42f, 0.78f + bob * 0.5f,  0.56f) * Mat4::rotateX(fr), t);
             renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate(-0.42f, 0.78f, -0.56f) * Mat4::rotateX(hl), t);
             renderer.submitInstance(MESH_BEAR_LEG, root * Mat4::translate( 0.42f, 0.78f, -0.56f) * Mat4::rotateX(hr), t);
         } else if (a.kind == ANIMAL_FROG) {

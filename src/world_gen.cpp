@@ -444,7 +444,7 @@ void populateWorld(WorldData& world) {
         if (k == ANIMAL_FROG && hasW) y = m_maxf(y, wl + 0.05f);
         world.animals[world.animalCount++] = {
             k, {x, y, z}, {x, y, z}, rng.range(0.0f, TWO_PI), 0.0f, rng.range(0.0f, TWO_PI),
-            rng.range(0.5f, 3.5f), rng.range(0.0f, TWO_PI), 0.0f, wanderR, var, 0, false
+            rng.range(0.5f, 3.5f), rng.range(0.0f, TWO_PI), 0.0f, wanderR, var, 0, false, false, 0.0f, 0.0f, false
         };
     };
 

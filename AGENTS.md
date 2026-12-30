@@ -103,7 +103,8 @@ To verify visually in a browser, serve `dist/` over a normal HTTP server (e.g. `
 
 ## 7. Current Status
 - All core gameplay features, Zelda/Gladiator visual overhaul, western camera rotation (`~90°` left), real depth-buffer SSAO, 3 updrafts + gold-sparking grand chests, Firefox/CSP error handling, and `sceneDepthTex` + texture-unbind fixes are implemented and verified.
-- Latest verification: `dist/game.wasm` (266 KB, `imports: []`), `dist/roaming_standalone.html` (~417 KB), **11/11** native C++ tests passing, zero browser console/WebGL2 errors.
+- **Current Test Suite**: **13/13** native C++ tests (`make test`), including Test #12 (100% outward triangle winding & positive signed volume on solid meshes, >0.90 & positive volume on radial-normal foliage) and Test #13 (BotW horse taming, 3 golden spurs `3->2`, and whistle summon).
+- **BotW Riding Controls**: `C`/`Ctrl`/`L3` sneak behind wild horses so they don't spook; `F` mount/dismount; `E` (or `Space` while bucking) soothe/tame wild mount or pat bonded mount; `Shift` triggers golden spur burst (3 spurs recharge); `G`/`D-pad Down` whistles to summon the last tamed mount. `HudSnapshot` appended fields live at byte offsets `320..344` (`mountSpurs`, `mountTamed`, `sneaking`, `hasTamedMount`, `tameProgress`, `spurCharge`, `mountGait`).
 - Note on `tools/make_standalone.py`: Strips lines starting with `import ` or `export ` — keep module imports/exports at the start of single lines in `web/*.js` so bundling continues to work cleanly.
 
 ## 8. Potential Next Extensions

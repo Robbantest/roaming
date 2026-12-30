@@ -33,7 +33,11 @@ enum AudioEventType : uint32_t {
     AUDIO_DISCOVER,
     AUDIO_NPC_WAVE,
     AUDIO_FROG,
-    AUDIO_DENY
+    AUDIO_DENY,
+    AUDIO_SOOTHE,
+    AUDIO_BUCK,
+    AUDIO_WHISTLE,
+    AUDIO_SPUR
 };
 
 struct BagSlot {
@@ -55,6 +59,8 @@ struct InputState {
     uint8_t useTool = 0;
     uint8_t mount = 0;
     uint8_t cycleTool = 0;
+    uint8_t sneak = 0;
+    uint8_t whistle = 0;
 };
 
 struct HudSnapshot {
@@ -73,7 +79,7 @@ struct HudSnapshot {
     uint32_t currentZoneIdx;
     uint32_t bagSlotCount;
     uint32_t bagTotalItems;
-    uint32_t promptKind;       // 0=none, 1=dig chest, 2=open chest, 3=pickup tool, 4=mount, 5=chop tree, 6=fill mug, 7=drink mug, 8=npc
+    uint32_t promptKind;       // 0=none, 1=dig chest, 2=open chest, 3=pickup tool, 4=mount, 5=chop tree, 6=fill mug, 7=drink mug, 8=npc, 9=soothe/pat
     int32_t  promptTarget;
     float    playerX, playerY, playerZ;
     float    playerYaw;
@@ -86,6 +92,14 @@ struct HudSnapshot {
     float    toastTimer;
     char     promptText[96];
     char     toastText[112];
+    // Appended at byte offset 320 (preserves existing offsets 0..319!)
+    uint32_t mountSpurs;       // byte 320: 0..3 golden spurs
+    uint32_t mountTamed;       // byte 324: 0=wild/bucking, 1=tamed
+    uint32_t sneaking;         // byte 328: 0/1 crouching
+    uint32_t hasTamedMount;    // byte 332: 0/1 whistle available
+    float    tameProgress;     // byte 336: 0..1 calm/tame meter
+    float    spurCharge;       // byte 340: 0..1 recharge of next spur
+    uint32_t mountGait;        // byte 344: 0=still, 1=skritt, 2=trav, 3=galopp, 4=spurt
 };
 
 static constexpr uint32_t MAX_AUDIO_EVENTS = 24;
@@ -127,6 +141,18 @@ struct GameState {
 
     // Mount state (+60 movement speed!)
     int32_t mountedAnimalIdx = -1;
+    int32_t lastTamedAnimalIdx = -1;
+    float mountSpeed = 0.0f;
+    float mountSpurTimer = 0.0f;
+    float mountSpurRecharge = 0.0f;
+    uint32_t mountSpurs = 3;
+    float tameProgress = 0.0f;
+    float buckTimer = 0.0f;
+    float buckPhase = 0.0f;
+    float patAnimTimer = 0.0f;
+    float sneakAmount = 0.0f;
+    float wildDriftTimer = 0.0f;
+    float wildDriftDir = 0.0f;
 
     // Tools & actions
     ToolId equippedTool = TOOL_NONE;
@@ -165,6 +191,8 @@ struct GameState {
     bool tryClickRay(float ndcX, float ndcY);
     bool tryUseTool();
     bool tryToggleMount();
+    bool trySootheMount();
+    bool tryWhistle();
     bool equipTool(ToolId t);
     void addItem(ItemKind kind, ColorId color, uint32_t count);
     void pushAudio(AudioEventType ev);

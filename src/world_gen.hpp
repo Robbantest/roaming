@@ -191,6 +191,10 @@ struct Animal {
     uint8_t variant;
     uint8_t moving;
     bool mounted;
+    bool tamed;
+    float bond;
+    float spookTimer;
+    bool calledByWhistle;
 };
 
 struct Npc {

@@ -183,14 +183,32 @@
           <span class="slot-name" id="mug-label">Mugg</span>
         </button>
       </div>
-      <div class="speed-pill" id="speed-pill">
-        <span>Hastighet</span>
-        <strong id="speed-val">100</strong>
-        <span id="speed-bonus" class="bonus hidden">+60</span>
+      <div id="mount-hud" class="mount-hud hidden">
+        <div id="tame-wrap" class="tame-wrap hidden">
+          <span class="tame-label">Lugna! Tryck <kbd>E</kbd></span>
+          <div class="tame-track"><div id="tame-fill" class="tame-fill"></div></div>
+        </div>
+        <div id="spur-wrap" class="spur-wrap hidden">
+          <div class="spur-row" aria-label="Sporrar">
+            <span class="spur-pip" id="spur-0">⚡</span>
+            <span class="spur-pip" id="spur-1">⚡</span>
+            <span class="spur-pip" id="spur-2">⚡</span>
+          </div>
+          <span id="mount-gait" class="gait-pill">Stilla</span>
+        </div>
+      </div>
+      <div class="bottom-left-pills">
+        <div class="speed-pill" id="speed-pill">
+          <span>Hastighet</span>
+          <strong id="speed-val">100</strong>
+          <span id="speed-bonus" class="bonus hidden">+60</span>
+        </div>
+        <div id="sneak-pill" class="sneak-pill hidden">Smyger</div>
       </div>
     </div>
 
     <div class="hud-bottom-right">
+      <div id="whistle-hint" class="whistle-hint hidden"><kbd>G</kbd> Vissla</div>
       <button id="btn-open-bag" class="bag-btn">
         <span>🎒</span>
         <span>Ryggsäck</span>

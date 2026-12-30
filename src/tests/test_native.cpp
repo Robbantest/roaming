@@ -188,6 +188,90 @@ int main() {
     std::printf("[PASS] Renderer frame (%u terrain chunks, %u batches, %u instances, %u grass tufts, permArena %.2f / 48.0 MB)\n",
         gs.renderer.terrainDrawCount, gs.renderer.batchCount, gs.renderer.instanceCount, gs.renderer.grassCount, permMB);
 
+    // 12. Outward triangle winding verification across solid meshes (prevents back-face culling see-through bugs!)
+    {
+        const ra::MeshId solidIds[] = {
+            ra::MESH_ROCK_0, ra::MESH_ROCK_1, ra::MESH_ROCK_2,
+            ra::MESH_TREE_PINE, ra::MESH_TREE_OAK, ra::MESH_TREE_HERO_OAK, ra::MESH_STUMP,
+            ra::MESH_COTTAGE, ra::MESH_WELL, ra::MESH_STONE_ARCH, ra::MESH_ANCIENT_RELIC, ra::MESH_BUSH,
+            ra::MESH_CHEST_BASE, ra::MESH_DIRT_MOUND, ra::MESH_KNIGHT_HEAD,
+            ra::MESH_HORSE_BODY, ra::MESH_HORSE_LEG, ra::MESH_WOLF_BODY, ra::MESH_BEAR_BODY,
+            ra::MESH_FROG, ra::MESH_GNOME_BODY, ra::MESH_HUMAN_BODY, ra::MESH_TROLL_BODY
+        };
+        for (ra::MeshId mid : solidIds) {
+            const ra::MeshData& m = gs.meshes.meshes[mid];
+            uint32_t outTris = 0, totalTris = 0;
+            double signedVol = 0.0;
+            for (uint32_t i = 0; i + 2 < m.indexCount; i += 3) {
+                const ra::Vertex& a = m.verts[m.indices[i]];
+                const ra::Vertex& b = m.verts[m.indices[i + 1]];
+                const ra::Vertex& c = m.verts[m.indices[i + 2]];
+                ra::Vec3 pa{a.px, a.py, a.pz}, pb{b.px, b.py, b.pz}, pc{c.px, c.py, c.pz};
+                ra::Vec3 fn = ra::cross(pb - pa, pc - pa);
+                if (fn.lenSq() < 1e-10f) continue;
+                ra::Vec3 vn{a.nx + b.nx + c.nx, a.ny + b.ny + c.ny, a.nz + b.nz + c.nz};
+                if (ra::dot(fn, vn) > 0.0f) ++outTris;
+                ++totalTris;
+                signedVol += static_cast<double>(ra::dot(pa, ra::cross(pb, pc))) / 6.0;
+            }
+            double ratio = totalTris > 0 ? static_cast<double>(outTris) / totalTris : 1.0;
+            bool isFoliage = (mid == ra::MESH_TREE_PINE || mid == ra::MESH_TREE_OAK || mid == ra::MESH_TREE_HERO_OAK || mid == ra::MESH_BUSH);
+            double minRatio = isFoliage ? 0.90 : 0.999;
+            if (ratio < minRatio) {
+                std::printf("[FAIL] Mesh %u outward ratio = %.3f (%u/%u), signedVol = %.3f\n",
+                    static_cast<unsigned>(mid), ratio, outTris, totalTris, signedVol);
+                assert(false);
+            }
+            if (signedVol <= 0.0) {
+                std::printf("[FAIL] Mesh %u signedVol = %.4f (expected > 0)\n", static_cast<unsigned>(mid), signedVol);
+                assert(false);
+            }
+        }
+        std::printf("[PASS] Solid mesh outward winding & positive volume (23 meshes verified)\n");
+    }
+
+    // 13. BotW horse catching: mount -> soothe to tame -> spur burst -> dismount -> whistle summon!
+    {
+        int horseIdx = -1;
+        for (uint32_t i = 0; i < gs.world.animalCount; ++i) {
+            if (gs.world.animals[i].kind == ra::ANIMAL_HORSE) { horseIdx = static_cast<int>(i); break; }
+        }
+        assert(horseIdx >= 0);
+        ra::Animal& h = gs.world.animals[horseIdx];
+        h.tamed = false;
+        h.bond = 0.0f;
+        h.calledByWhistle = false;
+        gs.lastTamedAnimalIdx = -1;
+        gs.playerPos = h.pos + ra::Vec3{1.2f, 0, 0};
+        assert(gs.tryToggleMount());
+        assert(gs.mountedAnimalIdx == horseIdx && !h.tamed);
+
+        // Soothe repeatedly until tamed
+        for (int k = 0; k < 6 && !h.tamed; ++k) assert(gs.trySootheMount());
+        assert(h.tamed && gs.lastTamedAnimalIdx == horseIdx);
+        assert(gs.mountSpurs == 3);
+
+        // Trigger a spur burst (edge press Shift)
+        ra::InputState rideIn{};
+        rideIn.moveZ = 1.0f;
+        rideIn.sprint = 1;
+        gs.prevInput = {};
+        gs.update(0.016f, rideIn);
+        assert(gs.mountSpurs == 2 && gs.mountSpurTimer > 0.0f);
+        assert(gs.hud.movementSpeed == 190 && gs.hud.speedBonus == 60);
+
+        // Dismount, walk 18m away, whistle -> horse runs toward player!
+        assert(gs.tryToggleMount());
+        gs.playerPos = h.pos + ra::Vec3{18.0f, 0, 0};
+        float startDist = (gs.playerPos - h.pos).lenXZ();
+        assert(gs.tryWhistle());
+        assert(h.calledByWhistle);
+        for (int s = 0; s < 25; ++s) gs.update(0.03f, empty);
+        float endDist = (gs.playerPos - h.pos).lenXZ();
+        assert(endDist < startDist - 3.0f);
+        std::printf("[PASS] BotW horse taming, spurs (3->2), and whistle summon (%.1fm -> %.1fm)\n", startDist, endDist);
+    }
+
     std::printf("\nALL TESTS PASSED!\n");
     return 0;
 }
