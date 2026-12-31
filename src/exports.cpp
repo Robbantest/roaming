@@ -134,10 +134,11 @@ GAME_EXPORT uint32_t game_equip_tool(uint32_t toolId) {
     return g_game().equipTool(static_cast<ra::ToolId>(toolId)) ? 1u : 0u;
 }
 
-GAME_EXPORT void game_set_extra_input(uint32_t sneak, uint32_t whistle) {
+GAME_EXPORT void game_set_extra_input(uint32_t sneak, uint32_t whistle, uint32_t soothe) {
     ra::InputState& in = g_input();
     in.sneak = sneak ? 1 : 0;
     in.whistle = whistle ? 1 : 0;
+    in.soothe = soothe ? 1 : 0;
 }
 
 GAME_EXPORT uint32_t game_whistle() {

@@ -1,7 +1,9 @@
 #include "../game.hpp"
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 
 ra::GameState& debug_get_game_state();
 extern "C" void game_init();
@@ -198,13 +200,15 @@ int main() {
             ra::MESH_KNIGHT_TORSO, ra::MESH_KNIGHT_HEAD, ra::MESH_KNIGHT_ARM, ra::MESH_KNIGHT_FOREARM,
             ra::MESH_KNIGHT_LEG, ra::MESH_KNIGHT_SHIN, ra::MESH_KNIGHT_CAPE,
             ra::MESH_CAVE_TUNNEL, ra::MESH_GLIDER,
-            ra::MESH_HORSE_BODY, ra::MESH_HORSE_HEAD, ra::MESH_HORSE_LEG,
+            ra::MESH_TROLL_COTTAGE, ra::MESH_GLACIER_SPIRE, ra::MESH_FISH,
+            ra::MESH_HORSE_BODY, ra::MESH_HORSE_BODY_PINTO, ra::MESH_HORSE_HEAD, ra::MESH_HORSE_LEG,
             ra::MESH_HORSE_FRONT_LOWER, ra::MESH_HORSE_HIND_UPPER, ra::MESH_HORSE_HIND_LOWER,
-            ra::MESH_WOLF_BODY, ra::MESH_BEAR_BODY,
+            ra::MESH_WOLF_BODY, ra::MESH_WOLF_HEAD, ra::MESH_BEAR_BODY, ra::MESH_BEAR_HEAD,
             ra::MESH_FROG, ra::MESH_GNOME_BODY, ra::MESH_HUMAN_BODY, ra::MESH_TROLL_BODY,
             ra::MESH_GIANT_BODY, ra::MESH_GIANT_ARM, ra::MESH_GIANT_LEG
         };
         const size_t meshCount = sizeof(solidIds) / sizeof(solidIds[0]);
+        bool anyMeshFail = false;
         for (ra::MeshId mid : solidIds) {
             const ra::MeshData& m = gs.meshes.meshes[mid];
             uint32_t outTris = 0, totalTris = 0;
@@ -227,13 +231,14 @@ int main() {
             if (ratio < minRatio) {
                 std::printf("[FAIL] Mesh %u outward ratio = %.3f (%u/%u), signedVol = %.3f\n",
                     static_cast<unsigned>(mid), ratio, outTris, totalTris, signedVol);
-                assert(false);
+                anyMeshFail = true;
             }
             if (signedVol <= 0.0) {
                 std::printf("[FAIL] Mesh %u signedVol = %.4f (expected > 0)\n", static_cast<unsigned>(mid), signedVol);
-                assert(false);
+                anyMeshFail = true;
             }
         }
+        assert(!anyMeshFail);
         std::printf("[PASS] Solid mesh outward winding & positive volume (%zu meshes verified)\n", meshCount);
     }
 
@@ -291,7 +296,7 @@ int main() {
             if (ry > volRimY) volRimY = ry;
         }
         float ratio = volRimY / evY;
-        if (evY <= 95.0f || ratio < 0.40f || ratio > 0.68f || volRimY <= volCenterY + 3.0f) {
+        if (evY <= 95.0f || ratio < 0.45f || ratio > 0.55f || volRimY <= volCenterY + 8.0f) {
             std::printf("[FAIL] Twin Peaks evY=%.2f volCenterY=%.2f volRimY=%.2f ratio=%.3f\n", evY, volCenterY, volRimY, ratio);
             assert(false);
         }
@@ -300,14 +305,14 @@ int main() {
 
         ra::BiomeSample beTop = ra::sampleBiome(-310.0f, 4.0f);
         ra::BiomeSample beMid = ra::sampleBiome(-290.0f, 22.0f);
-        assert(beTop.snow > 0.5f);
+        assert(beTop.snow > 0.5f && beTop.ice > 0.25f);
         assert((beMid.snow + beMid.ice) > 0.1f);
 
         float dTrail = 999.0f, yTrail = 0.0f;
         assert(ra::everestTrailEval(-310.0f, 4.0f, dTrail, yTrail));
         assert(dTrail < 5.0f && yTrail > 90.0f);
-        std::printf("[PASS] Twin Peaks (Everest=%.1fm snow=%.2f, Volcano rim=%.1fm / crater=%.1fm ratio=%.2f)\n",
-            evY, beTop.snow, volRimY, volCenterY, ratio);
+        std::printf("[PASS] Twin Peaks (Everest=%.1fm snow=%.2f ice=%.2f, Volcano rim=%.1fm / crater=%.1fm ratio=%.2f)\n",
+            evY, beTop.snow, beTop.ice, volRimY, volCenterY, ratio);
     }
 
     // 15. Peaceful patrolling Giants who wave on approach
@@ -435,7 +440,8 @@ int main() {
         double permBeforeMB = static_cast<double>(gs.permArena.offset) / (1024.0 * 1024.0);
 
         gs.realmCooldown = 0.0f;
-        gs.playerPos = {-320.0f, ra::terrainHeight(-320.0f, -24.0f), -24.0f};
+        float z0 = -24.0f + ra::caveLocalZ(-325.0f + 308.0f);
+        gs.playerPos = {-325.0f, ra::terrainHeight(-325.0f, z0), z0};
         gs.playerVel = {-2.0f, 0, 0};
         gs.update(0.02f, empty);
 
@@ -453,7 +459,8 @@ int main() {
 
         // Return through Realm 1 eastern cave back to Gröna dalen (Realm 0)
         gs.realmCooldown = 0.0f;
-        gs.playerPos = {320.0f, ra::terrainHeight(320.0f, -24.0f), -24.0f};
+        float z1 = -24.0f + ra::caveLocalZ(325.0f - 308.0f);
+        gs.playerPos = {325.0f, ra::terrainHeight(325.0f, z1), z1};
         gs.playerVel = {2.0f, 0, 0};
         gs.update(0.02f, empty);
         assert(gs.activeRealm == 0u && gs.world.realm == 0u);
@@ -462,6 +469,174 @@ int main() {
         std::printf("[PASS] Dual-realm cave transition (0 -> Glöddalen [%d giants] -> 0, 0B alloc, permArena %.2f MB)\n", g1, permAfterMB);
     }
 
-    std::printf("\nALL 18 TESTS PASSED!\n");
+    // 19. Mounted R pats/soothes wild & tamed horses while E does NOT
+    {
+        int horseIdx = -1;
+        for (uint32_t i = 0; i < gs.world.animalCount; ++i) {
+            if (gs.world.animals[i].kind == ra::ANIMAL_HORSE) { horseIdx = static_cast<int>(i); break; }
+        }
+        assert(horseIdx >= 0);
+        ra::Animal& h = gs.world.animals[horseIdx];
+        h.tamed = false; h.bond = 0.0f;
+        gs.playerPos = h.pos + ra::Vec3{1.2f, 0, 0};
+        assert(gs.tryToggleMount());
+        gs.patAnimTimer = 0.0f;
+        float tameBefore = gs.tameProgress;
+
+        ra::InputState eIn{}; eIn.interact = 1;
+        gs.prevInput = {};
+        gs.update(0.016f, eIn);
+        assert(gs.tameProgress == tameBefore && gs.patAnimTimer == 0.0f);
+
+        ra::InputState rIn{}; rIn.soothe = 1;
+        gs.prevInput = {};
+        gs.update(0.016f, rIn);
+        assert(gs.tameProgress > tameBefore && gs.patAnimTimer > 0.0f);
+
+        // Now test tamed horse: E does not increase bond, R does
+        h.tamed = true; h.bond = 0.25f;
+        gs.patAnimTimer = 0.0f;
+        gs.prevInput = {};
+        gs.update(0.016f, eIn);
+        assert(near(h.bond, 0.25f, 1e-4f) && gs.patAnimTimer == 0.0f);
+        gs.prevInput = {};
+        gs.update(0.016f, rIn);
+        assert(h.bond > 0.45f && gs.patAnimTimer > 0.0f);
+        assert(gs.tryToggleMount());
+        std::printf("[PASS] Mounted R pats/soothes while E does not\n");
+    }
+
+    // 20. Solid collision on small AND large rocks + standing on top after jumping onto them
+    {
+        int smallIdx = -1, largeIdx = -1;
+        for (uint32_t i = 0; i < gs.world.rockCount; ++i) {
+            if (smallIdx < 0 && gs.world.rocks[i].sy < 1.1f) smallIdx = static_cast<int>(i);
+            if (largeIdx < 0 && gs.world.rocks[i].sy >= 1.8f) largeIdx = static_cast<int>(i);
+        }
+        assert(smallIdx >= 0 && largeIdx >= 0);
+        for (int idx : {smallIdx, largeIdx}) {
+            const ra::Rock& r = gs.world.rocks[idx];
+            float rockTopY = r.pos.y + r.sy * 1.10f;
+            // Side penetration must push player out horizontally
+            gs.playerPos = {r.pos.x + 0.1f, r.pos.y + 0.1f, r.pos.z + 0.1f};
+            gs.playerVel = {0, 0, 0};
+            gs.grounded = true;
+            gs.update(0.016f, empty);
+            float dXZ = (gs.playerPos - r.pos).lenXZ();
+            assert(dXZ >= std::min(r.sx, r.sz) * 0.85f);
+
+            // Dropping from above rock center lands cleanly on top
+            gs.playerPos = {r.pos.x, rockTopY + 0.25f, r.pos.z};
+            gs.playerVel = {0, -4.0f, 0};
+            gs.grounded = false;
+            for (int f = 0; f < 15; ++f) gs.update(0.02f, empty);
+            assert(gs.playerPos.y >= rockTopY - 0.05f);
+        }
+        std::printf("[PASS] Solid rock collision (small & large) + stand-on-top\n");
+    }
+
+    // 21. Level bridge banks + approach trails (both realms) & open flat updraft sites
+    {
+        for (uint32_t realm : {0u, 1u}) {
+            gs.switchRealm(realm);
+            for (uint32_t i = 0; i < gs.world.buildingCount; ++i) {
+                const ra::Building& b = gs.world.buildings[i];
+                if (b.kind != ra::BLD_BRIDGE_WOOD && b.kind != ra::BLD_BRIDGE_STONE) continue;
+                float off = (b.kind == ra::BLD_BRIDGE_WOOD ? 8.2f : 8.6f) * b.scale;
+                float ca = std::cos(b.yaw), sa = std::sin(b.yaw);
+                float xL = b.pos.x - ca * off, zL = b.pos.z + sa * off;
+                float xR = b.pos.x + ca * off, zR = b.pos.z - sa * off;
+                float yL = ra::terrainHeight(xL, zL);
+                float yR = ra::terrainHeight(xR, zR);
+                float tL = ra::trailMask(xL, zL);
+                float tR = ra::trailMask(xR, zR);
+                if (std::fabs(yL - yR) >= 0.45f || tL <= 0.35f || tR <= 0.35f) {
+                    std::printf("[FAIL] Realm %u bridge (%.1f,%.1f): |yL-yR|=%.2f tL=%.2f tR=%.2f\n",
+                        realm, b.pos.x, b.pos.z, std::fabs(yL - yR), tL, tR);
+                    assert(false);
+                }
+            }
+            for (uint32_t u = 0; u < gs.world.updraftCount; ++u) {
+                const ra::Updraft& up = gs.world.updrafts[u];
+                ra::Vec3 n = ra::terrainNormal(up.pos.x, up.pos.z);
+                assert(n.y > 0.90f);
+                for (uint32_t t = 0; t < gs.world.treeCount; ++t) {
+                    assert((gs.world.trees[t].pos - up.pos).lenXZ() >= 10.0f);
+                }
+                for (uint32_t r = 0; r < gs.world.rockCount; ++r) {
+                    assert((gs.world.rocks[r].pos - up.pos).lenXZ() >= 10.0f);
+                }
+            }
+        }
+        gs.switchRealm(0u);
+        std::printf("[PASS] Level bridge banks & trails (R0+R1) + open flat updrafts\n");
+    }
+
+    // 22. Inward curve lean for rider & mount when turning right
+    {
+        int hIdx = -1;
+        for (uint32_t i = 0; i < gs.world.animalCount; ++i) {
+            if (gs.world.animals[i].kind == ra::ANIMAL_HORSE) { hIdx = static_cast<int>(i); break; }
+        }
+        assert(hIdx >= 0);
+        gs.world.animals[hIdx].tamed = true;
+        gs.playerPos = gs.world.animals[hIdx].pos + ra::Vec3{1.0f, 0, 0};
+        gs.playerYaw = 0.0f;
+        gs.camYaw = 0.0f;
+        gs.turnLean = 0.0f;
+        assert(gs.tryToggleMount());
+        ra::InputState turnR{};
+        turnR.moveZ = 1.0f;
+        turnR.moveX = 1.0f; // right turn
+        for (int f = 0; f < 18; ++f) gs.update(0.02f, turnR);
+        assert(gs.turnLean > 0.05f);
+        // Right vector in world space = fwd x up = (cos(yaw), 0, -sin(yaw)) negated -> (-cos(yaw), 0, sin(yaw))
+        ra::Vec3 rightDir{-std::cos(gs.playerYaw), 0.0f, std::sin(gs.playerYaw)};
+        float leanProj = ra::dot(gs.kTorsoUpW, rightDir);
+        assert(leanProj > 0.02f);
+        assert(gs.tryToggleMount());
+        std::printf("[PASS] Inward curve lean (turnLean=%.3f, torsoRightProj=%.3f)\n", gs.turnLean, leanProj);
+    }
+
+    // 23. Winding covered cave, volcanoGlow ramp, WoW Giant scale, and jumping fish breach
+    {
+        const ra::MeshData& cm = gs.meshes.meshes[ra::MESH_CAVE_TUNNEL];
+        float caveMaxY = -1e9f;
+        for (uint32_t i = 0; i < cm.vertCount; ++i) caveMaxY = std::max(caveMaxY, cm.verts[i].py);
+        assert(caveMaxY > 18.0f);
+
+        const ra::MeshData& gm = gs.meshes.meshes[ra::MESH_GIANT_BODY];
+        float giantMaxY = -1e9f;
+        for (uint32_t i = 0; i < gm.vertCount; ++i) giantMaxY = std::max(giantMaxY, gm.verts[i].py);
+        assert(giantMaxY >= 3.4f && giantMaxY <= 4.3f);
+
+        gs.activeRealm = 0u;
+        ra::setActiveRealm(0u);
+        gs.caveFactor = 0.0f;
+        gs.playerPos = gs.world.spawnPos;
+        gs.buildRenderFrame(16.0f / 9.0f);
+        float glowSpawn = gs.renderer.uniforms.volcanoGlow;
+        gs.playerPos = gs.world.volcanoPos + ra::Vec3{45.0f, 0, 0};
+        gs.buildRenderFrame(16.0f / 9.0f);
+        float glowNear = gs.renderer.uniforms.volcanoGlow;
+        assert(glowSpawn < 0.05f && glowNear > 0.5f);
+
+        // Stand beside river until a fish breaches!
+        float rz = 20.0f;
+        float rx = ra::riverCenterX(rz) + 6.0f;
+        gs.playerPos = {rx, ra::terrainHeight(rx, rz), rz};
+        bool sawFish = false;
+        for (int f = 0; f < 400 && !sawFish; ++f) {
+            gs.update(0.04f, empty);
+            for (int k = 0; k < ra::GameState::MAX_FISH; ++k) {
+                if (gs.fish[k].active && gs.fish[k].peakH > 0.8f) { sawFish = true; break; }
+            }
+        }
+        assert(sawFish);
+        std::printf("[PASS] Cave height=%.1fm, WoW Giant=%.2fm, volcanoGlow=%.2f->%.2f, jumping fish breached\n",
+            caveMaxY, giantMaxY, glowSpawn, glowNear);
+    }
+
+    std::printf("\nALL 23 TESTS PASSED!\n");
     return 0;
 }

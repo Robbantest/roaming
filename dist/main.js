@@ -462,9 +462,14 @@ async function boot() {
     const pEl = $('prompt');
     pEl.classList.toggle('hidden', promptKind === 0 || !promptText || bagOpen || modalOpen);
     if (promptKind > 0) {
-      $('prompt-key').textContent = promptKind === 4 ? prettyKey(input.bindings.mount.key) : (promptKind === 5 ? prettyKey(input.bindings.useTool.key) : prettyKey(input.bindings.interact.key));
+      $('prompt-key').textContent = promptKind === 4 ? prettyKey(input.bindings.mount.key)
+        : (promptKind === 5 ? prettyKey(input.bindings.useTool.key)
+        : (promptKind === 9 ? prettyKey(input.bindings.soothe.key)
+        : prettyKey(input.bindings.interact.key)));
       $('prompt-text').textContent = promptText;
     }
+    const tameKey = $('tame-key');
+    if (tameKey) tameKey.textContent = prettyKey(input.bindings.soothe.key);
 
     syncOverlays();
   };
@@ -476,14 +481,14 @@ async function boot() {
     const qScale = quality === 0 ? 0.72 : (quality === 1 ? 0.90 : Math.min(window.devicePixelRatio || 1, 1.25));
     const aspect = gpu.resize(window.innerWidth, window.innerHeight, qScale);
 
-    const inState = (bagOpen || modalOpen) ? { moveX:0, moveZ:0, lookDX:0, lookDY:0, zoomDelta:0, jump:0, sprint:0, interact:0, useTool:0, mount:0, cycleTool:0, sneak:0, whistle:0 } : input.sample(dt);
+    const inState = (bagOpen || modalOpen) ? { moveX:0, moveZ:0, lookDX:0, lookDY:0, zoomDelta:0, jump:0, sprint:0, interact:0, useTool:0, mount:0, cycleTool:0, sneak:0, whistle:0, soothe:0 } : input.sample(dt);
 
     wasm.game_set_input(
       inState.moveX, inState.moveZ, inState.lookDX, inState.lookDY, inState.zoomDelta,
       inState.jump, inState.sprint, inState.interact, inState.useTool, inState.mount, inState.cycleTool
     );
     if (wasm.game_set_extra_input) {
-      wasm.game_set_extra_input(inState.sneak, inState.whistle);
+      wasm.game_set_extra_input(inState.sneak, inState.whistle, inState.soothe);
     }
     wasm.game_update(dt);
     wasm.game_render(aspect);

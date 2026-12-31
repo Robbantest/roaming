@@ -119,6 +119,7 @@ uniform float uTime;
 uniform float uQuality;
 uniform float uRealmBlend;
 uniform float uCaveFactor;
+uniform float uVolcanoGlow;
 
 out vec4 fragColor;
 
@@ -175,8 +176,55 @@ void main() {
 
     vec3 baseCol = vColor;
     float micro = noise2(vWorldPos.xz * 0.65);
+    float rimScale = (mat > 0.5 && mat < 8.5) ? 1.0 : 0.0;
 
-    if (mat < 0.5) {
+    if (mat > 8.5) {
+        // Seamless meadow-to-cliff transition blended by noise-perturbed rock weight
+        float rockT = clamp(mat - 9.0, 0.0, 1.0);
+        float edgeNoise = (noise2(vWorldPos.xz * 0.24) - 0.5) * 0.24;
+        float blend = smoothstep(0.10, 0.88, rockT + edgeNoise);
+
+        // Meadow shading
+        float stroke = noise2(vec2(vWorldPos.x * 0.28 + vWorldPos.z * 0.14, vWorldPos.z * 0.85));
+        float macro = noise2(vWorldPos.xz * 0.045);
+        float brush = noise2(vec2(vWorldPos.x * 1.4, vWorldPos.z * 0.45));
+        float blades = noise2(vec2(vWorldPos.x * 3.4 + sin(vWorldPos.z * 0.9) * 0.5, vWorldPos.z * 4.2));
+        vec3 mCol = vColor * (0.86 + 0.22 * micro) * (0.93 + 0.14 * brush) * (0.94 + 0.14 * blades);
+        float isTrail = smoothstep(0.02, 0.16, vColor.r - vColor.g * mix(0.88, 1.08, uRealmBlend)) * (1.0 - blend);
+        vec3 warmPatch = mix(vec3(1.24, 1.14, 0.76), vec3(1.28, 0.92, 0.64), uRealmBlend);
+        mCol = mix(mCol, mCol * warmPatch, smoothstep(0.38, 0.76, macro) * 0.48);
+        vec2 wDir = vec2(0.75, 0.66);
+        float gWave = 0.55 + 0.45 * sin(dot(vWorldPos.xz, wDir) * 0.095 - uTime * 1.45);
+        mCol += mix(vec3(0.04, 0.05, 0.01), vec3(0.06, 0.03, 0.01), uRealmBlend) * smoothstep(0.60, 1.0, gWave) * (1.0 - isTrail);
+        mCol *= (0.93 + 0.14 * stroke);
+        vec3 mN = normalize(N + vec3((micro - 0.5) * 0.18, 0.0, (stroke - 0.5) * 0.18));
+        if (isTrail > 0.01) {
+            float grit = noise2(vWorldPos.xz * 3.8);
+            float pebble = noise2(vWorldPos.xz * 9.5 + vec2(3.1, 7.4));
+            float rut = noise2(vec2(vWorldPos.x * 0.65, vWorldPos.z * 2.2));
+            vec3 trailCol = mCol * vec3(1.08, 0.98, 0.82) * (0.76 + 0.34 * grit + 0.20 * pebble);
+            mCol = mix(mCol, trailCol, isTrail);
+            mN = normalize(mN + vec3((grit - 0.5) * 0.28 * isTrail, 0.0, (rut - 0.5) * 0.24 * isTrail));
+        }
+
+        // Cliff shading
+        float strata = noise2(vec2(vWorldPos.y * 1.15, vWorldPos.x * 0.18 + vWorldPos.z * 0.18));
+        float strata2 = noise2(vec2(vWorldPos.y * 2.8 + strata * 2.0, vWorldPos.x * 0.42 - vWorldPos.z * 0.35));
+        float band = sin(vWorldPos.y * 2.0 + strata * 3.6) * 0.5 + 0.5;
+        vec3 warmCliff = mix(vec3(0.76, 0.56, 0.44), vec3(0.88, 0.44, 0.18), uRealmBlend);
+        vec3 coolCliff = mix(vec3(0.20, 0.36, 0.54), vec3(0.42, 0.14, 0.14), uRealmBlend);
+        float sunFace = smoothstep(-0.25, 0.45, dot(N, L));
+        vec3 rockPal = mix(coolCliff, warmCliff, sunFace * 0.68 + band * 0.25);
+        vec3 rCol = mix(vColor * (0.72 + 0.42 * strata2), rockPal * (0.82 + 0.30 * band), 0.58);
+        vec3 rN = normalize(N + vec3((strata - 0.5) * 0.38, (strata2 - 0.5) * 0.46, (strata2 - 0.5) * 0.34));
+        float moss = smoothstep(0.56, 0.82, vNormal.y) * smoothstep(2.0, 14.0, vWorldPos.y + 4.0) * (1.0 - smoothstep(46.0, 62.0, vWorldPos.y));
+        vec3 mossCol = mix(vec3(0.20, 0.48, 0.15), vec3(0.62, 0.32, 0.10), uRealmBlend);
+        rCol = mix(rCol, mossCol, moss * 0.65);
+
+        baseCol = mix(mCol, rCol, blend);
+        N = normalize(mix(mN, rN, blend));
+        rimScale = blend * 0.35;
+    } else if (mat < 0.5) {
         // Painterly wind-swept meadow strokes synchronized with 3D Gladiator grass waves!
         float stroke = noise2(vec2(vWorldPos.x * 0.28 + vWorldPos.z * 0.14, vWorldPos.z * 0.85));
         float macro = noise2(vWorldPos.xz * 0.045);
@@ -254,24 +302,24 @@ void main() {
     float cloudBand = smoothstep(0.32, 0.68, cloud);
     sunAmt *= mix(0.28, 1.18, cloudBand);
 
-    float outdoor = 1.0 - uCaveFactor * 0.84;
+    float outdoor = 1.0 - uCaveFactor * 0.96;
     vec3 sunCol = mix(vec3(1.44, 1.12, 0.64), vec3(1.52, 0.86, 0.42), uRealmBlend);
     vec3 skyShadow = mix(vec3(0.08, 0.18, 0.36), vec3(0.26, 0.12, 0.18), uRealmBlend);
     vec3 skyTop = mix(vec3(0.36, 0.66, 0.88), vec3(0.86, 0.48, 0.24), uRealmBlend);
     vec3 bounceCol = mix(vec3(0.16, 0.28, 0.12), vec3(0.34, 0.16, 0.06), uRealmBlend);
     vec3 hemi = mix(bounceCol, mix(skyShadow, skyTop, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)), 0.80);
 
-    vec3 lit = baseCol * (hemi * 0.44 * ao * mix(1.0, 0.42, uCaveFactor) + sunCol * sunAmt * 1.08 * outdoor);
-    // Cozy warm amber torch glow inside Tvillinggrottan tunnel!
+    vec3 lit = baseCol * (hemi * 0.44 * ao * mix(1.0, 0.16, uCaveFactor) + sunCol * sunAmt * 1.08 * outdoor);
+    // Moody dim mystical glow inside winding Tvillinggrottan cavern
     if (uCaveFactor > 0.05) {
-        lit += baseCol * vec3(0.34, 0.16, 0.06) * uCaveFactor * (0.65 + 0.35 * sin(vWorldPos.x * 0.72 + uTime * 3.0));
+        lit += baseCol * vec3(0.16, 0.14, 0.18) * uCaveFactor * (0.55 + 0.30 * sin(vWorldPos.x * 0.52 + uTime * 2.1));
     }
 
     // Crisp rim light separating knight, horses, giants, trees & cliffs
     float rim = pow(1.0 - max(dot(N, V), 0.0), 2.5);
     float sunRim = smoothstep(-0.15, 0.65, dot(-V, L)) * 0.60 + 0.40;
-    if (mat > 0.5 && mat < 8.5) {
-        lit += mix(skyTop, sunCol, 0.66) * rim * sunRim * 0.40 * ao * outdoor;
+    if (rimScale > 0.001) {
+        lit += mix(skyTop, sunCol, 0.66) * rim * sunRim * 0.40 * ao * outdoor * rimScale;
     }
 
     // Foliage backlit golden translucency
@@ -310,7 +358,13 @@ void main() {
         lit += vec3(0.88, 0.78, 0.34) * shimmer * (0.28 + 0.35 * pulse);
     }
 
-    // Atmospheric perspective tinted to Gröna dalen (cerulean-gold) or Glöddalen (amber-crimson)
+    // Growing crimson atmospheric bounce light when approaching the volcano
+    if (uVolcanoGlow > 0.01) {
+        float vPulse = 0.78 + 0.22 * sin(uTime * 2.4 + vWorldPos.x * 0.04);
+        lit += baseCol * vec3(0.48, 0.11, 0.03) * uVolcanoGlow * vPulse * 0.44;
+    }
+
+    // Atmospheric perspective tinted to Gröna dalen (cerulean-gold), Glöddalen (amber-crimson), or volcano heat
     float fogDist = smoothstep(105.0, 490.0, dist);
     fogDist = pow(fogDist, 1.25);
     float heightMist = exp(-max(0.0, vWorldPos.y - 7.0) * 0.075) * smoothstep(75.0, 260.0, dist);
@@ -320,6 +374,7 @@ void main() {
     vec3 mistCool = mix(vec3(0.36, 0.66, 0.86), vec3(0.76, 0.38, 0.24), uRealmBlend);
     vec3 mistWarm = mix(vec3(1.12, 0.86, 0.56), vec3(1.18, 0.64, 0.28), uRealmBlend);
     vec3 fogCol = mix(mistCool, mistWarm, pow(sunView, 2.0) * 0.65);
+    fogCol = mix(fogCol, vec3(0.82, 0.22, 0.10), uVolcanoGlow * 0.46);
     lit = mix(lit, fogCol, fog);
 
     fragColor = vec4(lit, 1.0);
@@ -582,9 +637,13 @@ void main() {
     } else if (vMeta.x > 1.5) {
         float scroll1 = noise2(vec2(vMeta.y * 8.0, vMeta.z * 14.0 - uTime * 3.8));
         float scroll2 = noise2(vec2(vMeta.y * 16.0 + 3.0, vMeta.z * 26.0 - uTime * 6.2));
-        float streak = smoothstep(0.25, 0.82, scroll1 * 0.65 + scroll2 * 0.55);
-        col = mix(mix(vec3(0.28, 0.72, 0.88), vec3(0.86, 0.64, 0.34), uRealmBlend), vec3(0.95, 0.99, 1.0), streak);
-        alpha = mix(0.75, 0.96, streak);
+        float streak = smoothstep(0.24, 0.82, scroll1 * 0.65 + scroll2 * 0.55);
+        float lipFoam = 1.0 - smoothstep(0.0, 0.14, vMeta.z);
+        float baseFoam = smoothstep(0.76, 1.0, vMeta.z);
+        float froth = clamp(max(streak, max(lipFoam * 0.90, baseFoam * 0.96)), 0.0, 1.0);
+        vec3 baseWater = mix(vec3(0.26, 0.70, 0.86), vec3(0.86, 0.64, 0.34), uRealmBlend);
+        col = mix(baseWater, vec3(0.95, 0.99, 1.0), froth);
+        alpha = clamp(mix(0.74, 0.98, froth) + baseFoam * 0.08, 0.0, 0.99);
     } else {
         float flow = vMeta.x > 0.5 ? 2.4 : 0.75;
         float r1 = noise2(vWorldPos.xz * 0.42 + vec2(0.0, -uTime * flow));
@@ -629,6 +688,7 @@ uniform vec3 uSunDir;
 uniform float uTime;
 uniform float uRealmBlend;
 uniform float uCaveFactor;
+uniform float uVolcanoGlow;
 
 out vec4 fragColor;
 
@@ -693,7 +753,11 @@ void main() {
         col = mix(col, cloudCol, mask * 0.86);
     }
 
-    col *= mix(1.0, 0.08, uCaveFactor);
+    if (uVolcanoGlow > 0.01) {
+        col += vec3(0.92, 0.22, 0.08) * uVolcanoGlow * (1.0 - elev * 0.65) * 0.42;
+    }
+
+    col *= mix(1.0, 0.05, uCaveFactor);
     fragColor = vec4(col, 1.0);
 }
 )GLSL";
@@ -755,6 +819,8 @@ uniform float uQuality;
 uniform vec4 uSunScreen;
 uniform float uRealmBlend;
 uniform float uCaveFactor;
+uniform float uVolcanoGlow;
+uniform float uTime;
 
 out vec4 fragColor;
 
@@ -857,10 +923,17 @@ void main() {
     float luma = dot(col, vec3(0.299, 0.587, 0.114));
     col = mix(vec3(luma), col, 1.24);
 
-    // Subtle cozy vignette framing sunbeams & dark shadows
+    // Growing red atmospheric shimmer & pulsing warm vignette near the volcano
     vec2 q = vUv - 0.5;
-    float vig = 1.0 - dot(q, q) * mix(0.36, 0.62, uCaveFactor);
-    col *= clamp(vig, 0.64, 1.0);
+    if (uVolcanoGlow > 0.01) {
+        float shimmerWave = 0.5 + 0.5 * sin(vUv.y * 22.0 - uTime * 3.2);
+        float edgeGlow = clamp(dot(q, q) * 2.2, 0.0, 1.0);
+        col += vec3(0.32, 0.07, 0.02) * uVolcanoGlow * (0.28 + 0.34 * shimmerWave + 0.55 * edgeGlow);
+    }
+
+    // Subtle cozy vignette framing sunbeams, darker and moodier inside cave
+    float vig = 1.0 - dot(q, q) * mix(0.36, 0.78, uCaveFactor);
+    col *= clamp(vig, mix(0.64, 0.28, uCaveFactor), 1.0);
 
     // Morning wake-up / realm transition fade
     col *= clamp(uWakeFade, 0.0, 1.0);

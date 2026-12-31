@@ -13,7 +13,7 @@ static constexpr float CUT_WORLD_SPAN = 512.0f; // [-256, +256] dense playable c
 static constexpr float CUT_CELL_SIZE = CUT_WORLD_SPAN / CUT_GRID_RES; // 2.0m
 
 static constexpr int MAX_DISCOVERY_ZONES = 16;
-static constexpr int MAX_BUILDINGS = 170;
+static constexpr int MAX_BUILDINGS = 200;
 static constexpr int MAX_WELLS = 8;
 static constexpr int MAX_TREES = 520;
 static constexpr int MAX_ROCKS = 320;
@@ -72,7 +72,9 @@ enum BuildingKind : uint8_t {
     BLD_ANCIENT_TOWER,
     BLD_ANCIENT_RELIC,
     BLD_BUSH,
-    BLD_CAVE_TUNNEL
+    BLD_CAVE_TUNNEL,
+    BLD_TROLL_COTTAGE,
+    BLD_GLACIER_SPIRE
 };
 
 enum TreeKind : uint8_t {
@@ -300,7 +302,12 @@ float trailMask(float x, float z);
 bool  everestTrailEval(float x, float z, float& outDist, float& outY);
 float volcanoMaskAt(float x, float z);
 float grassDensityAt(float x, float z);
+float grassHeightScaleAt(float x, float z);
 bool  isGrassAllowed(float x, float z);
+float caveLocalZ(float lx);
+void  getUpdraftSite(uint32_t realm, int idx, float& outX, float& outZ);
+float bridgeDeckHeightAt(const WorldData& world, float x, float z);
+float rockTopHeightAt(const WorldData& world, float x, float z, float curY);
 float getCutFactor(const WorldData& world, float x, float z);
 void  cutGrassCone(WorldData& world, const Vec3& origin, const Vec3& forward, float radius, float cosHalfAngle, uint32_t& outCutCells);
 

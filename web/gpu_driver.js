@@ -75,13 +75,13 @@ export class GpuDriver {
     };
     this.uShadowStatic = getU(this.progShadowStatic, ['uLightVP']);
     this.uShadowInst = getU(this.progShadowInst, ['uLightVP']);
-    this.uWorldStatic = getU(this.progWorldStatic, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor']);
-    this.uWorldInst = getU(this.progWorldInst, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor']);
+    this.uWorldStatic = getU(this.progWorldStatic, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow']);
+    this.uWorldInst = getU(this.progWorldInst, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow']);
     this.uGrass = getU(this.progGrass, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uPlayerPos', 'uTime', 'uRealmBlend', 'uCaveFactor']);
     this.uWater = getU(this.progWater, ['uViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor']);
-    this.uSky = getU(this.progSky, ['uInvViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor']);
+    this.uSky = getU(this.progSky, ['uInvViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow']);
     this.uParticle = getU(this.progParticle, ['uViewProj', 'uCamRight', 'uCamUp']);
-    this.uPost = getU(this.progPost, ['uScene', 'uDepth', 'uTexelSize', 'uWakeFade', 'uQuality', 'uSunScreen', 'uRealmBlend', 'uCaveFactor']);
+    this.uPost = getU(this.progPost, ['uScene', 'uDepth', 'uTexelSize', 'uWakeFade', 'uQuality', 'uSunScreen', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uTime']);
   }
 
   _initBuffers() {
@@ -310,6 +310,7 @@ export class GpuDriver {
     const sunScreen = uF.subarray(72, 76);
     const realmBlend = uF[76];
     const caveFactor = uF[77];
+    const volcanoGlow = uF[78];
 
     const terrainCount = this.wasm.get_terrain_draw_count();
     const terrainDraws = new Uint32Array(mem, this.wasm.get_terrain_draws_ptr(), terrainCount);
@@ -391,6 +392,7 @@ export class GpuDriver {
     gl.uniform1f(this.uSky.uTime, time);
     gl.uniform1f(this.uSky.uRealmBlend, realmBlend);
     gl.uniform1f(this.uSky.uCaveFactor, caveFactor);
+    gl.uniform1f(this.uSky.uVolcanoGlow, volcanoGlow);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -411,6 +413,7 @@ export class GpuDriver {
     gl.uniform1f(this.uWorldStatic.uQuality, quality);
     gl.uniform1f(this.uWorldStatic.uRealmBlend, realmBlend);
     gl.uniform1f(this.uWorldStatic.uCaveFactor, caveFactor);
+    gl.uniform1f(this.uWorldStatic.uVolcanoGlow, volcanoGlow);
 
     for (let i = 0; i < terrainCount; ++i) {
       const m = this.meshes[terrainDraws[i]];
@@ -430,6 +433,7 @@ export class GpuDriver {
     gl.uniform1f(this.uWorldInst.uQuality, quality);
     gl.uniform1f(this.uWorldInst.uRealmBlend, realmBlend);
     gl.uniform1f(this.uWorldInst.uCaveFactor, caveFactor);
+    gl.uniform1f(this.uWorldInst.uVolcanoGlow, volcanoGlow);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
 
     for (let b = 0; b < batchCount; ++b) {
@@ -517,6 +521,8 @@ export class GpuDriver {
     gl.uniform4fv(this.uPost.uSunScreen, sunScreen);
     gl.uniform1f(this.uPost.uRealmBlend, realmBlend);
     gl.uniform1f(this.uPost.uCaveFactor, caveFactor);
+    gl.uniform1f(this.uPost.uVolcanoGlow, volcanoGlow);
+    gl.uniform1f(this.uPost.uTime, time);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.activeTexture(gl.TEXTURE1);

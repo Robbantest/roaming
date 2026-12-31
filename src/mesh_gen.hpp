@@ -105,7 +105,15 @@ enum MeshId : uint16_t {
     MESH_CAVE_TUNNEL = 131,
     MESH_GLIDER = 132,
 
-    MESH_COUNT = 133
+    // 21-point overhaul additions (keep IDs 0..132 stable)
+    MESH_TROLL_COTTAGE = 133,
+    MESH_GLACIER_SPIRE = 134,
+    MESH_FISH = 135,
+    MESH_HORSE_BODY_PINTO = 136,
+    MESH_WOLF_HEAD = 137,
+    MESH_BEAR_HEAD = 138,
+
+    MESH_COUNT = 139
 };
 
 struct MeshData {

@@ -78,6 +78,37 @@ inline float gaussianHill(float x, float z, float cx, float cz, float rx, float 
     return height * m_expf(-d2);
 }
 
+static void applyBridgeApproach(float x, float z, float& h, float brX, float brZ, float brYaw, float halfSpan, float deckEndY) {
+    float dx = x - brX;
+    float dz = z - brZ;
+    float ca, sa; m_sincosf(-brYaw, sa, ca);
+    float lx = dx * ca - dz * sa;
+    float lz = dx * sa + dz * ca;
+    float alx = m_fabsf(lx);
+    float alz = m_fabsf(lz);
+    if (alx > halfSpan - 1.5f && alx < halfSpan + 16.0f && alz < 12.0f) {
+        float tx = m_smoothstep(halfSpan - 1.5f, halfSpan + 0.3f, alx) * (1.0f - m_smoothstep(halfSpan + 5.5f, halfSpan + 16.0f, alx));
+        float tz = 1.0f - m_smoothstep(3.4f, 11.5f, alz);
+        h = m_lerp(h, deckEndY, tx * tz);
+    }
+}
+
+static void applyUpdraftPad(float x, float z, float& h, uint32_t realm) {
+    for (int i = 0; i < 3; ++i) {
+        float ux = 0.0f, uz = 0.0f;
+        getUpdraftSite(realm, i, ux, uz);
+        float dx = x - ux;
+        float dz = z - uz;
+        float d = m_sqrtf(dx * dx + dz * dz);
+        if (d < 19.0f) {
+            float targetY = (realm == 1u) ? (i == 0 ? 14.5f : (i == 1 ? 15.2f : 12.8f))
+                                          : (i == 0 ? 14.2f : (i == 1 ? 14.8f : 13.4f));
+            float t = 1.0f - m_smoothstep(9.0f, 19.0f, d);
+            h = m_lerp(h, targetY, t);
+        }
+    }
+}
+
 } // namespace
 
 void setActiveRealm(uint32_t realm) {
@@ -88,13 +119,28 @@ uint32_t getActiveRealm() {
     return g_activeRealm;
 }
 
+float caveLocalZ(float lx) {
+    float u = m_clampf(lx / 24.0f, -1.0f, 1.0f);
+    float e = 1.0f - u * u;
+    return 3.6f * m_sinf(u * PI) * e + 1.4f * m_sinf(u * TWO_PI) * e * e;
+}
+
+void getUpdraftSite(uint32_t realm, int idx, float& outX, float& outZ) {
+    static const float kR0[3][2] = { {-62.0f, 12.0f}, {58.0f, -108.0f}, {18.0f, 108.0f} };
+    static const float kR1[3][2] = { { 82.0f,-42.0f}, {-16.0f, -52.0f}, {-68.0f, 88.0f} };
+    int i = m_clampi(idx, 0, 2);
+    const float (*tbl)[2] = (realm == 1u) ? kR1 : kR0;
+    outX = tbl[i][0];
+    outZ = tbl[i][1];
+}
+
 float volcanoMaskAt(float x, float z) {
     if (g_activeRealm != 0u) return 0.0f;
     float dx = x + 312.0f;
     float dz = z + 52.0f;
     float dv = m_sqrtf(dx * dx + dz * dz);
-    float radial = 1.0f - m_smoothstep(26.0f, 64.0f, dv);
-    float northGate = m_smoothstep(-22.0f, -32.0f, z);
+    float radial = 1.0f - m_smoothstep(30.0f, 74.0f, dv);
+    float northGate = m_smoothstep(-20.0f, -32.0f, z);
     return radial * northGate;
 }
 
@@ -157,32 +203,37 @@ bool isInRiver(float x, float z, float& outWaterY, float& outBankDist) {
 }
 
 static float terrainHeightR1(float x, float z) {
-    // Full-size crimson & gold highland mesa world ("Glöddalen")
-    float n1 = fbm2(x * 0.0062f - 18.4f, z * 0.0062f + 9.1f, 4);
-    float n2 = fbm2(x * 0.022f + 5.3f, z * 0.022f - 11.7f, 3);
-    float h = 9.0f + n1 * 11.0f + (n2 - 0.5f) * 3.5f;
+    // Low-frequency domain warp for unpredictable organic ridges and rolling hills
+    float wx = x + (fbm2(x * 0.0085f + 3.1f, z * 0.0085f - 5.4f, 2) - 0.5f) * 32.0f;
+    float wz = z + (fbm2(x * 0.0085f - 9.2f, z * 0.0085f + 2.7f, 2) - 0.5f) * 32.0f;
+
+    // Full-size crimson & gold highland mesa world ("Glöddalen") with richer rolling hills
+    float n1 = fbm2(wx * 0.0062f - 18.4f, wz * 0.0062f + 9.1f, 4);
+    float n2 = fbm2(wx * 0.017f + 5.3f, wz * 0.017f - 11.7f, 3);
+    float n3 = fbm2(x * 0.036f - 2.1f, z * 0.036f + 6.4f, 2);
+    float h = 9.0f + n1 * 11.5f + (n2 - 0.5f) * 6.0f + (n3 - 0.5f) * 1.5f;
 
     // Dramatic stepped golden mesas and crimson canyon bluffs
-    h += gaussianHill(x, z,  95.0f,  -10.0f, 46.0f, 38.0f, 5.2f);
-    h += gaussianHill(x, z, -48.0f,   28.0f, 38.0f, 34.0f, 8.2f);
-    h += gaussianHill(x, z, -162.0f,  18.0f, 42.0f, 36.0f, 12.5f);
-    h += gaussianHill(x, z, -85.0f,  -95.0f, 44.0f, 40.0f, 8.0f);
-    h += gaussianHill(x, z,  148.0f, 112.0f, 40.0f, 36.0f, 9.5f);
-    h += gaussianHill(x, z, -238.0f,-110.0f, 56.0f, 48.0f, 34.0f);
-    h += gaussianHill(x, z,  185.0f, 175.0f, 52.0f, 44.0f, 22.0f);
+    h += gaussianHill(wx, wz,  95.0f,  -10.0f, 46.0f, 38.0f, 5.2f);
+    h += gaussianHill(wx, wz, -48.0f,   28.0f, 38.0f, 34.0f, 8.2f);
+    h += gaussianHill(wx, wz, -162.0f,  18.0f, 42.0f, 36.0f, 12.5f);
+    h += gaussianHill(wx, wz, -85.0f,  -95.0f, 44.0f, 40.0f, 8.0f);
+    h += gaussianHill(wx, wz,  148.0f, 112.0f, 40.0f, 36.0f, 9.5f);
+    h += gaussianHill(wx, wz, -238.0f,-110.0f, 56.0f, 48.0f, 30.0f);
+    h += gaussianHill(wx, wz,  185.0f, 175.0f, 52.0f, 44.0f, 20.0f);
 
-    // Mountain ring enclosing Glöddalen
+    // Mountain ring enclosing Glöddalen (moderate organic height)
     float mMask = baseMountainMask(x, z);
     if (mMask > 0.001f) {
-        float ridge = ridgeNoise2(x * 0.0080f - 5.1f, z * 0.0080f + 4.7f, 4);
-        float detail = fbm2(x * 0.026f + 1.9f, z * 0.026f, 3);
-        h += mMask * (20.0f + ridge * 56.0f + detail * 12.0f);
+        float ridge = ridgeNoise2(wx * 0.0080f - 5.1f, wz * 0.0080f + 4.7f, 4);
+        float detail = fbm2(wx * 0.026f + 1.9f, wz * 0.026f, 3);
+        h += mMask * (16.0f + ridge * 46.0f + detail * 10.0f);
     }
 
     // Stepped red-rock mesa terraces across mid-elevation cliffs
-    if (h > 19.0f && h < 62.0f) {
-        float terrace = m_sinf(h * 0.62f) * 0.95f;
-        h += terrace * m_smoothstep(19.0f, 28.0f, h) * (1.0f - m_smoothstep(52.0f, 62.0f, h));
+    if (h > 19.0f && h < 58.0f) {
+        float terrace = m_sinf(h * 0.62f) * 0.90f;
+        h += terrace * m_smoothstep(19.0f, 28.0f, h) * (1.0f - m_smoothstep(48.0f, 58.0f, h));
     }
 
     // Waterfall cliff wall north-west of Gyllenfallet
@@ -213,7 +264,7 @@ static float terrainHeightR1(float x, float z) {
         h = m_lerp(h, target, t * 0.95f);
     }
 
-    // Blend Realm 1 flat pads
+    // Blend Realm 1 flat pads & open updraft meadows
     for (int i = 0; i < kFlatSiteCountR1; ++i) {
         const FlatSite& fs = kFlatSitesR1[i];
         float dx = x - fs.x;
@@ -224,25 +275,35 @@ static float terrainHeightR1(float x, float z) {
             h = m_lerp(h, fs.targetY, t);
         }
     }
+    applyUpdraftPad(x, z, h, 1u);
 
-    // Dramatic eastern mountain peaks flanking the return cave pass!
-    h += gaussianHill(x, z, 316.0f, -66.0f, 46.0f, 34.0f, 54.0f);
-    h += gaussianHill(x, z, 316.0f,  18.0f, 46.0f, 34.0f, 58.0f);
+    // Level bank approaches for Bärnstensfloden stone bridge
+    {
+        float brZ = 56.0f;
+        float brX = riverCenterX(brZ);
+        float deckEndY = riverWaterHeight(brZ) + 2.35f;
+        applyBridgeApproach(x, z, h, brX, brZ, -0.12f, 10.125f, deckEndY);
+    }
 
-    // Walkable descending return cave ramp along x in [280 .. 334], |z + 24| < 12
+    // Dramatic eastern mountain peaks flanking and arching over the return cave!
+    h += gaussianHill(x, z, 312.0f, -56.0f, 44.0f, 34.0f, 52.0f);
+    h += gaussianHill(x, z, 312.0f,  10.0f, 44.0f, 34.0f, 56.0f);
+
+    // Walkable winding return cave floor along x in [272 .. 336] centered on z = -24 + caveLocalZ(x - 308)
     if (x > 268.0f && x < 344.0f) {
-        float dzCave = m_fabsf(z + 24.0f);
-        if (dzCave < 16.0f) {
+        float lx = x - 308.0f;
+        float dzCave = m_fabsf(z - (-24.0f + caveLocalZ(lx)));
+        if (dzCave < 14.0f) {
             float mx = m_smoothstep(268.0f, 284.0f, x) * (1.0f - m_smoothstep(328.0f, 344.0f, x));
-            float mz = 1.0f - m_smoothstep(6.0f, 16.0f, dzCave);
-            float rampY = m_lerp(12.2f, 8.6f, m_smoothstep(280.0f, 326.0f, x));
-            h = m_lerp(h, rampY, mx * mz * 0.98f);
+            float mz = 1.0f - m_smoothstep(5.4f, 14.0f, dzCave);
+            float floorY = 10.6f;
+            h = m_lerp(h, floorY, mx * mz * 0.99f);
         }
     }
 
     float edgeDist = m_maxf(m_fabsf(x), m_fabsf(z));
     if (edgeDist > 400.0f) {
-        h += m_smoothstep(400.0f, 475.0f, edgeDist) * 28.0f;
+        h += m_smoothstep(400.0f, 475.0f, edgeDist) * 24.0f;
     }
     return h;
 }
@@ -250,72 +311,82 @@ static float terrainHeightR1(float x, float z) {
 float terrainHeight(float x, float z) {
     if (g_activeRealm == 1u) return terrainHeightR1(x, z);
 
-    // Rolling emerald valley base
-    float n1 = fbm2(x * 0.0065f + 12.1f, z * 0.0065f - 4.3f, 4);
-    float n2 = fbm2(x * 0.021f - 7.7f, z * 0.021f + 19.2f, 3);
-    float h = 8.5f + n1 * 9.5f + (n2 - 0.5f) * 3.0f;
+    // Low-frequency domain warp for unpredictable organic hills, valleys & mountain ridges
+    float wx = x + (fbm2(x * 0.0085f + 3.1f, z * 0.0085f - 5.4f, 2) - 0.5f) * 32.0f;
+    float wz = z + (fbm2(x * 0.0085f - 9.2f, z * 0.0085f + 2.7f, 2) - 0.5f) * 32.0f;
 
-    // Solängskullen hero hilltop in the middle of the meadow
+    // More rolling emerald hills ("mer kuperat") without making normal peaks overly tall
+    float n1 = fbm2(wx * 0.0065f + 12.1f, wz * 0.0065f - 4.3f, 4);
+    float n2 = fbm2(wx * 0.017f - 7.7f, wz * 0.017f + 19.2f, 3);
+    float n3 = fbm2(x * 0.036f + 4.3f, z * 0.036f - 8.1f, 2);
+    float h = 8.5f + n1 * 11.2f + (n2 - 0.5f) * 6.4f + (n3 - 0.5f) * 1.6f;
+
+    // Solängskullen hero hilltop & soft organic valley knolls
     h += gaussianHill(x, z, 0.0f, 0.0f, 34.0f, 30.0f, 6.2f);
-    h += gaussianHill(x, z, -42.0f, 48.0f, 28.0f, 26.0f, 5.0f);
-    h += gaussianHill(x, z, -82.0f, -15.0f, 40.0f, 35.0f, 6.5f);
-    h += gaussianHill(x, z, 96.0f, -135.0f, 50.0f, 44.0f, 5.5f);
-    h += gaussianHill(x, z, -125.0f, -95.0f, 42.0f, 38.0f, 7.2f);
-    h += gaussianHill(x, z, 156.0f, -224.0f, 44.0f, 38.0f, 18.0f);
-    h += gaussianHill(x, z, 245.0f, -238.0f, 55.0f, 52.0f, 32.0f);
+    h += gaussianHill(wx, wz, -42.0f, 48.0f, 28.0f, 26.0f, 5.2f);
+    h += gaussianHill(wx, wz, -82.0f, -15.0f, 40.0f, 35.0f, 6.5f);
+    h += gaussianHill(wx, wz, 96.0f, -135.0f, 50.0f, 44.0f, 5.8f);
+    h += gaussianHill(wx, wz, -125.0f, -95.0f, 42.0f, 38.0f, 7.2f);
+    h += gaussianHill(wx, wz, 156.0f, -224.0f, 44.0f, 38.0f, 16.0f);
+    h += gaussianHill(wx, wz, 245.0f, -238.0f, 55.0f, 52.0f, 28.0f);
 
-    // Attenuate outer mountain ring behind the volcano so right peak stays ~half the height of Everest!
+    // Attenuate outer mountain ring behind the volcano so right peak stays EXACTLY half the height of Everest!
     float vMask = volcanoMaskAt(x, z);
-    float mMask = baseMountainMask(x, z) * (1.0f - vMask * 0.96f);
+    float mMask = baseMountainMask(x, z) * (1.0f - vMask * 0.98f);
     if (mMask > 0.001f) {
-        float ridge = ridgeNoise2(x * 0.0075f + 3.2f, z * 0.0075f - 8.4f, 4);
-        float detail = fbm2(x * 0.028f, z * 0.028f, 3);
-        h += mMask * (18.0f + ridge * 58.0f + detail * 10.0f);
+        float ridge = ridgeNoise2(wx * 0.0075f + 3.2f, wz * 0.0075f - 8.4f, 4);
+        float detail = fbm2(wx * 0.028f, wz * 0.028f, 3);
+        h += mMask * (15.0f + ridge * 46.0f + detail * 9.0f);
     }
 
     // Twin Peaks transformed:
-    // - Left/South (-312, +4): Towering icy/snowy Mount Everest ("Everesttoppen", ~106m)
-    // - Right/North (-312, -52): Half-height smoking caldera Volcano ("Vulkanen", ~55m rim)
+    // - Left/South (-312, +4): Towering icy/snowy Mount Everest ("Everesttoppen", 106m)
+    // - Right/North (-312, -52): Exact half-height smoking caldera Volcano ("Vulkanen", ~53m rim)
     {
-        float pVolc = gaussianHill(x, z, -312.0f, -52.0f, 52.0f, 36.0f, 19.5f);
-        float shVolc = gaussianHill(x, z, -304.0f, -92.0f, 40.0f, 34.0f, 4.5f);
-        float volcPart = (pVolc + shVolc) * (1.0f + 0.14f * ridgeNoise2(x * 0.024f, z * 0.024f, 3));
+        float vGate = m_smoothstep(-16.0f, -30.0f, z);
+        float evGate = m_smoothstep(-32.0f, -14.0f, z);
+
+        float pVolc = gaussianHill(x, z, -312.0f, -52.0f, 44.0f, 36.0f, 31.5f);
+        float shVolc = gaussianHill(x, z, -304.0f, -88.0f, 34.0f, 30.0f, 5.5f);
+        float volcPart = (pVolc + shVolc) * (1.0f + 0.10f * ridgeNoise2(wx * 0.024f, wz * 0.024f, 3)) * vGate;
         float dxV = x + 312.0f;
         float dzV = z + 52.0f;
         float dv = m_sqrtf(dxV * dxV + dzV * dzV);
         if (dv < 32.0f) {
-            float rimT = (dv - 15.0f) / 4.8f;
-            volcPart += 5.0f * m_expf(-rimT * rimT);
-            volcPart -= 13.0f * (1.0f - m_smoothstep(4.0f, 14.0f, dv));
+            float rimT = (dv - 14.5f) / 4.6f;
+            volcPart += 7.2f * m_expf(-rimT * rimT) * vGate;
+            volcPart -= 17.5f * (1.0f - m_smoothstep(4.0f, 14.0f, dv)) * vGate;
         }
 
         float pEv = gaussianHill(x, z, -312.0f, 4.0f, 52.0f, 38.0f, 104.0f);
         float shEv = gaussianHill(x, z, -306.0f, 46.0f, 42.0f, 36.0f, 44.0f);
-        float evPart = (pEv + shEv) * (1.0f + 0.22f * ridgeNoise2(x * 0.024f, z * 0.024f, 3));
+        float evPart = (pEv + shEv) * (1.0f + 0.20f * ridgeNoise2(wx * 0.024f, wz * 0.024f, 3)) * evGate;
 
         float twin = volcPart + evPart;
-        // Dramatic vertical split chasm right between the two peaks along z ≈ -24
-        float dzGap = m_fabsf(z + 24.0f);
-        float dxGap = m_fabsf(x + 312.0f);
-        if (dxGap < 70.0f && dzGap < 20.0f) {
-            float cutZ = 1.0f - m_smoothstep(4.5f, 20.0f, dzGap);
-            float cutX = 1.0f - m_smoothstep(25.0f, 70.0f, dxGap);
-            twin *= (1.0f - cutZ * cutX * 0.92f);
+        // Narrow canyon slot right along the winding cave centerline so mountains hug and cover the cavern!
+        float lxCave = x + 308.0f;
+        float czCave = -24.0f + caveLocalZ(lxCave);
+        float dzGap = m_fabsf(z - czCave);
+        float dxGap = m_fabsf(lxCave);
+        if (dxGap < 42.0f && dzGap < 12.0f) {
+            float cutZ = 1.0f - m_smoothstep(4.2f, 12.0f, dzGap);
+            float cutX = 1.0f - m_smoothstep(24.0f, 42.0f, dxGap);
+            twin *= (1.0f - cutZ * cutX * 0.90f);
         }
         h += twin;
     }
 
-    // Flanking western valley bluffs
-    h += gaussianHill(x, z, -115.0f,  66.0f, 36.0f, 28.0f, 24.0f);
-    h += gaussianHill(x, z, -135.0f, -96.0f, 38.0f, 30.0f, 22.0f);
+    // Flanking western valley bluffs (moderate organic heights)
+    h += gaussianHill(wx, wz, -115.0f,  66.0f, 36.0f, 28.0f, 19.0f);
+    h += gaussianHill(wx, wz, -135.0f, -96.0f, 38.0f, 30.0f, 17.5f);
 
-    if (h > 22.0f && h < 58.0f) {
-        float terrace = m_sinf(h * 0.55f) * 0.55f;
-        h += terrace * m_smoothstep(22.0f, 32.0f, h) * (1.0f - m_smoothstep(48.0f, 58.0f, h));
+    if (h > 22.0f && h < 54.0f) {
+        float terrace = m_sinf(h * 0.55f) * 0.50f;
+        h += terrace * m_smoothstep(22.0f, 32.0f, h) * (1.0f - m_smoothstep(44.0f, 54.0f, h));
     }
 
     h += gaussianHill(x, z, -206.0f, -198.0f, 32.0f, 28.0f, 28.0f); // Silverfallet cliff wall
-    h += gaussianHill(x, z,  248.0f,   12.0f, 34.0f, 48.0f, 26.0f); // Djupskymningsgruvan bluff
+    h += gaussianHill(x, z,  248.0f,   12.0f, 34.0f, 48.0f, 22.0f); // Djupskymningsgruvan bluff
 
     // Carve winding river channel
     float wy = 0.0f, bankDist = 100.0f;
@@ -349,7 +420,7 @@ float terrainHeight(float x, float z) {
         h = m_lerp(h, trailY, tb);
     }
 
-    // Blend flat building/landmark pads (including Everesttoppen summit launch pad)
+    // Blend flat building/landmark pads & open-field updraft meadows
     for (int i = 0; i < kFlatSiteCountR0; ++i) {
         const FlatSite& fs = kFlatSitesR0[i];
         float dx = x - fs.x;
@@ -360,21 +431,34 @@ float terrainHeight(float x, float z) {
             h = m_lerp(h, fs.targetY, t);
         }
     }
+    applyUpdraftPad(x, z, h, 0u);
 
-    // Walkable descending cave ramp between Everesttoppen & Vulkanen (Tvillinggrottan)
+    // Level bank approaches on BOTH sides of Spegelbäcken wood bridge & Trollbron stone bridge!
+    {
+        float brZ = 34.0f;
+        float brX = riverCenterX(brZ);
+        applyBridgeApproach(x, z, h, brX, brZ, 0.14f, 8.875f, riverWaterHeight(brZ) + 0.85f);
+
+        float tbZ = -218.0f;
+        float tbX = riverCenterX(tbZ);
+        applyBridgeApproach(x, z, h, tbX, tbZ, 0.14f, 10.5f, riverWaterHeight(tbZ) + 2.55f);
+    }
+
+    // Walkable winding cave floor between Everesttoppen & Vulkanen (Tvillinggrottan)
     if (x < -268.0f && x > -344.0f) {
-        float dzCave = m_fabsf(z + 24.0f);
-        if (dzCave < 16.0f) {
+        float lx = x + 308.0f;
+        float dzCave = m_fabsf(z - (-24.0f + caveLocalZ(lx)));
+        if (dzCave < 14.0f) {
             float mx = m_smoothstep(-268.0f, -284.0f, x) * (1.0f - m_smoothstep(-328.0f, -344.0f, x));
-            float mz = 1.0f - m_smoothstep(6.0f, 16.0f, dzCave);
-            float rampY = m_lerp(12.2f, 8.6f, m_smoothstep(-280.0f, -326.0f, x));
-            h = m_lerp(h, rampY, mx * mz * 0.98f);
+            float mz = 1.0f - m_smoothstep(5.4f, 14.0f, dzCave);
+            float floorY = 10.6f;
+            h = m_lerp(h, floorY, mx * mz * 0.99f);
         }
     }
 
     float edgeDist = m_maxf(m_fabsf(x), m_fabsf(z));
     if (edgeDist > 400.0f) {
-        h += m_smoothstep(400.0f, 475.0f, edgeDist) * 28.0f;
+        h += m_smoothstep(400.0f, 475.0f, edgeDist) * 24.0f;
     }
 
     return h;
@@ -386,10 +470,30 @@ float trailMask(float x, float z) {
         // Golden highway sweeping west from the Glöddalen cave exit toward Saffransslätten & Soltemplet
         if (x < 306.0f && x > -170.0f) {
             float tz = -24.0f + m_smoothstep(290.0f, 80.0f, x) * 16.0f + 12.0f * m_sinf(x * 0.018f);
+            float cavePull = m_smoothstep(245.0f, 286.0f, x);
+            tz = m_lerp(tz, -24.0f, cavePull);
             float d = m_fabsf(z - tz);
             float w = 3.4f + 0.7f * m_sinf(x * 0.06f);
             float fadeEnd = (1.0f - m_smoothstep(-140.0f, -170.0f, x)) * m_smoothstep(306.0f, 286.0f, x);
             mask = m_maxf(mask, (1.0f - m_smoothstep(w * 0.45f, w, d)) * fadeEnd);
+        }
+        // Approach trails reaching both ends of Bärnstensfloden stone bridge (z=56)
+        {
+            float brZ = 56.0f;
+            float brX = riverCenterX(brZ);
+            if (x > brX - 30.0f && x < brX + 36.0f && m_fabsf(z - brZ) < 12.0f) {
+                float d = m_fabsf(z - brZ);
+                float endFade = m_smoothstep(brX - 30.0f, brX - 20.0f, x) * (1.0f - m_smoothstep(brX + 26.0f, brX + 36.0f, x));
+                mask = m_maxf(mask, (1.0f - m_smoothstep(1.6f, 3.6f, d)) * endFade);
+            }
+            // Branch connecting main highway down to Bärnstensfloden east approach
+            float eastX = brX + 18.0f;
+            if (z > -22.0f && z < brZ + 2.0f && m_fabsf(x - eastX) < 14.0f) {
+                float t = m_clampf((z + 20.0f) / (brZ + 20.0f), 0.0f, 1.0f);
+                float bx = m_lerp(eastX + 8.0f, eastX, t);
+                float d = m_fabsf(x - bx);
+                mask = m_maxf(mask, (1.0f - m_smoothstep(1.4f, 3.2f, d)) * m_smoothstep(0.0f, 0.1f, t));
+            }
         }
         return m_clampf(mask, 0.0f, 1.0f);
     }
@@ -397,7 +501,6 @@ float trailMask(float x, float z) {
     // Main winding sunlit trail heading west from Solängskullen all the way to Tvillinggrottan entrance!
     if (x < 4.0f && x > -296.0f) {
         float tz = 14.0f * m_sinf(x * 0.022f + 0.15f) - 2.0f + m_smoothstep(-8.0f, -150.0f, x) * -18.0f;
-        // Guide smoothly into cave mouth z = -24
         float cavePull = m_smoothstep(-235.0f, -284.0f, x);
         tz = m_lerp(tz, -24.0f, cavePull);
         float d = m_fabsf(z - tz);
@@ -411,6 +514,33 @@ float trailMask(float x, float z) {
         float bx = m_lerp(-18.0f, -52.0f, t) + m_sinf(t * PI) * 8.0f;
         float d = m_fabsf(x - bx);
         mask = m_maxf(mask, (1.0f - m_smoothstep(1.2f, 2.8f, d)) * m_smoothstep(0.0f, 0.12f, t) * (1.0f - m_smoothstep(0.88f, 1.0f, t)));
+    }
+    // Approach trails on BOTH sides of Spegelbäcken wood bridge (z=34) + curving down from Solängskullen
+    {
+        float brZ = 34.0f;
+        float brX = riverCenterX(brZ);
+        if (x > -2.0f && x < brX + 32.0f && m_fabsf(z - brZ) < 12.0f) {
+            float tz = brZ - m_smoothstep(brX - 18.0f, -2.0f, x) * 28.0f;
+            float d = m_fabsf(z - tz);
+            float endFade = m_smoothstep(-2.0f, 6.0f, x) * (1.0f - m_smoothstep(brX + 22.0f, brX + 32.0f, x));
+            mask = m_maxf(mask, (1.0f - m_smoothstep(1.5f, 3.4f, d)) * endFade);
+        }
+        // Straight level crossing pad on both banks of Spegelbäcken
+        if (x > brX - 24.0f && x < brX + 24.0f && m_fabsf(z - brZ) < 8.0f) {
+            float d = m_fabsf(z - brZ);
+            float endFade = m_smoothstep(brX - 24.0f, brX - 16.0f, x) * (1.0f - m_smoothstep(brX + 16.0f, brX + 24.0f, x));
+            mask = m_maxf(mask, (1.0f - m_smoothstep(1.6f, 3.4f, d)) * endFade);
+        }
+    }
+    // Approach trails on BOTH sides of Trollbron stone bridge (z=-218)
+    {
+        float tbZ = -218.0f;
+        float tbX = riverCenterX(tbZ);
+        if (x > tbX - 28.0f && x < tbX + 28.0f && m_fabsf(z - tbZ) < 9.0f) {
+            float d = m_fabsf(z - tbZ);
+            float endFade = m_smoothstep(tbX - 28.0f, tbX - 18.0f, x) * (1.0f - m_smoothstep(tbX + 18.0f, tbX + 28.0f, x));
+            mask = m_maxf(mask, (1.0f - m_smoothstep(1.6f, 3.6f, d)) * endFade);
+        }
     }
     // Visible alpine switchback trail climbing Everesttoppen
     float trailD = 1e9f, trailY = 0.0f;
@@ -466,12 +596,16 @@ BiomeSample sampleBiome(float x, float z) {
     float dMarsh = m_sqrtf((x + 132.0f) * (x + 132.0f) + (z - 122.0f) * (z - 122.0f));
     b.marsh = 1.0f - m_smoothstep(14.0f, 38.0f, dMarsh);
 
+    // Organic breakup noise eliminates hard contour rings between mountain rock and meadow grass!
+    float rN = (fbm2(x * 0.028f + 7.1f, z * 0.028f - 3.9f, 3) - 0.5f) * 0.22f;
     float fNoise = fbm2(x * 0.011f + 50.0f, z * 0.011f - 30.0f, 3);
     if (g_activeRealm == 1u) {
         float grove1 = 1.0f - m_smoothstep(18.0f, 75.0f, m_sqrtf((x + 85.0f)*(x + 85.0f) + (z + 95.0f)*(z + 95.0f)));
         float grove2 = 1.0f - m_smoothstep(18.0f, 75.0f, m_sqrtf((x - 118.0f)*(x - 118.0f) + (z + 128.0f)*(z + 128.0f)));
         b.forest = m_clampf(m_smoothstep(0.50f, 0.72f, fNoise) + grove1 * 0.85f + grove2 * 0.65f, 0.0f, 1.0f);
-        b.rock = m_clampf(m_smoothstep(0.14f, 0.34f, slope) + m_smoothstep(30.0f, 52.0f, h) * 0.80f, 0.0f, 1.0f);
+        float slopeRock = m_smoothstep(0.13f, 0.42f, slope + rN * 0.45f);
+        float elevRock = m_smoothstep(26.0f, 54.0f, h + rN * 18.0f) * 0.85f;
+        b.rock = m_clampf(m_maxf(slopeRock, elevRock), 0.0f, 1.0f);
         b.snow = 0.0f;
         b.ice = 0.0f;
         b.volcano = 0.0f;
@@ -484,16 +618,20 @@ BiomeSample sampleBiome(float x, float z) {
         b.forest *= m_smoothstep(24.0f, 52.0f, dSpawn);
 
         b.volcano = volcanoMaskAt(x, z);
-        b.rock = m_clampf(m_smoothstep(0.14f, 0.34f, slope) + m_smoothstep(34.0f, 56.0f, h) * 0.75f, 0.0f, 1.0f);
+        float slopeRock = m_smoothstep(0.13f, 0.42f, slope + rN * 0.45f);
+        float elevRock = m_smoothstep(28.0f, 58.0f, h + rN * 18.0f) * 0.85f;
+        b.rock = m_clampf(m_maxf(slopeRock, elevRock), 0.0f, 1.0f);
         b.rock = m_maxf(b.rock, b.volcano * 0.96f);
 
-        // High mountain snow + Mount Everest upper-half snow & icy glacier faces
+        // High mountain snow + Mount Everest upper-half snow & icy summit glacier
         b.snow = m_smoothstep(58.0f, 76.0f, h) * (1.0f - m_smoothstep(0.32f, 0.55f, slope) * 0.4f);
         float dEv = m_sqrtf((x + 312.0f) * (x + 312.0f) + (z - 4.0f) * (z - 4.0f));
         float evMask = (1.0f - m_smoothstep(48.0f, 98.0f, dEv)) * m_smoothstep(-26.0f, -14.0f, z);
         float snowNoise = (fbm2(x * 0.04f, z * 0.04f, 2) - 0.5f) * 12.0f;
         b.snow = m_maxf(b.snow, evMask * m_smoothstep(34.0f, 54.0f, h + snowNoise));
-        b.ice = evMask * m_smoothstep(44.0f, 64.0f, h) * m_smoothstep(0.14f, 0.42f, slope);
+        float slopeIce = evMask * m_smoothstep(44.0f, 64.0f, h) * m_smoothstep(0.14f, 0.42f, slope);
+        float summitGlacier = evMask * m_smoothstep(72.0f, 96.0f, h) * (0.55f + 0.45f * fbm2(x * 0.06f, z * 0.06f, 2));
+        b.ice = m_clampf(m_maxf(slopeIce, summitGlacier), 0.0f, 1.0f);
         // Volcano stays completely snow- and ice-free!
         b.snow *= (1.0f - b.volcano);
         b.ice *= (1.0f - b.volcano);
@@ -531,7 +669,8 @@ bool isNearWaterSource(const WorldData& world, float x, float z, bool& outIsWell
 float grassDensityAt(float x, float z) {
     if (m_fabsf(x) > 255.0f || m_fabsf(z) > 255.0f) return 0.0f;
     float h = terrainHeight(x, z);
-    float d = 1.0f - m_smoothstep(34.0f, 44.0f, h);
+    float edgeN = (fbm2(x * 0.032f + 1.4f, z * 0.032f - 5.2f, 2) - 0.5f) * 0.14f;
+    float d = 1.0f - m_smoothstep(26.0f, 46.0f, h + edgeN * 36.0f);
     if (d <= 0.01f) return 0.0f;
 
     bool hasWater = false;
@@ -542,7 +681,7 @@ float grassDensityAt(float x, float z) {
     }
 
     Vec3 n = terrainNormal(x, z);
-    d *= m_smoothstep(0.76f, 0.90f, n.y);
+    d *= m_smoothstep(0.68f, 0.90f, n.y + edgeN * 0.6f);
     d *= (1.0f - m_smoothstep(0.14f, 0.56f, trailMask(x, z)));
     if (d <= 0.01f) return 0.0f;
 
@@ -565,6 +704,73 @@ float grassDensityAt(float x, float z) {
         }
     }
     return m_clampf(d, 0.0f, 1.0f);
+}
+
+float grassHeightScaleAt(float x, float z) {
+    float boost = 0.0f;
+    if (g_activeRealm == 1u) {
+        static const float kZonesR1[3][3] = { {72.0f, -16.0f, 42.0f}, {-64.0f, -76.0f, 38.0f}, {-14.0f, 72.0f, 36.0f} };
+        for (int i = 0; i < 3; ++i) {
+            float dx = x - kZonesR1[i][0], dz = z - kZonesR1[i][1];
+            float d = m_sqrtf(dx * dx + dz * dz);
+            boost = m_maxf(boost, (1.0f - m_smoothstep(kZonesR1[i][2] * 0.45f, kZonesR1[i][2], d)) * 0.68f);
+        }
+    } else {
+        static const float kZonesR0[4][3] = { {-58.0f, 18.0f, 38.0f}, {74.0f, 12.0f, 34.0f}, {28.0f, -96.0f, 36.0f}, {-92.0f, 94.0f, 32.0f} };
+        for (int i = 0; i < 4; ++i) {
+            float dx = x - kZonesR0[i][0], dz = z - kZonesR0[i][1];
+            float d = m_sqrtf(dx * dx + dz * dz);
+            boost = m_maxf(boost, (1.0f - m_smoothstep(kZonesR0[i][2] * 0.45f, kZonesR0[i][2], d)) * 0.72f);
+        }
+    }
+    float pn = fbm2(x * 0.018f + 4.1f, z * 0.018f - 2.3f, 2);
+    boost = m_maxf(boost, m_smoothstep(0.56f, 0.78f, pn) * 0.48f);
+    return 1.0f + boost;
+}
+
+float bridgeDeckHeightAt(const WorldData& world, float x, float z) {
+    float bestY = -1e9f;
+    for (uint32_t i = 0; i < world.buildingCount; ++i) {
+        const Building& b = world.buildings[i];
+        if (b.kind != BLD_BRIDGE_WOOD && b.kind != BLD_BRIDGE_STONE) continue;
+        float dx = x - b.pos.x;
+        float dz = z - b.pos.z;
+        float ca, sa; m_sincosf(-b.yaw, sa, ca);
+        float lx = dx * ca - dz * sa;
+        float lz = dx * sa + dz * ca;
+        float hw = (b.kind == BLD_BRIDGE_WOOD ? 7.4f : 7.8f) * b.scale;
+        float hd = 2.65f * b.scale;
+        if (m_fabsf(lx) < hw && m_fabsf(lz) < hd) {
+            float t = m_clampf(lx / hw, -1.0f, 1.0f);
+            float arch = (b.kind == BLD_BRIDGE_WOOD) ? ((1.0f - t * t) * 1.25f + 0.14f) * b.scale : 1.15f * b.scale;
+            bestY = m_maxf(bestY, b.pos.y + arch);
+        }
+    }
+    return bestY;
+}
+
+float rockTopHeightAt(const WorldData& world, float x, float z, float curY) {
+    float bestTop = -1e9f;
+    for (uint32_t i = 0; i < world.rockCount; ++i) {
+        const Rock& r = world.rocks[i];
+        float dx = x - r.pos.x;
+        float dz = z - r.pos.z;
+        float maxR = m_maxf(r.sx, r.sz) * 1.25f;
+        if (m_fabsf(dx) > maxR || m_fabsf(dz) > maxR) continue;
+        float ca, sa; m_sincosf(-r.yaw, sa, ca);
+        float lx = dx * ca - dz * sa;
+        float lz = dx * sa + dz * ca;
+        float rx = m_maxf(0.25f, r.sx * 0.92f);
+        float rz = m_maxf(0.25f, r.sz * 0.92f);
+        float e2 = (lx * lx) / (rx * rx) + (lz * lz) / (rz * rz);
+        if (e2 < 1.0f) {
+            float topY = r.pos.y + r.sy * 1.10f;
+            if (curY >= topY - 0.42f && topY > bestTop) {
+                bestTop = topY;
+            }
+        }
+    }
+    return bestTop;
 }
 
 bool isGrassAllowed(float x, float z) {
@@ -725,13 +931,13 @@ void populateWorld(WorldData& world) {
 
         // Return walk-through cave tunnel rotated PI so it faces West into Glöddalen
         world.buildings[world.buildingCount++] = {BLD_CAVE_TUNNEL, {308.0f, terrainHeight(308.0f, -24.0f), -24.0f}, PI, 1.0f, 1, 0, 12.0f, 0.0f};
-        addBld(BLD_LANTERN_POST, 288.0f, -28.2f, 0.0f, 1.15f, 0, 0, 0.4f);
-        addBld(BLD_LANTERN_POST, 288.0f, -19.8f, 0.0f, 1.15f, 0, 0, 0.4f);
+        addBld(BLD_LANTERN_POST, 283.5f, -28.6f, 0.0f, 1.15f, 0, 0, 0.4f);
+        addBld(BLD_LANTERN_POST, 283.5f, -19.4f, 0.0f, 1.15f, 0, 0, 0.4f);
 
         world.waterBodies[world.waterBodyCount++] = {{-132.0f, 5.25f, 122.0f}, 21.0f, 20.0f, 5.25f, 0};
         world.waterBodies[world.waterBodyCount++] = {{-178.0f, 10.6f, -158.0f}, 16.0f, 15.0f, 10.6f, 1};
 
-        // Buildings across Glöddalen
+        // Buildings across Glöddalen (including mossy forest troll cottages!)
         addBld(BLD_COTTAGE, 114.0f, -132.0f, -0.5f, 1.05f, 1, 1, 4.2f);
         addBld(BLD_COTTAGE, 126.0f, -124.0f,  0.8f, 0.85f, 2, 1, 3.5f);
         addWell(120.0f, -122.0f);
@@ -740,12 +946,14 @@ void populateWorld(WorldData& world) {
         addBld(BLD_COTTAGE, 98.0f, -16.0f, -1.2f, 1.0f, 1, 1, 4.0f);
         addWell(91.0f, -11.0f);
         addBld(BLD_MILL_CABIN, 42.0f, 62.0f, -1.1f, 1.15f, 1, 1, 4.6f);
-        addBld(BLD_COTTAGE, -114.0f, 118.0f, -1.5f, 0.9f, 2, 1, 3.5f);
-        addBld(BLD_COTTAGE, -162.0f, -148.0f, -2.1f, 0.95f, 1, 1, 3.8f);
+        addBld(BLD_TROLL_COTTAGE, -114.0f, 118.0f, -1.5f, 0.96f, 1, 1, 3.8f);
+        addBld(BLD_TROLL_COTTAGE, -162.0f, -148.0f, -2.1f, 1.02f, 1, 1, 4.0f);
+        addBld(BLD_TROLL_COTTAGE, -88.0f, -98.0f, 0.9f, 1.0f, 1, 1, 4.0f);
 
         float brZ = 56.0f;
         float brX = riverCenterX(brZ);
-        world.buildings[world.buildingCount++] = {BLD_BRIDGE_STONE, {brX, riverWaterHeight(brZ) + 0.85f, brZ}, -0.12f, 1.35f, 0, 0, 4.0f, 0.0f};
+        float brDeckEndY = riverWaterHeight(brZ) + 2.35f;
+        world.buildings[world.buildingCount++] = {BLD_BRIDGE_STONE, {brX, brDeckEndY - 1.15f * 1.35f, brZ}, -0.12f, 1.35f, 0, 0, 4.0f, 0.0f};
 
         addBld(BLD_STONE_ARCH, -162.0f, 18.0f, 0.4f, 1.35f, 0, 0, 2.0f, -1.0f);
         addBld(BLD_RUIN_ARCH,  -48.0f, 28.0f, 0.7f, 1.25f, 0, 0, 1.4f);
@@ -754,13 +962,15 @@ void populateWorld(WorldData& world) {
         addBld(BLD_SHRINECAIRN, 148.0f, 112.0f, 0.1f, 1.4f, 1, 0, 1.6f);
         addBld(BLD_SHRINECAIRN, -238.0f, -110.0f, 0.0f, 1.5f, 1, 0, 1.8f);
 
-        // 3 warm golden-crimson updrafts with Grand Chests
-        world.updrafts[world.updraftCount++] = {{  62.0f, terrainHeight(  62.0f,  -48.0f),  -48.0f}, 5.5f, 58.0f};
-        world.updrafts[world.updraftCount++] = {{-102.0f, terrainHeight(-102.0f,   56.0f),   56.0f}, 5.5f, 58.0f};
-        world.updrafts[world.updraftCount++] = {{-188.0f, terrainHeight(-188.0f, -108.0f), -108.0f}, 5.5f, 58.0f};
-        addChest(  62.0f,  -48.0f, 0.4f, false, {ITEM_CRYSTAL, COL_RED, 4},  {ITEM_JEWELRY, COL_GOLD, 3}, {ITEM_CRYSTAL, COL_GOLD, 4}, 1.72f, 1);
-        addChest(-102.0f,   56.0f, 1.1f, false, {ITEM_JEWELRY, COL_GOLD, 4}, {ITEM_CRYSTAL, COL_RED, 4},  {ITEM_CURIO, COL_GOLD, 2},   1.72f, 1);
-        addChest(-188.0f, -108.0f,-0.6f, false, {ITEM_CRYSTAL, COL_GOLD, 5}, {ITEM_CRYSTAL, COL_RED, 3},  {ITEM_JEWELRY, COL_GOLD, 3}, 1.72f, 1);
+        // 3 warm golden-crimson updrafts on open plains with Grand Chests
+        for (int s = 0; s < 3; ++s) {
+            float ux = 0.0f, uz = 0.0f;
+            getUpdraftSite(1u, s, ux, uz);
+            world.updrafts[world.updraftCount++] = {{ux, terrainHeight(ux, uz), uz}, 5.5f, 58.0f};
+            if (s == 0) addChest(ux, uz, 0.4f, false, {ITEM_CRYSTAL, COL_RED, 4},  {ITEM_JEWELRY, COL_GOLD, 3}, {ITEM_CRYSTAL, COL_GOLD, 4}, 1.72f, 1);
+            else if (s == 1) addChest(ux, uz, 1.1f, false, {ITEM_JEWELRY, COL_GOLD, 4}, {ITEM_CRYSTAL, COL_RED, 4},  {ITEM_CURIO, COL_GOLD, 2},   1.72f, 1);
+            else addChest(ux, uz, -0.6f, false, {ITEM_CRYSTAL, COL_GOLD, 5}, {ITEM_CRYSTAL, COL_RED, 3},  {ITEM_JEWELRY, COL_GOLD, 3}, 1.72f, 1);
+        }
 
         // Additional red & gold treasure chests (24 total)
         for (int i = 0; i < 21; ++i) {
@@ -784,11 +994,22 @@ void populateWorld(WorldData& world) {
             addBld(BLD_BUSH, bx, bz, rng.range(0.0f, TWO_PI), rng.range(0.9f, 1.7f), static_cast<uint8_t>(i % 2), 0, 0.0f, -0.12f);
         }
 
+        auto nearUpdraftOrBridgeR1 = [&](float x, float z, float uRad, float bRad) {
+            for (uint32_t u = 0; u < world.updraftCount; ++u) {
+                float dx = x - world.updrafts[u].pos.x, dz = z - world.updrafts[u].pos.z;
+                if (dx * dx + dz * dz < uRad * uRad) return true;
+            }
+            float dxB = x - brX, dzB = z - brZ;
+            if (m_fabsf(dxB) < 22.0f && m_fabsf(dzB) < bRad) return true;
+            return false;
+        };
+
         // Varied craggy red-sandstone rocks (225)
         for (int i = 0; i < 225; ++i) {
             float x = rng.range(-290.0f, 280.0f);
             float z = rng.range(-290.0f, 290.0f);
             if (m_fabsf(x - 285.0f) < 28.0f && m_fabsf(z + 24.0f) < 16.0f) continue;
+            if (nearUpdraftOrBridgeR1(x, z, 14.0f, 11.0f)) continue;
             bool hasW = false; waterLevelAt(x, z, hasW);
             if (hasW) continue;
             float sc = rng.range(1.1f, 4.6f);
@@ -804,6 +1025,7 @@ void populateWorld(WorldData& world) {
             float z = rng.range(-275.0f, 275.0f);
             if (trailMask(x, z) > 0.25f) continue;
             if (m_fabsf(x - 295.0f) < 24.0f && m_fabsf(z + 24.0f) < 14.0f) continue;
+            if (nearUpdraftOrBridgeR1(x, z, 14.0f, 11.0f)) continue;
             bool hasW = false; waterLevelAt(x, z, hasW);
             if (hasW) continue;
             float h = terrainHeight(x, z);
@@ -831,15 +1053,15 @@ void populateWorld(WorldData& world) {
         addNpc(NPC_GIANT, "Karmosin", "Välkommen till de röda kullarna!",                        -88.0f,  -86.0f, 1.2f, 2, 22.0f, 1.6f);
         addNpc(NPC_GIANT, "Solkämpe", "Frid vare med dig i Glöddalen!",                         -145.0f,   12.0f, 0.1f, 2, 16.0f, 1.6f);
 
-        // Wildlife across Glöddalen
+        // Wildlife across Glöddalen (8 BotW horse coats, 3 wolf coats, 3 bear coats)
         const float herdsR1[4][2] = {{115.0f, -35.0f}, {18.0f, -68.0f}, {-64.0f, 44.0f}, {-120.0f, -45.0f}};
         for (int g = 0; g < 4; ++g) {
             for (int i = 0; i < 3; ++i) {
-                addAnimal(ANIMAL_HORSE, herdsR1[g][0] + rng.range(-14.0f, 14.0f), herdsR1[g][1] + rng.range(-14.0f, 14.0f), 28.0f, static_cast<uint8_t>((g + i) % 4));
+                addAnimal(ANIMAL_HORSE, herdsR1[g][0] + rng.range(-14.0f, 14.0f), herdsR1[g][1] + rng.range(-14.0f, 14.0f), 28.0f, static_cast<uint8_t>((g * 2 + i) % 8));
             }
         }
-        for (int i = 0; i < 6; ++i) addAnimal(ANIMAL_WOLF, rng.range(-200, 180), rng.range(-180, 160), 30.0f, static_cast<uint8_t>(i % 2));
-        for (int i = 0; i < 4; ++i) addAnimal(ANIMAL_BEAR, rng.range(-190, 160), rng.range(-170, 140), 26.0f, static_cast<uint8_t>(i % 2));
+        for (int i = 0; i < 6; ++i) addAnimal(ANIMAL_WOLF, rng.range(-200, 180), rng.range(-180, 160), 30.0f, static_cast<uint8_t>(i % 3));
+        for (int i = 0; i < 4; ++i) addAnimal(ANIMAL_BEAR, rng.range(-190, 160), rng.range(-170, 140), 26.0f, static_cast<uint8_t>(i % 3));
         for (int i = 0; i < 16; ++i) {
             float z = rng.range(-150.0f, 120.0f);
             float side = (i & 1) ? 1.0f : -1.0f;
@@ -889,15 +1111,20 @@ void populateWorld(WorldData& world) {
 
     // Walk-through Cave Tunnel between Everesttoppen & Vulkanen!
     world.buildings[world.buildingCount++] = {BLD_CAVE_TUNNEL, world.caveEntryPos, 0.0f, 1.0f, 0, 0, 12.0f, 0.0f};
-    addBld(BLD_LANTERN_POST, -288.0f, -28.2f, 0.0f, 1.15f, 0, 0, 0.4f);
-    addBld(BLD_LANTERN_POST, -288.0f, -19.8f, 0.0f, 1.15f, 0, 0, 0.4f);
+    addBld(BLD_LANTERN_POST, -283.5f, -28.6f, 0.0f, 1.15f, 0, 0, 0.4f);
+    addBld(BLD_LANTERN_POST, -283.5f, -19.4f, 0.0f, 1.15f, 0, 0, 0.4f);
 
-    // Wayfinding cairns & lanterns along Everesttoppen switchback trail + summit cairn
+    // Wayfinding cairns & lanterns along Everesttoppen switchback trail + summit glacier spires
     for (int i = 1; i < kEverestTrailCount; ++i) {
         addBld(BLD_SHRINECAIRN, kEverestTrail[i].x + (i & 1 ? 3.2f : -3.2f), kEverestTrail[i].z + 2.0f, i * 0.7f, 0.85f, 0, 0, 0.8f);
         addBld(BLD_LANTERN_POST, kEverestTrail[i].x - (i & 1 ? 2.5f : -2.5f), kEverestTrail[i].z - 1.5f, 0.0f, 1.0f, 0, 0, 0.4f);
     }
     addBld(BLD_SHRINECAIRN, -314.0f, 2.0f, 0.3f, 1.25f, 1, 0, 1.2f);
+    addBld(BLD_GLACIER_SPIRE, -316.0f,  11.0f, 0.3f, 1.35f, 0, 0, 1.6f, -0.35f);
+    addBld(BLD_GLACIER_SPIRE, -303.0f,  12.0f, 1.4f, 1.15f, 1, 0, 1.5f, -0.35f);
+    addBld(BLD_GLACIER_SPIRE, -317.0f,  -4.0f, 2.6f, 1.45f, 0, 0, 1.6f, -0.35f);
+    addBld(BLD_GLACIER_SPIRE, -302.0f,  -3.0f,-0.8f, 1.05f, 1, 0, 1.4f, -0.35f);
+    addBld(BLD_GLACIER_SPIRE, -311.0f,  14.0f, 0.9f, 0.95f, 0, 0, 1.4f, -0.35f);
 
     // Buildings across the valley
     addBld(BLD_COTTAGE, -57.0f, -67.0f, 0.6f, 1.05f, 0, 1, 4.2f);
@@ -915,8 +1142,8 @@ void populateWorld(WorldData& world) {
 
     float brZ = 34.0f;
     float brX = riverCenterX(brZ);
-    float brY = riverWaterHeight(brZ) + 0.55f;
-    world.buildings[world.buildingCount++] = {BLD_BRIDGE_WOOD, {brX, brY, brZ}, 0.14f, 1.25f, 0, 0, 4.0f, 0.0f};
+    float brDeckEndY = riverWaterHeight(brZ) + 0.85f;
+    world.buildings[world.buildingCount++] = {BLD_BRIDGE_WOOD, {brX, brDeckEndY - 0.14f * 1.25f, brZ}, 0.14f, 1.25f, 0, 0, 4.0f, 0.0f};
 
     addBld(BLD_COTTAGE, 141.0f, -112.0f, -0.45f, 0.78f, 2, 1, 3.3f);
     addBld(BLD_COTTAGE, 132.0f, -105.0f, 0.85f, 0.72f, 2, 1, 3.0f);
@@ -926,11 +1153,14 @@ void populateWorld(WorldData& world) {
     addBld(BLD_MILL_CABIN, 108.0f, 72.0f, -1.2f, 1.15f, 1, 1, 4.6f);
     addBld(BLD_LANTERN_POST, 102.0f, 71.0f, 0.0f, 1.0f, 0, 0, 0.4f);
 
-    addBld(BLD_COTTAGE, -114.0f, 118.0f, -1.5f, 0.85f, 0, 1, 3.5f);
+    // Mossy deep-forest Troll cottages!
+    addBld(BLD_TROLL_COTTAGE, -114.0f, 118.0f, -1.5f, 0.95f, 0, 1, 3.8f);
     addBld(BLD_LANTERN_POST, -119.0f, 119.5f, 0.0f, 1.0f, 0, 0, 0.4f);
 
-    addBld(BLD_COTTAGE, -162.0f, -148.0f, -2.1f, 0.95f, 1, 1, 3.8f);
+    addBld(BLD_TROLL_COTTAGE, -162.0f, -148.0f, -2.1f, 1.02f, 1, 1, 4.0f);
     addBld(BLD_LANTERN_POST, -167.0f, -151.0f, 0.0f, 1.0f, 0, 0, 0.4f);
+
+    addBld(BLD_TROLL_COTTAGE, -176.0f, 16.0f, 0.8f, 1.05f, 0, 1, 4.0f);
 
     addBld(BLD_MINE_ENTRANCE, 214.0f, 12.0f, -HALF_PI, 1.25f, 0, 0, 2.2f);
     addBld(BLD_LANTERN_POST, 206.0f, 8.5f, 0.0f, 1.0f, 0, 0, 0.4f);
@@ -942,20 +1172,24 @@ void populateWorld(WorldData& world) {
     addBld(BLD_RUIN_PILLAR, -193.0f, 20.0f, 0.4f, 0.9f, 0, 0, 0.8f);
     addBld(BLD_RUIN_PILLAR, -183.0f, 25.0f, 1.2f, 0.9f, 1, 0, 0.8f);
 
-    float tbX = riverCenterX(-218.0f);
-    float tbY = riverWaterHeight(-218.0f) + 1.0f;
-    world.buildings[world.buildingCount++] = {BLD_BRIDGE_STONE, {tbX, tbY, -218.0f}, 0.14f, 1.4f, 0, 0, 4.0f, 0.0f};
+    float tbZ = -218.0f;
+    float tbX = riverCenterX(tbZ);
+    float tbDeckEndY = riverWaterHeight(tbZ) + 2.55f;
+    world.buildings[world.buildingCount++] = {BLD_BRIDGE_STONE, {tbX, tbDeckEndY - 1.15f * 1.40f, tbZ}, 0.14f, 1.4f, 0, 0, 4.0f, 0.0f};
     addBld(BLD_LANTERN_POST, tbX - 7.0f, -214.0f, 0.0f, 1.0f, 0, 0, 0.4f);
+    addBld(BLD_TROLL_COTTAGE, tbX - 15.0f, -212.0f, -0.6f, 0.95f, 1, 1, 3.8f);
 
     addBld(BLD_SHRINECAIRN, 245.0f, -238.0f, 0.0f, 1.45f, 1, 0, 1.7f);
 
-    // 3 Slow Glittering Updrafts ("uppåtvindar") with Grand Gold-Sparking Chests at their base!
-    world.updrafts[world.updraftCount++] = {{-148.0f, terrainHeight(-148.0f,  -36.0f),  -36.0f}, 5.5f, 56.0f};
-    world.updrafts[world.updraftCount++] = {{ -52.0f, terrainHeight( -52.0f, -255.0f), -255.0f}, 5.5f, 56.0f};
-    world.updrafts[world.updraftCount++] = {{ 188.0f, terrainHeight( 188.0f, -148.0f), -148.0f}, 5.5f, 56.0f};
-    addChest(-148.0f,  -36.0f, 1.35f, false, {ITEM_JEWELRY, COL_GOLD, 3},   {ITEM_CRYSTAL, COL_GOLD, 4},   {ITEM_CRYSTAL, COL_CYAN, 3},   1.72f, 1);
-    addChest( -52.0f, -255.0f, 0.85f, false, {ITEM_JEWELRY, COL_SILVER, 3}, {ITEM_CRYSTAL, COL_BLUE, 4},   {ITEM_CRYSTAL, COL_PURPLE, 3}, 1.72f, 1);
-    addChest( 188.0f, -148.0f, -0.4f, false, {ITEM_CRYSTAL, COL_RED, 3},    {ITEM_JEWELRY, COL_GOLD, 3},   {ITEM_CRYSTAL, COL_GREEN, 3},  1.72f, 1);
+    // 3 Slow Glittering Updrafts ("uppåtvindar") on open sunlit meadows with Grand Gold-Sparking Chests!
+    for (int s = 0; s < 3; ++s) {
+        float ux = 0.0f, uz = 0.0f;
+        getUpdraftSite(0u, s, ux, uz);
+        world.updrafts[world.updraftCount++] = {{ux, terrainHeight(ux, uz), uz}, 5.5f, 56.0f};
+        if (s == 0) addChest(ux, uz, 1.35f, false, {ITEM_JEWELRY, COL_GOLD, 3},   {ITEM_CRYSTAL, COL_GOLD, 4},   {ITEM_CRYSTAL, COL_CYAN, 3},   1.72f, 1);
+        else if (s == 1) addChest(ux, uz, 0.85f, false, {ITEM_JEWELRY, COL_SILVER, 3}, {ITEM_CRYSTAL, COL_BLUE, 4},   {ITEM_CRYSTAL, COL_PURPLE, 3}, 1.72f, 1);
+        else addChest(ux, uz, -0.4f, false, {ITEM_CRYSTAL, COL_RED, 3},    {ITEM_JEWELRY, COL_GOLD, 3},   {ITEM_CRYSTAL, COL_GREEN, 3},  1.72f, 1);
+    }
 
     addBld(BLD_ANCIENT_RELIC, -15.5f, 6.2f, 1.15f, 1.12f, 0, 0, 1.4f, -0.15f);
     addBld(BLD_BUSH, -13.2f, 7.6f, 0.2f, 1.25f, 0, 0, 0.6f, -0.1f);
@@ -982,7 +1216,7 @@ void populateWorld(WorldData& world) {
     addPickup(TOOL_MUG,    -49.5f, -58.8f, 0.9f);
     addPickup(TOOL_GLIDER,-310.0f,   4.0f, 0.5f);
 
-    // Friendly NPCs (10 classic + 5 peaceful patrolling Giants!)
+    // Friendly NPCs (10 classic + 5 peaceful patrolling WoW-style Mountain Giants!)
     addNpc(NPC_HUMAN, "Anna",   "Hej riddare! Muggen vid brunnen går att fylla med klart vatten.", -52.0f, -61.5f, 0.9f, 0);
     addNpc(NPC_HUMAN, "Björn",  "Välkommen! Ta gärna yxan vid huggkubben om du vill hugga ner träd.", 63.0f, -47.0f, -0.7f, 1);
     addNpc(NPC_GNOME, "Pelle",  "God dag! Fjärilarna älskar våra blommor i gläntan.", 135.5f, -108.5f, -0.5f, 0);
@@ -1037,12 +1271,23 @@ void populateWorld(WorldData& world) {
     addRock(  42.0f, -28.0f, 3.6f, 2.1f, 2.8f, 3, 2.1f);
     addRock( -24.0f,  26.0f, 3.0f, 2.0f, 2.4f, 1, 1.4f);
 
-    // Scatter scenic craggy boulders across the valley & foothills (avoiding cave mouth & Everest trail)
+    auto nearUpdraftOrBridgeR0 = [&](float x, float z, float uRad, float bRad) {
+        for (uint32_t u = 0; u < world.updraftCount; ++u) {
+            float dx = x - world.updrafts[u].pos.x, dz = z - world.updrafts[u].pos.z;
+            if (dx * dx + dz * dz < uRad * uRad) return true;
+        }
+        if (m_fabsf(x - brX) < 22.0f && m_fabsf(z - brZ) < bRad) return true;
+        if (m_fabsf(x - tbX) < 24.0f && m_fabsf(z - tbZ) < bRad) return true;
+        return false;
+    };
+
+    // Scatter scenic craggy boulders across the valley & foothills (avoiding cave mouth, Everest trail, updrafts & bridges)
     for (int i = 0; i < 240; ++i) {
         float x = rng.range(-300.0f, 300.0f);
         float z = rng.range(-300.0f, 300.0f);
         if (m_sqrtf(x * x + z * z) < 15.0f) continue;
         if (x < -270.0f && m_fabsf(z + 24.0f) < 16.0f) continue;
+        if (nearUpdraftOrBridgeR0(x, z, 14.0f, 11.0f)) continue;
         float td = 1e9f, ty = 0.0f;
         if (everestTrailEval(x, z, td, ty) && td < 8.5f) continue;
         bool hasW = false; waterLevelAt(x, z, hasW);
@@ -1080,6 +1325,7 @@ void populateWorld(WorldData& world) {
         if (trailMask(x, z) > 0.25f) continue;
         if (x < -270.0f && m_fabsf(z + 24.0f) < 16.0f) continue;
         if (volcanoMaskAt(x, z) > 0.15f) continue;
+        if (nearUpdraftOrBridgeR0(x, z, 14.0f, 11.0f)) continue;
 
         bool hasW = false; waterLevelAt(x, z, hasW);
         if (hasW) continue;
@@ -1111,30 +1357,30 @@ void populateWorld(WorldData& world) {
         addTree(kind, x, z, rng.range(0.85f, 1.48f));
     }
 
-    // Wild Horses (scenic pinto horse right along sunlit western trail!)
-    addAnimal(ANIMAL_HORSE, -18.0f, -5.0f, 18.0f, 0);
-    addAnimal(ANIMAL_HORSE,  16.0f, -26.0f, 24.0f, 1);
-    addAnimal(ANIMAL_HORSE, -26.0f, -34.0f, 24.0f, 2);
+    // Wild Horses — classic Zelda: Breath of the Wild coat variety (0..7 including solid & pinto!)
+    addAnimal(ANIMAL_HORSE, -18.0f, -5.0f, 18.0f, 0); // Bay Pinto near starting vista
+    addAnimal(ANIMAL_HORSE,  16.0f, -26.0f, 24.0f, 4); // Golden Palomino
+    addAnimal(ANIMAL_HORSE, -26.0f, -34.0f, 24.0f, 6); // Blue Roan Pinto
     const float horseHerds[4][2] = {{45.0f, -85.0f}, {-85.0f, 40.0f}, {90.0f, -18.0f}, {20.0f, 115.0f}};
     for (int g = 0; g < 4; ++g) {
         for (int i = 0; i < 3; ++i) {
-            addAnimal(ANIMAL_HORSE, horseHerds[g][0] + rng.range(-14.0f, 14.0f), horseHerds[g][1] + rng.range(-14.0f, 14.0f), 28.0f, static_cast<uint8_t>((g + i) % 4));
+            addAnimal(ANIMAL_HORSE, horseHerds[g][0] + rng.range(-14.0f, 14.0f), horseHerds[g][1] + rng.range(-14.0f, 14.0f), 28.0f, static_cast<uint8_t>((g * 2 + i) % 8));
         }
     }
 
-    // Wild Wolves & Bears
+    // Wild Wolves (3 fur variants) & Bears (3 fur variants)
     const float wolfSpots[10][2] = {
         {-155.0f, 15.0f}, {-175.0f, 38.0f}, {-198.0f, 12.0f}, {-142.0f, -45.0f},
         { 148.0f, -55.0f}, { 168.0f, -148.0f}, { 98.0f, -145.0f},
         { -92.0f, -148.0f}, { 182.0f, 52.0f}, { -48.0f, 118.0f}
     };
-    for (int i = 0; i < 10; ++i) addAnimal(ANIMAL_WOLF, wolfSpots[i][0], wolfSpots[i][1], 32.0f, static_cast<uint8_t>(i % 2));
+    for (int i = 0; i < 10; ++i) addAnimal(ANIMAL_WOLF, wolfSpots[i][0], wolfSpots[i][1], 32.0f, static_cast<uint8_t>(i % 3));
 
     const float bearSpots[6][2] = {
         {-195.0f, 48.0f}, {-215.0f, -18.0f}, { 172.0f, -88.0f},
         { -135.0f, -185.0f}, { 195.0f, -185.0f}, { 128.0f, 128.0f}
     };
-    for (int i = 0; i < 6; ++i) addAnimal(ANIMAL_BEAR, bearSpots[i][0], bearSpots[i][1], 28.0f, static_cast<uint8_t>(i % 2));
+    for (int i = 0; i < 6; ++i) addAnimal(ANIMAL_BEAR, bearSpots[i][0], bearSpots[i][1], 28.0f, static_cast<uint8_t>(i % 3));
 
     // Frogs
     for (int i = 0; i < 12; ++i) {

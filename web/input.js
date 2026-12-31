@@ -13,7 +13,8 @@ export const DEFAULT_BINDINGS = {
   sneak:     { label: 'Smyga (på/av)',      key: 'KeyC',       pad: 10 }, // L3
   whistle:   { label: 'Vissla på riddjur',  key: 'KeyG',       pad: 13 }, // Ner
   bag:       { label: 'Öppna ryggsäck',     key: 'KeyB',       pad: 3  }, // Y
-  cycleTool: { label: 'Byt verktyg',        key: 'KeyR',       pad: 5  }, // RB
+  cycleTool: { label: 'Byt verktyg',        key: 'KeyQ',       pad: 5  }, // RB
+  soothe:    { label: 'Klappa / Lugna riddjur', key: 'KeyR',   pad: 2  }, // X
   pause:     { label: 'Paus / Meny',        key: 'Escape',     pad: 9  }, // Start
 };
 
@@ -86,6 +87,12 @@ export class InputManager {
             this.bindings[k].pad = parsed.bindings[k].pad ?? DEFAULT_BINDINGS[k].pad;
           }
         }
+        // Migrate old saves where cycleTool used KeyR before soothe existed
+        if (!parsed.bindings.soothe && parsed.bindings.cycleTool?.key === 'KeyR') {
+          this.bindings.cycleTool.key = 'KeyQ';
+          this.bindings.soothe.key = 'KeyR';
+          this.save();
+        }
       }
     } catch (_) {}
   }
@@ -135,7 +142,7 @@ export class InputManager {
       this.activeDevice = 'Tangentbord & Mus';
       this.keys.add(e.code);
 
-      if (e.ctrlKey && ['KeyS', 'KeyA', 'KeyD', 'KeyF', 'KeyG', 'KeyE'].includes(e.code)) {
+      if (e.ctrlKey && ['KeyS', 'KeyA', 'KeyD', 'KeyF', 'KeyG', 'KeyE', 'KeyR', 'KeyQ'].includes(e.code)) {
         e.preventDefault();
       }
       if (e.code === this.bindings.sneak.key && !e.repeat) {
@@ -240,6 +247,7 @@ export class InputManager {
     let mount = this._isCodeDown(this.bindings.mount.key) ? 1 : 0;
     let cycleTool = this._isCodeDown(this.bindings.cycleTool.key) ? 1 : 0;
     let whistle = this._isCodeDown(this.bindings.whistle.key) ? 1 : 0;
+    let soothe = this._isCodeDown(this.bindings.soothe.key) ? 1 : 0;
 
     // Gamepad API polling (works cleanly in Firefox & Chrome!)
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -282,6 +290,7 @@ export class InputManager {
         if (btn(this.bindings.mount.pad)) mount = 1;
         if (btn(this.bindings.whistle.pad)) whistle = 1;
         if (btn(this.bindings.cycleTool.pad)) cycleTool = 1;
+        if (btn(this.bindings.soothe.pad)) soothe = 1;
 
         const padSneakNow = btn(this.bindings.sneak.pad);
         if (padSneakNow && !this.prevPadSneak) this.sneakToggled = !this.sneakToggled;
@@ -308,7 +317,7 @@ export class InputManager {
       lookDX: this.lookDX,
       lookDY: this.lookDY,
       zoomDelta: this.zoomDelta,
-      jump, sprint, interact, useTool, mount, cycleTool, sneak, whistle
+      jump, sprint, interact, useTool, mount, cycleTool, sneak, whistle, soothe
     };
     this.lookDX = 0;
     this.lookDY = 0;

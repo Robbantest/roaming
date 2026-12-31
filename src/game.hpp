@@ -63,6 +63,7 @@ struct InputState {
     uint8_t cycleTool = 0;
     uint8_t sneak = 0;
     uint8_t whistle = 0;
+    uint8_t soothe = 0;
 };
 
 struct HudSnapshot {
@@ -208,6 +209,20 @@ struct GameState {
     // Settings
     float qualityLevel = 1.0f; // 0=low, 1=med, 2=high
 
+    struct FishJump {
+        Vec3 startPos{};
+        float yaw = 0.0f;
+        float timer = 0.0f;
+        float duration = 1.0f;
+        float cooldown = 8.0f;
+        float peakH = 1.35f;
+        float span = 2.6f;
+        bool active = false;
+        bool splashedOut = false;
+    };
+    static constexpr int MAX_FISH = 5;
+    FishJump fish[MAX_FISH]{};
+
     // Edge detection
     InputState prevInput{};
     Rng rng{};
@@ -236,6 +251,8 @@ struct GameState {
     void rebuildCapeMesh();
 
 private:
+    void initFish();
+    void updateFish(float dt);
     void computeKnightTransforms(Mat4& outRoot, Mat4& outTorso, Mat4& outHead,
         Mat4& outLArm, Mat4& outLFore, Mat4& outRArm, Mat4& outRFore,
         Mat4& outLThigh, Mat4& outLShin, Mat4& outRThigh, Mat4& outRShin);

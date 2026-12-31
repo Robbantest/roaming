@@ -24,7 +24,7 @@ void Renderer::init(Arena& arena) {
     sunDir = normalize({-0.66f, 0.42f, 0.62f});
 }
 
-void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_, float realmBlend_, float caveFactor_) {
+void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_, float realmBlend_, float caveFactor_, float volcanoGlow_) {
     camPos = camPos_;
     camTarget = camTarget_;
     aspect = aspect_ > 0.1f ? aspect_ : 16.0f / 9.0f;
@@ -88,7 +88,7 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
     uniforms.sunScreen[3] = m_clampf(1.0f - caveFactor_, 0.0f, 1.0f);
     uniforms.realmBlend = m_clampf(realmBlend_, 0.0f, 1.0f);
     uniforms.caveFactor = m_clampf(caveFactor_, 0.0f, 1.0f);
-    uniforms.pad0 = 0.0f;
+    uniforms.volcanoGlow = m_clampf(volcanoGlow_, 0.0f, 1.0f);
     uniforms.pad1 = 0.0f;
 
     pendingCount = 0;
@@ -215,7 +215,8 @@ void Renderer::streamGrass(const WorldData& world, const Vec3& focusPos) {
                 // Smooth height taper all the way down into distant terrain (no hard cutoff floor!)
                 float distFade = isOuter ? (1.0f - m_smoothstep(outerR * 0.50f, outerR, dist)) : 1.0f;
                 float edgeScale = m_lerp(0.28f, 1.0f, edge);
-                float scale = (0.86f + density * 0.44f) * scaleMul * edgeScale * m_maxf(0.05f, distFade);
+                float regionH = grassHeightScaleAt(wx, wz);
+                float scale = (0.86f + density * 0.44f) * scaleMul * edgeScale * regionH * m_maxf(0.05f, distFade);
 
                 float flower = 0.0f;
                 float fr = static_cast<float>((h >> 4) & 0xFFu) / 255.0f;
@@ -264,7 +265,7 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
         }
     }
 
-    // Crisp charcoal-grey volcano smoke plume & glowing embers rising from Vulkanen crater rim (visible up to 480m!)
+    // Volcano charcoal smoke plume, gentle periodic lava spurts & red air shimmer
     if (world.realm == 0 && world.volcanoPos.y > 0.0f && activeParticleCount < MAX_PARTICLES - 120) {
         float vd2 = (world.volcanoPos - camPos).lenSq();
         if (vd2 < 480.0f * 480.0f) {
@@ -279,6 +280,35 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
                 spawnParticle(ep, {pRng.range(-3.5f, 4.5f), pRng.range(6.0f, 12.0f), pRng.range(-3.5f, 3.5f)},
                     pRng.range(0.8f, 1.7f), pRng.range(2.0f, 4.0f), {1.0f, pRng.range(0.32f, 0.65f), 0.08f}, 0.95f, 3.2f, -0.05f);
             }
+            // Mild periodic lava spurt arcing from the crater
+            float spurtPhase = m_smoothstep(0.65f, 0.95f, m_sinf(time * 1.15f) * 0.5f + 0.5f);
+            if (spurtPhase > 0.02f && pRng.next01() < dt * (20.0f * spurtPhase)) {
+                Vec3 lp = world.volcanoPos + Vec3{pRng.range(-3.5f, 3.5f), pRng.range(4.0f, 7.0f), pRng.range(-3.5f, 3.5f)};
+                spawnParticle(lp, {pRng.range(-4.2f, 4.2f), pRng.range(8.0f, 14.5f), pRng.range(-4.2f, 4.2f)},
+                    pRng.range(0.75f, 1.45f), pRng.range(1.6f, 2.8f), {1.0f, pRng.range(0.30f, 0.52f), 0.05f}, 0.98f, 13.5f, -0.08f);
+            }
+        }
+    }
+
+    // Growing crimson shimmer motes/embers around camera when approaching volcano
+    if (uniforms.volcanoGlow > 0.05f && activeParticleCount < MAX_PARTICLES - 90) {
+        float rate = 8.0f + uniforms.volcanoGlow * 28.0f;
+        if (pRng.next01() < dt * rate) {
+            Vec3 mp = camPos + Vec3{pRng.range(-20.0f, 20.0f), pRng.range(-2.0f, 9.0f), pRng.range(-20.0f, 20.0f)};
+            spawnParticle(mp, {pRng.range(-0.6f, 1.4f), pRng.range(0.8f, 2.4f), pRng.range(-0.6f, 1.0f)},
+                pRng.range(0.18f, 0.42f), pRng.range(1.6f, 3.4f), {1.0f, pRng.range(0.18f, 0.46f), 0.08f},
+                0.35f + uniforms.volcanoGlow * 0.52f, -0.10f, 0.04f);
+        }
+    }
+
+    // Everest summit glacier snow-crystal spindrift
+    if (world.realm == 0 && world.everestSummit.y > 0.0f && activeParticleCount < MAX_PARTICLES - 90) {
+        float ed2 = (world.everestSummit - camPos).lenSq();
+        if (ed2 < 130.0f * 130.0f && pRng.next01() < dt * 28.0f) {
+            Vec3 sp = world.everestSummit + Vec3{pRng.range(-26.0f, 26.0f), pRng.range(-3.0f, 10.0f), pRng.range(-26.0f, 26.0f)};
+            Vec3 sc = (pRng.next01() < 0.65f) ? Vec3{0.94f, 0.98f, 1.0f} : Vec3{0.76f, 0.92f, 1.0f};
+            spawnParticle(sp, {pRng.range(3.2f, 5.8f), pRng.range(-0.3f, 0.8f), pRng.range(-1.8f, 1.8f)},
+                pRng.range(0.16f, 0.34f), pRng.range(1.6f, 3.0f), sc, 0.78f, 0.15f, 0.0f);
         }
     }
 
@@ -303,37 +333,56 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
             pRng.range(18.0f, 34.0f), pRng.range(7.0f, 12.0f), {0.90f, 0.95f, 0.98f}, 0.11f, 0.0f, 0.80f);
     }
 
-    // Cozy warm golden dust/pollen motes drifting in sunbeams, plus fireflies/embers
-    if (pRng.next01() < dt * 15.0f && activeParticleCount < MAX_PARTICLES - 90) {
-        Vec3 fp = camPos + Vec3{pRng.range(-18.0f, 18.0f), pRng.range(-2.5f, 3.5f), pRng.range(-18.0f, 18.0f)};
+    // Synchronized wind direction cues: extra sunlit dust/pollen, leaves, petals & trailing breeze wisps
+    const Vec3 windDir{0.75f, 0.0f, 0.66f};
+    if (pRng.next01() < dt * 26.0f && activeParticleCount < MAX_PARTICLES - 110) {
+        Vec3 fp = camPos + Vec3{pRng.range(-20.0f, 20.0f), pRng.range(-2.5f, 4.5f), pRng.range(-20.0f, 20.0f)};
         float gy = terrainHeight(fp.x, fp.z);
-        fp.y = gy + pRng.range(0.45f, 3.0f);
+        fp.y = gy + pRng.range(0.45f, 3.6f);
         float pick = pRng.next01();
         if (world.realm == 1) {
-            spawnParticle(fp, {pRng.range(0.4f, 1.8f), pRng.range(0.3f, 1.2f), pRng.range(-0.8f, 0.8f)},
-                pRng.range(0.18f, 0.34f), pRng.range(2.2f, 4.4f), {1.0f, pRng.range(0.48f, 0.82f), 0.18f}, 0.88f, 0.0f, 0.0f);
-        } else if (pick < 0.42f) {
-            // Cozy golden sunlit pollen mote
-            spawnParticle(fp, {pRng.range(-0.5f, 1.2f), pRng.range(0.08f, 0.32f), pRng.range(-0.5f, 0.5f)},
-                pRng.range(0.14f, 0.25f), pRng.range(2.6f, 4.8f), {1.0f, 0.90f, 0.52f}, 0.78f, 0.0f, 0.0f);
-        } else if (pick < 0.75f) {
+            spawnParticle(fp, {windDir.x * pRng.range(1.6f, 3.6f), pRng.range(0.2f, 1.0f), windDir.z * pRng.range(1.6f, 3.6f)},
+                pRng.range(0.16f, 0.34f), pRng.range(2.2f, 4.4f), {1.0f, pRng.range(0.48f, 0.82f), 0.18f}, 0.86f, 0.0f, 0.0f);
+        } else if (pick < 0.44f) {
+            // Cozy golden sunlit pollen/dust mote drifting with wind
+            spawnParticle(fp, {windDir.x * pRng.range(0.8f, 2.0f), pRng.range(0.06f, 0.32f), windDir.z * pRng.range(0.8f, 2.0f)},
+                pRng.range(0.13f, 0.26f), pRng.range(2.6f, 4.8f), {1.0f, 0.90f, 0.52f}, 0.78f, 0.0f, 0.0f);
+        } else if (pick < 0.70f) {
             // Glowing turquoise fairy firefly
             spawnParticle(fp, {pRng.range(-0.4f, 0.4f), pRng.range(0.12f, 0.42f), pRng.range(-0.4f, 0.4f)},
-                pRng.range(0.16f, 0.28f), pRng.range(2.2f, 4.2f), {0.32f, 0.95f, 1.0f}, 0.85f, 0.0f, 0.0f);
+                pRng.range(0.16f, 0.28f), pRng.range(2.2f, 4.2f), {0.32f, 0.95f, 1.0f}, 0.82f, 0.0f, 0.0f);
         } else {
-            // Pale drifting wind petal
-            spawnParticle(fp, {pRng.range(1.6f, 3.2f), pRng.range(-0.2f, 0.35f), pRng.range(-0.8f, 0.8f)},
-                pRng.range(0.18f, 0.30f), pRng.range(1.8f, 3.2f), {0.96f, 0.98f, 0.92f}, 0.72f, 0.0f, 0.0f);
+            // Fast wind-carried leaf or pale petal
+            Vec3 lc = (pick < 0.85f) ? Vec3{0.96f, 0.98f, 0.92f} : Vec3{0.62f, 0.82f, 0.34f};
+            spawnParticle(fp, {windDir.x * pRng.range(2.6f, 4.8f), pRng.range(-0.22f, 0.36f), windDir.z * pRng.range(2.6f, 4.8f)},
+                pRng.range(0.16f, 0.30f), pRng.range(1.6f, 2.8f), lc, 0.76f, 0.0f, 0.0f);
         }
     }
 
-    // Waterfall spray mist
-    if ((world.waterfallBottom - camPos).lenSq() < 220.0f * 220.0f && activeParticleCount < MAX_PARTICLES - 80) {
+    // Brief 3-puff trailing breeze wisps sweeping past camera
+    if (pRng.next01() < dt * 2.2f && activeParticleCount < MAX_PARTICLES - 100) {
+        Vec3 base = camPos + Vec3{pRng.range(-18.0f, 10.0f), pRng.range(0.6f, 4.2f), pRng.range(-18.0f, 10.0f)};
+        float wSpeed = pRng.range(5.2f, 8.2f);
+        Vec3 vel = windDir * wSpeed + Vec3{0.0f, pRng.range(-0.15f, 0.25f), 0.0f};
+        Vec3 wc = (world.realm == 1) ? Vec3{1.0f, 0.86f, 0.64f} : Vec3{0.92f, 0.97f, 1.0f};
+        for (int k = 0; k < 3; ++k) {
+            spawnParticle(base - windDir * (static_cast<float>(k) * 0.95f), vel,
+                0.42f + static_cast<float>(k) * 0.14f, 1.05f + static_cast<float>(k) * 0.12f, wc, 0.22f - static_cast<float>(k) * 0.04f, 0.0f, 0.35f);
+        }
+    }
+
+    // Waterfall ballistic splash droplets & billowing plunge mist
+    if ((world.waterfallBottom - camPos).lenSq() < 220.0f * 220.0f && activeParticleCount < MAX_PARTICLES - 110) {
+        Vec3 wc = (world.realm == 1) ? Vec3{1.0f, 0.90f, 0.68f} : Vec3{0.90f, 0.97f, 0.99f};
+        if (pRng.next01() < dt * 24.0f) {
+            Vec3 dp = world.waterfallBottom + Vec3{pRng.range(-3.6f, 3.6f), pRng.range(0.15f, 1.1f), pRng.range(-3.6f, 3.6f)};
+            spawnParticle(dp, {pRng.range(-3.8f, 3.8f), pRng.range(3.2f, 7.2f), pRng.range(-3.8f, 3.8f)},
+                pRng.range(0.24f, 0.52f), pRng.range(0.55f, 1.15f), wc, 0.88f, 11.5f, 0.08f);
+        }
         if (pRng.next01() < dt * 16.0f) {
-            Vec3 wp = world.waterfallBottom + Vec3{pRng.range(-4.5f, 4.5f), pRng.range(0.2f, 2.2f), pRng.range(-4.5f, 4.5f)};
-            Vec3 wc = (world.realm == 1) ? Vec3{1.0f, 0.90f, 0.68f} : Vec3{0.90f, 0.97f, 0.98f};
-            spawnParticle(wp, {pRng.range(-0.8f, 1.6f), pRng.range(0.8f, 2.6f), pRng.range(-0.8f, 1.6f)},
-                pRng.range(3.2f, 6.2f), pRng.range(2.2f, 3.8f), wc, 0.34f, 0.0f, 1.2f);
+            Vec3 wp = world.waterfallBottom + Vec3{pRng.range(-4.8f, 4.8f), pRng.range(0.2f, 2.2f), pRng.range(-4.8f, 4.8f)};
+            spawnParticle(wp, {pRng.range(-1.2f, 1.8f), pRng.range(0.6f, 1.8f), pRng.range(-1.2f, 1.8f)},
+                pRng.range(4.2f, 8.5f), pRng.range(2.4f, 4.2f), wc, 0.28f, 0.0f, 1.6f);
         }
     }
 
@@ -354,18 +403,26 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
         }
     }
 
-    // Crackling gold sparks rising continuously from grand chests
+    // Crackling gold sparks rising from grand chests + subtle ground glint on buried chests
     for (uint32_t c = 0; c < world.chestCount; ++c) {
         const Chest& ch = world.chests[c];
-        if (!ch.goldSparkle || ch.state == CHEST_OPEN) continue;
+        if (ch.state == CHEST_OPEN) continue;
         float d2 = (ch.pos - camPos).lenSq();
-        if (d2 > 240.0f * 240.0f || activeParticleCount >= MAX_PARTICLES - 60) continue;
-        float rate = (d2 < 80.0f * 80.0f) ? 26.0f : 12.0f;
-        if (pRng.next01() < dt * rate) {
-            Vec3 sp = ch.pos + Vec3{pRng.range(-0.9f, 0.9f) * ch.scale, 0.45f * ch.scale, pRng.range(-0.7f, 0.7f) * ch.scale};
-            Vec3 sv{pRng.range(-2.2f, 2.2f), pRng.range(2.8f, 5.8f), pRng.range(-2.2f, 2.2f)};
-            Vec3 sc = (pRng.next01() < 0.6f) ? Vec3{1.0f, 0.86f, 0.22f} : Vec3{1.0f, 0.96f, 0.58f};
-            spawnParticle(sp, sv, pRng.range(0.20f, 0.38f), pRng.range(0.65f, 1.25f), sc, 0.95f, 4.2f, -0.10f);
+        if (activeParticleCount >= MAX_PARTICLES - 60) continue;
+        if (ch.goldSparkle && d2 <= 240.0f * 240.0f) {
+            float rate = (d2 < 80.0f * 80.0f) ? 26.0f : 12.0f;
+            if (pRng.next01() < dt * rate) {
+                Vec3 sp = ch.pos + Vec3{pRng.range(-0.9f, 0.9f) * ch.scale, 0.45f * ch.scale, pRng.range(-0.7f, 0.7f) * ch.scale};
+                Vec3 sv{pRng.range(-2.2f, 2.2f), pRng.range(2.8f, 5.8f), pRng.range(-2.2f, 2.2f)};
+                Vec3 sc = (pRng.next01() < 0.6f) ? Vec3{1.0f, 0.86f, 0.22f} : Vec3{1.0f, 0.96f, 0.58f};
+                spawnParticle(sp, sv, pRng.range(0.20f, 0.38f), pRng.range(0.65f, 1.25f), sc, 0.95f, 4.2f, -0.10f);
+            }
+        } else if (ch.state == CHEST_BURIED && d2 <= 48.0f * 48.0f) {
+            if (pRng.next01() < dt * 3.5f) {
+                Vec3 gp = ch.pos + Vec3{pRng.range(-0.85f, 0.85f), 0.22f, pRng.range(-0.85f, 0.85f)};
+                spawnParticle(gp, {pRng.range(-0.25f, 0.25f), pRng.range(0.6f, 1.3f), pRng.range(-0.25f, 0.25f)},
+                    pRng.range(0.18f, 0.32f), pRng.range(0.7f, 1.35f), {1.0f, 0.88f, 0.32f}, 0.88f, 0.4f, -0.06f);
+            }
         }
     }
 }
