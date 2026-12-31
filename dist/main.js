@@ -1,3 +1,4 @@
+import { GLB_SLOTS } from './gltf_loader.js';
 import { GpuDriver } from './gpu_driver.js';
 import { InputManager, prettyKey, prettyPad } from './input.js';
 import { SoundEngine } from './audio.js';
@@ -318,6 +319,43 @@ async function boot() {
   $('btn-done-graphics').addEventListener('click', () => { modalOpen = null; syncOverlays(); });
   document.querySelectorAll('.quality-opt').forEach((btn) => {
     btn.addEventListener('click', () => setQuality(Number(btn.dataset.quality)));
+  });
+
+  // Live glTF 2.0 / .glb model importer in graphics modal
+  const glbSelect = $('glb-slot-select');
+  const glbInput = $('glb-file-input');
+  const glbStatus = $('glb-status');
+  if (glbSelect) {
+    glbSelect.innerHTML = GLB_SLOTS.map((s) => `<option value="${s.id}">${s.label} (#${s.id})</option>`).join('');
+  }
+  const getSelectedGlbSlot = () => {
+    const id = Number(glbSelect?.value);
+    return GLB_SLOTS.find((s) => s.id === id) || GLB_SLOTS[0];
+  };
+  $('btn-import-glb')?.addEventListener('click', async () => {
+    const file = glbInput?.files?.[0];
+    if (!file) {
+      if (glbStatus) glbStatus.textContent = 'Välj först en .glb-fil.';
+      return;
+    }
+    const slot = getSelectedGlbSlot();
+    try {
+      const buf = await file.arrayBuffer();
+      const parsed = gpu.replaceMeshFromGlb(slot.id, buf, {
+        targetHeight: slot.targetHeight,
+        defaultMat: slot.defaultMat,
+        centerXZ: true,
+        groundToZero: true,
+      });
+      if (glbStatus) glbStatus.textContent = `Laddade "${file.name}" → ${slot.label} (${parsed.vertCount} hörn, ${Math.round(parsed.indexCount / 3)} tri).`;
+    } catch (err) {
+      if (glbStatus) glbStatus.textContent = `Fel: ${err?.message || err}`;
+    }
+  });
+  $('btn-reset-glb')?.addEventListener('click', () => {
+    const slot = getSelectedGlbSlot();
+    const ok = gpu.restoreDefaultMesh(slot.id);
+    if (glbStatus) glbStatus.textContent = ok ? `Återställde ${slot.label} till standardmodellen.` : `${slot.label} använder redan standardmodellen.`;
   });
 
   $('btn-pause-zones').addEventListener('click', () => { renderZones(); modalOpen = 'zones'; syncOverlays(); });

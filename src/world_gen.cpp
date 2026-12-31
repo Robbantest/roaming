@@ -1129,6 +1129,7 @@ void populateWorld(WorldData& world) {
     world.updraftCount = 0;
     world.dockCount = 0;
     world.seaweedCount = 0;
+    world.shorePropCount = 0;
     world.realm = g_activeRealm;
 
     Rng rng;
@@ -1283,6 +1284,78 @@ void populateWorld(WorldData& world) {
             if (dx * dx + dz * dz < mr * mr) return true;
         }
         return false;
+    };
+
+    auto scatterShoreProps = [&]() {
+        auto tryAddShore = [&](uint8_t kind, float x, float z, float scale) -> bool {
+            if (world.shorePropCount >= MAX_SHORE_PROPS) return false;
+            if (m_fabsf(x) > WORLD_HALF - 18.0f || m_fabsf(z) > WORLD_HALF - 18.0f) return false;
+            if (trailMask(x, z) > 0.14f) return false;
+            if (bridgeDeckHeightAt(world, x, z, -1e6f) > -1e8f) return false;
+            if (dockDeckHeightAt(world, x, z) > -1e8f) return false;
+            for (uint32_t d = 0; d < world.dockCount; ++d) {
+                const FishingDock& dk = world.docks[d];
+                float dx0 = x - dk.pos.x, dz0 = z - dk.pos.z;
+                if (dx0 * dx0 + dz0 * dz0 < 4.5f * 4.5f) return false;
+                float rx = dk.pos.x + dk.waterDir.x * 4.0f;
+                float rz = dk.pos.z + dk.waterDir.z * 4.0f;
+                float dx1 = x - rx, dz1 = z - rz;
+                if (dx1 * dx1 + dz1 * dz1 < 4.5f * 4.5f) return false;
+                float bx = dk.pos.x - dk.waterDir.x * 2.5f;
+                float bz = dk.pos.z - dk.waterDir.z * 2.5f;
+                float dx2 = x - bx, dz2 = z - bz;
+                if (dx2 * dx2 + dz2 * dz2 < 4.5f * 4.5f) return false;
+            }
+            if (insideSolidBld(x, z, 1.35f)) return false;
+            float y = terrainHeight(x, z);
+            if (kind == 0) {
+                // Keep ferns just above waterline on banks
+                bool hw = false;
+                float wl = waterLevelAt(x, z, hw);
+                if (hw && y < wl + 0.04f) return false;
+            }
+            // Also keep slight margin away from bridge abutments/approaches
+            for (uint32_t b = 0; b < world.buildingCount; ++b) {
+                const Building& bld = world.buildings[b];
+                if (bld.kind != BLD_BRIDGE_WOOD && bld.kind != BLD_BRIDGE_STONE) continue;
+                float dx = x - bld.pos.x, dz = z - bld.pos.z;
+                if (dx * dx + dz * dz < 8.5f * 8.5f) return false;
+            }
+            float yOff = (kind == 0) ? -0.05f : -0.18f * scale;
+            world.shoreProps[world.shorePropCount++] = {{x, y + yOff, z}, rng.range(0.0f, TWO_PI), scale, kind};
+            return true;
+        };
+
+        // 1. Riverbanks (z = -245..220) — ferns (kind=0)
+        for (int i = 0; i < 420 && world.shorePropCount < 210; ++i) {
+            float z = rng.range(-245.0f, 220.0f);
+            float side = (i & 1) ? 1.0f : -1.0f;
+            float x = riverCenterX(z) + side * (riverHalfWidth(z) + rng.range(0.8f, 5.2f));
+            tryAddShore(0, x, z, rng.range(0.75f, 1.55f));
+        }
+        // 2. Riverbanks — smooth mossy river boulders (kind=1)
+        for (int i = 0; i < 360 && world.shorePropCount < 350; ++i) {
+            float z = rng.range(-245.0f, 220.0f);
+            float side = (i & 1) ? -1.0f : 1.0f;
+            float x = riverCenterX(z) + side * (riverHalfWidth(z) + rng.range(-1.2f, 2.8f));
+            tryAddShore(1, x, z, rng.range(0.55f, 1.35f));
+        }
+        // 3. Marsh pond ring (-132, 122)
+        for (int i = 0; i < 120 && world.shorePropCount < 420; ++i) {
+            float ang = rng.range(0.0f, TWO_PI);
+            bool rock = (i % 3 == 0);
+            float rad = rock ? rng.range(18.5f, 24.5f) : rng.range(20.5f, 27.5f);
+            tryAddShore(rock ? 1 : 0, -132.0f + m_cosf(ang) * rad, 122.0f + m_sinf(ang) * rad,
+                        rock ? rng.range(0.55f, 1.30f) : rng.range(0.80f, 1.55f));
+        }
+        // 4. Waterfall lagoon ring (-178, -158)
+        for (int i = 0; i < 140 && world.shorePropCount < 490; ++i) {
+            float ang = rng.range(0.0f, TWO_PI);
+            bool rock = (i % 3 == 0);
+            float rad = rock ? rng.range(18.5f, 25.0f) : rng.range(21.0f, 28.5f);
+            tryAddShore(rock ? 1 : 0, -178.0f + m_cosf(ang) * rad, -158.0f + m_sinf(ang) * rad,
+                        rock ? rng.range(0.60f, 1.35f) : rng.range(0.80f, 1.55f));
+        }
     };
 
     auto addNpc = [&](NpcKind k, const char* name, const char* greet, float x, float z, float yaw, uint8_t var, float patrolR = 0.0f, float moveSpd = 0.0f) {
@@ -1673,6 +1746,7 @@ void populateWorld(WorldData& world) {
         for (int i = 0; i < 2; ++i) addAnimal(ANIMAL_DINO_BRACHIOSAURUS,  -135.0f + rng.range(-18.0f, 18.0f), 195.0f + rng.range(-18.0f, 18.0f), 32.0f, static_cast<uint8_t>((i + 1) % 2));
         for (int i = 0; i < 4; ++i) addAnimal(ANIMAL_DINO_PARASAUROLOPHUS,-295.0f + rng.range(-18.0f, 18.0f), 118.0f + rng.range(-18.0f, 18.0f), 30.0f, static_cast<uint8_t>(i % 3));
         for (int i = 0; i < 3; ++i) addAnimal(ANIMAL_DINO_PARASAUROLOPHUS,  62.0f + rng.range(-18.0f, 18.0f), 175.0f + rng.range(-18.0f, 18.0f), 30.0f, static_cast<uint8_t>((i + 1) % 3));
+        scatterShoreProps();
         return;
     }
 
@@ -2094,6 +2168,7 @@ void populateWorld(WorldData& world) {
                 12.0f, static_cast<uint8_t>(rng.rangeInt(0, 3)));
         }
     }
+    scatterShoreProps();
 }
 
 } // namespace ra

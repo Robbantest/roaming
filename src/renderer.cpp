@@ -48,17 +48,31 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
     invertMat4(viewProj, invViewProj);
     frustum.extract(viewProj);
 
-    // Directional shadow frustum shifted & widened forward for cohesive distant tree & cottage shadows
-    Vec3 focus = playerPos_ + fwd * 44.0f;
+    // 2-Cascade Shadow Maps (CSM):
+    // Cascade 0 (Near — razor-sharp across bridges, railings, cottage eaves & ferns!)
+    Vec3 nearFocus = playerPos_ + fwd * 12.0f;
+    Vec3 nearSnap{
+        m_floorf(nearFocus.x / 0.5f) * 0.5f,
+        m_floorf(nearFocus.y / 0.5f) * 0.5f,
+        m_floorf(nearFocus.z / 0.5f) * 0.5f
+    };
+    Vec3 nearEye = nearSnap + sunDir * 85.0f;
+    Mat4 nearView = Mat4::lookAt(nearEye, nearSnap, {0, 1, 0});
+    Mat4 nearProj = Mat4::ortho(-28.0f, 28.0f, -28.0f, 28.0f, 5.0f, 190.0f);
+    Mat4 nearVP = nearProj * nearView;
+    memcpy(lightViewProjNear, nearVP.m, sizeof(lightViewProjNear));
+
+    // Cascade 1 (Far — wide landscape coverage for distant trees & hills!)
+    Vec3 focus = playerPos_ + fwd * 52.0f;
     Vec3 snapFocus{
         m_floorf(focus.x / 2.0f) * 2.0f,
         m_floorf(focus.y / 2.0f) * 2.0f,
         m_floorf(focus.z / 2.0f) * 2.0f
     };
-    Vec3 lightEye = snapFocus + sunDir * 155.0f;
+    Vec3 lightEye = snapFocus + sunDir * 170.0f;
     Mat4 lightView = Mat4::lookAt(lightEye, snapFocus, {0, 1, 0});
-    float shSize = quality < 0.5f ? 78.0f : (quality < 1.5f ? 105.0f : 125.0f);
-    Mat4 lightProj = Mat4::ortho(-shSize, shSize, -shSize, shSize, 10.0f, 360.0f);
+    float shSize = quality < 0.5f ? 92.0f : (quality < 1.5f ? 115.0f : 138.0f);
+    Mat4 lightProj = Mat4::ortho(-shSize, shSize, -shSize, shSize, 10.0f, 390.0f);
     lightViewProj = lightProj * lightView;
 
     // Project distant sun position into screen UV for volumetric god rays
@@ -110,6 +124,10 @@ void Renderer::submitInstance(uint16_t meshId, const Mat4& model, const Vec3& ti
     float d2 = (p - camPos).lenSq();
     if (meshId == MESH_FROG || meshId == MESH_FROG_LEG || meshId == MESH_BUTTERFLY_BODY || meshId == MESH_BUTTERFLY_WING_L || meshId == MESH_BUTTERFLY_WING_R) {
         if (d2 > 95.0f * 95.0f) return;
+    } else if (meshId == MESH_SHORE_FERN) {
+        if (d2 > 115.0f * 115.0f) return;
+    } else if (meshId == MESH_RIVER_PEBBLE) {
+        if (d2 > 140.0f * 140.0f) return;
     } else if (meshId == MESH_SEAWEED) {
         if (d2 > 120.0f * 120.0f) return;
     } else if (meshId == MESH_TREE_PINE || meshId == MESH_TREE_OAK || meshId == MESH_TREE_BIRCH || meshId == MESH_TREE_ANCIENT_PINE || meshId == MESH_STUMP) {

@@ -108,6 +108,18 @@
         <button data-quality="1" class="btn quality-opt active"><strong>Medel</strong><span>Balanserad</span></button>
         <button data-quality="2" class="btn quality-opt"><strong>Hög</strong><span>Extra tätt gräs</span></button>
       </div>
+      <div class="glb-importer">
+        <div class="glb-title">Egna 3D-modeller (.glb)</div>
+        <div class="glb-row">
+          <select id="glb-slot-select" class="glb-select" aria-label="Välj objekt att ersätta"></select>
+          <input id="glb-file-input" type="file" accept=".glb" class="glb-file" />
+        </div>
+        <div class="glb-actions">
+          <button id="btn-import-glb" class="btn">Importera .glb</button>
+          <button id="btn-reset-glb" class="btn subtle">Återställ</button>
+        </div>
+        <div id="glb-status" class="glb-status">Välj en .glb-fil för att ersätta spelets inbyggda modell live.</div>
+      </div>
       <div class="modal-foot">
         <button id="btn-done-graphics" class="btn primary">Bekräfta</button>
       </div>

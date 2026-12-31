@@ -180,6 +180,7 @@ GAME_EXPORT uint32_t get_world_mesh_version() { return g_game().worldMeshVersion
 GAME_EXPORT uint32_t get_dynamic_cape_mesh_id() { return ra::MESH_KNIGHT_CAPE; }
 
 GAME_EXPORT const void* get_uniforms_ptr() { return &g_game().renderer.uniforms; }
+GAME_EXPORT const float* get_light_vp_near_ptr() { return g_game().renderer.lightViewProjNear; }
 GAME_EXPORT const float* get_point_lights_ptr() { return g_game().renderer.pointLights; }
 GAME_EXPORT uint32_t get_point_light_count() { return g_game().renderer.pointLightCount; }
 GAME_EXPORT const float* get_bobber_ptr() { return g_game().renderer.waterBobber; }

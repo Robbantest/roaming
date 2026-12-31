@@ -11,6 +11,7 @@ html = (WEB / "index.html").read_text(encoding="utf-8")
 css = (WEB / "style.css").read_text(encoding="utf-8")
 wasm_b64 = base64.b64encode((DIST / "game.wasm").read_bytes()).decode("ascii")
 
+gltf_js = (WEB / "gltf_loader.js").read_text(encoding="utf-8")
 gpu_js = (WEB / "gpu_driver.js").read_text(encoding="utf-8")
 input_js = (WEB / "input.js").read_text(encoding="utf-8")
 audio_js = (WEB / "audio.js").read_text(encoding="utf-8")
@@ -29,6 +30,7 @@ def strip_mod(src: str) -> str:
 
 bundled_js = "\n\n".join([
     f"window.__WASM_BASE64__ = '{wasm_b64}';",
+    strip_mod(gltf_js),
     strip_mod(gpu_js),
     strip_mod(input_js),
     strip_mod(audio_js),

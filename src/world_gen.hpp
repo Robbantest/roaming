@@ -23,6 +23,7 @@ static constexpr int MAX_ANIMALS = 148;
 static constexpr int MAX_NPCS = 28;
 static constexpr int MAX_DOCKS = 4;
 static constexpr int MAX_SEAWEED = 180;
+static constexpr int MAX_SHORE_PROPS = 520;
 
 enum ItemKind : uint8_t {
     ITEM_NONE = 0,
@@ -264,6 +265,13 @@ struct Seaweed {
     float scale;
 };
 
+struct ShoreProp {
+    Vec3 pos;
+    float yaw;
+    float scale;
+    uint8_t kind; // 0 = lush forest fern cluster, 1 = smooth mossy river boulder cluster
+};
+
 struct WorldData {
     DiscoveryZone zones[MAX_DISCOVERY_ZONES];
     uint32_t zoneCount = 0;
@@ -303,6 +311,9 @@ struct WorldData {
 
     Seaweed seaweeds[MAX_SEAWEED];
     uint32_t seaweedCount = 0;
+
+    ShoreProp shoreProps[MAX_SHORE_PROPS];
+    uint32_t shorePropCount = 0;
 
     // Persistent sword-cut tall grass map (0=tall, 1=cut stubble)
     uint8_t cutGrid[CUT_GRID_RES * CUT_GRID_RES];

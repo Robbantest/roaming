@@ -598,7 +598,7 @@ struct MeshBuilder {
 };
 
 static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm, const WorldData* world = nullptr) {
-    constexpr int N = 44;
+    constexpr int N = 56;
     float x0 = -WORLD_HALF + cx * CHUNK_SIZE;
     float z0 = -WORLD_HALF + cz * CHUNK_SIZE;
     float x1 = x0 + CHUNK_SIZE;
@@ -765,33 +765,33 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
                 mat = 9.0f + m_clampf(bs.rock, 0.0f, 1.0f);
             }
 
-            // Encode genuine underwater depth (<0) vs dry shore-glitter proximity (>0) in vertex windWeight!
+            // Encode genuine underwater depth (<0) vs dry shore wetness/pebble/glitter proximity (>0) in vertex windWeight!
             float waterInfo = 0.0f;
             bool hasW = false;
             float wl = waterLevelAt(x, z, hasW);
             if (hasW && y < wl - 0.03f) {
                 waterInfo = -m_clampf(wl - y, 0.05f, 4.0f);
             } else {
-                float glitter = 0.0f;
+                float wetness = 0.0f;
                 float rwy = 0.0f, bDist = 100.0f;
-                if (isInRiver(x, z, rwy, bDist) || bDist < 3.4f) {
-                    if (bDist > -0.5f && bDist < 3.4f && y >= rwy - 0.03f && y - rwy < 1.5f) {
-                        glitter = m_maxf(glitter, (1.0f - m_smoothstep(0.0f, 3.4f, m_maxf(0.0f, bDist))) * (1.0f - m_smoothstep(0.25f, 1.5f, y - rwy)));
+                if (isInRiver(x, z, rwy, bDist) || bDist < 5.5f) {
+                    if (bDist > -0.5f && bDist < 5.5f && y >= rwy - 0.03f && y - rwy < 1.35f) {
+                        wetness = m_maxf(wetness, (1.0f - m_smoothstep(0.0f, 5.5f, m_maxf(0.0f, bDist))) * (1.0f - m_smoothstep(0.0f, 0.85f, y - rwy)));
                     }
                 }
                 float dMarsh = m_sqrtf((x + 132.0f) * (x + 132.0f) + (z - 122.0f) * (z - 122.0f));
-                if (dMarsh > 18.0f && dMarsh < 27.5f && y >= 5.22f && y < 6.7f) {
-                    glitter = m_maxf(glitter, (1.0f - m_smoothstep(20.0f, 27.5f, dMarsh)) * (1.0f - m_smoothstep(5.45f, 6.7f, y)));
+                if (dMarsh > 18.0f && dMarsh < 29.0f && y >= 5.22f && y < 6.45f) {
+                    wetness = m_maxf(wetness, (1.0f - m_smoothstep(20.0f, 29.0f, dMarsh)) * (1.0f - m_smoothstep(5.22f, 6.10f, y)));
                 }
                 float dLag = m_sqrtf((x + 178.0f) * (x + 178.0f) + (z + 158.0f) * (z + 158.0f));
-                if (dLag > 18.0f && dLag < 28.5f && y >= 10.57f && y < 12.1f) {
-                    glitter = m_maxf(glitter, (1.0f - m_smoothstep(20.5f, 28.5f, dLag)) * (1.0f - m_smoothstep(10.8f, 12.1f, y)));
+                if (dLag > 18.0f && dLag < 30.0f && y >= 10.57f && y < 11.85f) {
+                    wetness = m_maxf(wetness, (1.0f - m_smoothstep(20.5f, 30.0f, dLag)) * (1.0f - m_smoothstep(10.57f, 11.45f, y)));
                 }
                 float dSp = m_sqrtf((x + 205.0f) * (x + 205.0f) + (z + 185.0f) * (z + 185.0f));
-                if (dSp > 8.0f && dSp < 14.5f && y >= 36.15f && y < 37.8f) {
-                    glitter = m_maxf(glitter, (1.0f - m_smoothstep(9.5f, 14.5f, dSp)) * (1.0f - m_smoothstep(36.3f, 37.8f, y)));
+                if (dSp > 8.0f && dSp < 15.5f && y >= 36.15f && y < 37.5f) {
+                    wetness = m_maxf(wetness, (1.0f - m_smoothstep(9.5f, 15.5f, dSp)) * (1.0f - m_smoothstep(36.15f, 37.05f, y)));
                 }
-                waterInfo = m_clampf(glitter, 0.0f, 1.0f);
+                waterInfo = m_clampf(wetness, 0.0f, 1.0f);
             }
 
             float baseAo = m_clampf(0.84f + n.y * 0.20f - bs.waterDepth * 0.12f - tm * 0.06f, 0.55f, 1.05f);
@@ -807,7 +807,7 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
 }
 
 void buildTerrainChunk(MeshLibrary& lib, Arena& arena, Arena& scratch, int cx, int cz, const WorldData* world) {
-    constexpr int N = 44;
+    constexpr int N = 56;
     MeshBuilder mb;
     scratch.reset();
     mb.init(scratch, (N + 1) * (N + 1) + 10, N * N * 6 + 10);
@@ -827,13 +827,11 @@ void buildTerrainChunk(MeshLibrary& lib, Arena& arena, Arena& scratch, int cx, i
 }
 
 static void fillWaterAndUpdraftVerts(MeshLibrary& lib, uint32_t realm) {
-    Vec3 riverCol = (realm == 1u) ? Vec3{0.24f, 0.50f, 0.52f} : Vec3{0.10f, 0.52f, 0.68f};
-    Vec3 marshCol = (realm == 1u) ? Vec3{0.34f, 0.48f, 0.34f} : Vec3{0.14f, 0.44f, 0.42f};
-    Vec3 lagCol   = (realm == 1u) ? Vec3{0.24f, 0.56f, 0.58f} : Vec3{0.10f, 0.60f, 0.76f};
     Vec3 fallCol  = (realm == 1u) ? Vec3{0.92f, 0.78f, 0.52f} : Vec3{0.58f, 0.86f, 0.96f};
     Vec3 updCol   = (realm == 1u) ? Vec3{1.0f, 0.82f, 0.46f}  : Vec3{0.90f, 0.96f, 1.0f};
+    const Vec3 calmFlow{0.5f, 0.5f, 0.18f};
 
-    // River ribbon (mesh 64) — tightened cross-stream width prevents blue slivers on grassy banks!
+    // River ribbon (mesh 64) — tightened cross-stream width + flow-map tangent/speed in r,g,b!
     {
         MeshData& m = lib.meshes[MESH_WATER_RIVER];
         constexpr int COLS = 8;
@@ -844,13 +842,17 @@ static void fillWaterAndUpdraftVerts(MeshLibrary& lib, uint32_t realm) {
                 float t = static_cast<float>(i) / SEGS;
                 float z = m_lerp(zStart, zEnd, t);
                 float cx = riverCenterX(z);
+                float dcx = riverCenterX(z + 1.0f) - riverCenterX(z - 1.0f);
+                float fl = m_sqrtf(dcx * dcx + 4.0f);
+                float fx = dcx / fl, fz = 2.0f / fl;
                 float hw = riverHalfWidth(z) + 0.55f;
                 float y = riverWaterHeight(z);
                 float rapid = (z > 45.0f && z < 98.0f) ? 1.0f : 0.0f;
                 for (int c = 0; c <= COLS; ++c) {
                     float u = static_cast<float>(c) / COLS;
                     float x = m_lerp(cx - hw, cx + hw, u);
-                    m.verts[i * (COLS + 1) + c] = {x, y, z, 0, 1, 0, riverCol.x, riverCol.y, riverCol.z, rapid, u, t};
+                    float flowSpd = (0.45f + 0.55f * m_sinf(u * PI)) * (rapid > 0.5f ? 1.0f : 0.55f);
+                    m.verts[i * (COLS + 1) + c] = {x, y, z, 0, 1, 0, fx * 0.5f + 0.5f, fz * 0.5f + 0.5f, flowSpd, rapid, u, t};
                 }
             }
         }
@@ -862,14 +864,14 @@ static void fillWaterAndUpdraftVerts(MeshLibrary& lib, uint32_t realm) {
             m.verts[i].r = c.x; m.verts[i].g = c.y; m.verts[i].b = c.z;
         }
     };
-    tintMeshCol(MESH_WATER_MARSH, marshCol);
-    tintMeshCol(MESH_WATER_LAGOON, lagCol);
-    // Tint MESH_WATERFALL per sub-material (spring=calm, spillway=rapids, cascade=waterfall) without touching matType!
+    tintMeshCol(MESH_WATER_MARSH, calmFlow);
+    tintMeshCol(MESH_WATER_LAGOON, calmFlow);
+    // Calm pool & spillway get flow-map vector; waterfall cascade (mat >= 1.5) keeps foam/tint color!
     {
         MeshData& m = lib.meshes[MESH_WATERFALL];
         if (m.verts) {
             for (uint32_t i = 0; i < m.vertCount; ++i) {
-                Vec3 c = (m.verts[i].matType < 1.5f) ? lagCol : fallCol;
+                Vec3 c = (m.verts[i].matType < 1.5f) ? calmFlow : fallCol;
                 m.verts[i].r = c.x; m.verts[i].g = c.y; m.verts[i].b = c.z;
             }
         }
@@ -3804,6 +3806,119 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
     }
 }
 
+static void buildShorePropMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
+    // MESH_SHORE_FERN (164): lush riverside fern cluster — mossy crown + 12 arched 2-segment fronds (mat=1.0f)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1600, 4800);
+        const Vec3 crownCol{0.16f, 0.30f, 0.11f};
+        const Vec3 frondBase{0.18f, 0.40f, 0.13f};
+        const Vec3 frondMid{0.28f, 0.56f, 0.17f};
+        const Vec3 frondTip{0.38f, 0.64f, 0.20f};
+        // Solid mossy crown at ground contact
+        mb.addSphere({0.0f, 0.08f, 0.0f}, 0.18f, 0.11f, 0.18f, 5, 8, crownCol, 1.0f, 0.02f, 0.62f);
+
+        static const float kFrondTierLen[12] = {0.92f, 0.84f, 0.96f, 0.78f, 0.88f, 0.74f, 0.62f, 0.56f, 0.66f, 0.54f, 0.60f, 0.50f};
+        static const float kFrondTierH[12]   = {0.52f, 0.46f, 0.56f, 0.42f, 0.50f, 0.44f, 0.72f, 0.66f, 0.74f, 0.64f, 0.70f, 0.62f};
+        static const float kFrondTierW[12]   = {0.17f, 0.16f, 0.18f, 0.15f, 0.16f, 0.15f, 0.13f, 0.12f, 0.13f, 0.12f, 0.13f, 0.12f};
+        static const float kFrondAngOff[12]  = {0.00f, 1.02f, 2.12f, 3.16f, 4.18f, 5.26f, 0.48f, 1.56f, 2.64f, 3.66f, 4.72f, 5.74f};
+
+        auto emitTriFace = [&](const Vec3& a, const Vec3& b, const Vec3& c,
+                               const Vec3& ca, const Vec3& cb, const Vec3& cc,
+                               float wa, float wb, float wc,
+                               float aoa, float aob, float aoc) {
+            Vec3 fn = normalize(cross(b - a, c - a));
+            uint32_t ia = mb.addV(a, fn, ca, 1.0f, wa, aoa);
+            uint32_t ib = mb.addV(b, fn, cb, 1.0f, wb, aob);
+            uint32_t ic = mb.addV(c, fn, cc, 1.0f, wc, aoc);
+            mb.addTri(ia, ib, ic);
+        };
+
+        auto emitQuadFace = [&](const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d,
+                                const Vec3& col, float w0, float w1, float ao) {
+            emitTriFace(a, b, c, col, col, col, w0, w1, w1, ao, ao, ao);
+            emitTriFace(a, c, d, col, col, col, w0, w1, w0, ao, ao, ao);
+        };
+
+        for (int f = 0; f < 12; ++f) {
+            float ang = kFrondAngOff[f];
+            float sa, ca; m_sincosf(ang, sa, ca);
+            float len = kFrondTierLen[f];
+            float h = kFrondTierH[f];
+            float w = kFrondTierW[f];
+            Vec3 fwd{ca, 0.0f, sa};
+            Vec3 side{-sa, 0.0f, ca};
+
+            Vec3 p0 = fwd * 0.08f + Vec3{0.0f, 0.06f, 0.0f};
+            Vec3 p1 = fwd * (len * 0.52f) + Vec3{0.0f, h, 0.0f};
+            Vec3 p2 = fwd * len + Vec3{0.0f, h * 0.54f, 0.0f};
+
+            Vec3 nUp = normalize(Vec3{0.0f, 1.0f, 0.0f} - fwd * 0.25f);
+            Vec3 nTip = normalize(Vec3{0.0f, 0.85f, 0.0f} + fwd * 0.45f);
+            // Ensure (b0l, b0r, b1r) has positive dot with nUp (flip side if needed)
+            Vec3 b0l = p0 - side * (w * 0.42f);
+            Vec3 b0r = p0 + side * (w * 0.42f);
+            Vec3 b1l = p1 - side * w;
+            Vec3 b1r = p1 + side * w;
+            Vec3 b2  = p2;
+            if (dot(cross(b0r - b0l, b1r - b0l), nUp) < 0.0f) {
+                Vec3 tmp0 = b0l; b0l = b0r; b0r = tmp0;
+                Vec3 tmp1 = b1l; b1l = b1r; b1r = tmp1;
+            }
+            float thick = 0.022f;
+            Vec3 u0l = b0l - nUp * thick;
+            Vec3 u0r = b0r - nUp * thick;
+            Vec3 u1l = b1l - nUp * thick;
+            Vec3 u1r = b1r - nUp * thick;
+            Vec3 u2  = b2  - nTip * thick;
+
+            // Closed outward-wound top surface
+            emitTriFace(b0l, b0r, b1r, frondBase, frondBase, frondMid, 0.05f, 0.05f, 0.48f, 0.72f, 0.72f, 0.94f);
+            emitTriFace(b0l, b1r, b1l, frondBase, frondMid,  frondMid, 0.05f, 0.48f, 0.48f, 0.72f, 0.94f, 0.94f);
+            emitTriFace(b1l, b1r, b2,  frondMid,  frondMid,  frondTip, 0.48f, 0.48f, 0.85f, 0.94f, 0.94f, 1.00f);
+
+            // Closed outward-wound bottom surface
+            Vec3 baseUnder = frondBase * 0.72f;
+            Vec3 midUnder  = frondMid * 0.74f;
+            Vec3 tipUnder  = frondTip * 0.78f;
+            emitTriFace(u0r, u0l, u1r, baseUnder, baseUnder, midUnder, 0.05f, 0.05f, 0.48f, 0.58f, 0.58f, 0.78f);
+            emitTriFace(u0l, u1l, u1r, baseUnder, midUnder,  midUnder, 0.05f, 0.48f, 0.48f, 0.58f, 0.78f, 0.78f);
+            emitTriFace(u1r, u1l, u2,  midUnder,  midUnder,  tipUnder, 0.48f, 0.48f, 0.85f, 0.78f, 0.78f, 0.84f);
+
+            // Closed perimeter seam quads (CCW when viewed from outside)
+            emitQuadFace(u0l, u0r, b0r, b0l, crownCol, 0.05f, 0.05f, 0.62f);
+            emitQuadFace(u0r, u1r, b1r, b0r, frondBase, 0.05f, 0.48f, 0.76f);
+            emitQuadFace(u1r, u2,  b2,  b1r, frondMid,  0.48f, 0.85f, 0.86f);
+            emitQuadFace(u2,  u1l, b1l, b2,  frondMid,  0.85f, 0.48f, 0.86f);
+            emitQuadFace(u1l, u0l, b0l, b1l, frondBase, 0.48f, 0.05f, 0.76f);
+        }
+        lib.meshes[MESH_SHORE_FERN] = mb.finalize(arena);
+    }
+
+    // MESH_RIVER_PEBBLE (165): 4 smooth rounded river stones (mat=2.0f) + 2 mossy cushions (mat=1.0f)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1200, 3600);
+        const Vec3 stoneA{0.34f, 0.35f, 0.36f};
+        const Vec3 stoneB{0.42f, 0.40f, 0.38f};
+        const Vec3 stoneC{0.28f, 0.31f, 0.33f};
+        const Vec3 mossA{0.21f, 0.36f, 0.14f};
+        const Vec3 mossB{0.26f, 0.41f, 0.16f};
+
+        mb.addSphere({ 0.00f, 0.24f,  0.00f}, 0.58f, 0.36f, 0.48f, 7, 10, stoneA, 2.0f, 0.0f, 0.88f);
+        mb.addSphere({ 0.42f, 0.17f,  0.22f}, 0.36f, 0.24f, 0.32f, 6,  9, stoneB, 2.0f, 0.0f, 0.84f);
+        mb.addSphere({-0.36f, 0.15f, -0.24f}, 0.34f, 0.22f, 0.30f, 6,  9, stoneC, 2.0f, 0.0f, 0.80f);
+        mb.addSphere({ 0.06f, 0.12f, -0.34f}, 0.28f, 0.17f, 0.26f, 5,  8, stoneB, 2.0f, 0.0f, 0.82f);
+
+        mb.addSphere({-0.14f, 0.46f,  0.08f}, 0.30f, 0.11f, 0.24f, 5,  8, mossA, 1.0f, 0.0f, 0.94f);
+        mb.addSphere({ 0.26f, 0.30f,  0.14f}, 0.20f, 0.08f, 0.18f, 5,  8, mossB, 1.0f, 0.0f, 0.90f);
+
+        lib.meshes[MESH_RIVER_PEBBLE] = mb.finalize(arena);
+    }
+}
+
 void buildAllMeshes(MeshLibrary& lib, Arena& arena, const WorldData* world) {
     g_meshOverflowCount = 0;
     uint8_t* scratchBuf = arena.alloc<uint8_t>(2 * 1024 * 1024, 16);
@@ -3824,6 +3939,7 @@ void buildAllMeshes(MeshLibrary& lib, Arena& arena, const WorldData* world) {
     buildGrassAndQuad(lib, arena, scratch);
     buildFishingAndSeaweedMeshes(lib, arena, scratch);
     buildForestCottagesAndCreatures(lib, arena, scratch);
+    buildShorePropMeshes(lib, arena, scratch);
     fillWaterAndUpdraftVerts(lib, getActiveRealm());
     lib.overflowCount = g_meshOverflowCount;
 }

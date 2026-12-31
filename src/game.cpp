@@ -3017,6 +3017,20 @@ void GameState::submitWorldVisuals() {
         renderer.submitInstance(MESH_SEAWEED, trs(sw.pos, sw.yaw, sw.scale), swTint, 0.0f, false);
     }
 
+    // Lush riverside ferns and smooth mossy river boulders along banks, coves, marsh & lagoon
+    for (uint32_t p = 0; p < world.shorePropCount; ++p) {
+        const ShoreProp& sp = world.shoreProps[p];
+        float maxD = (sp.kind == 0) ? 115.0f : 140.0f;
+        if ((sp.pos - renderer.camPos).lenSq() > maxD * maxD) continue;
+        if (sp.kind == 0) {
+            Vec3 fernTint = isRealm1 ? Vec3{1.10f, 0.86f, 0.50f} : Vec3{0.88f, 1.06f, 0.82f};
+            renderer.submitInstance(MESH_SHORE_FERN, trs(sp.pos, sp.yaw, sp.scale), fernTint, 0.0f, false);
+        } else {
+            Vec3 rockTint = isRealm1 ? Vec3{1.06f, 0.90f, 0.78f} : Vec3{0.94f, 0.98f, 0.96f};
+            renderer.submitInstance(MESH_RIVER_PEBBLE, trs(sp.pos, sp.yaw, sp.scale), rockTint, 0.0f, true);
+        }
+    }
+
     // Underwater cruising ambient fish (6 species varying in size, proportions, speed & color!)
     for (int i = 0; i < MAX_AMBIENT_FISH; ++i) {
         const AmbientFish& f = ambientFish[i];

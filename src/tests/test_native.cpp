@@ -216,7 +216,8 @@ int main() {
             ra::MESH_VTROLL_BODY, ra::MESH_VTROLL_ARM, ra::MESH_VTROLL_LEG,
             ra::MESH_DINO_TRIC_BODY, ra::MESH_DINO_TRIC_HEAD, ra::MESH_DINO_LEG,
             ra::MESH_DINO_STEGO_BODY, ra::MESH_DINO_BRACH_BODY, ra::MESH_DINO_BRACH_NECK,
-            ra::MESH_DINO_PARA_BODY, ra::MESH_DINO_PARA_LEG
+            ra::MESH_DINO_PARA_BODY, ra::MESH_DINO_PARA_LEG,
+            ra::MESH_SHORE_FERN, ra::MESH_RIVER_PEBBLE
         };
         const size_t meshCount = sizeof(solidIds) / sizeof(solidIds[0]);
         bool anyMeshFail = false;
@@ -1563,6 +1564,75 @@ int main() {
             maxBankH5, minBankNy4, maxStepDelta, wRise, sRise);
     }
 
-    std::printf("\nALL 33 TESTS PASSED!\n");
+    // 34. 4-Pillar Realism Upgrade: N=56 terrain, shore props, 2-cascade CSM, PBR/flow/SSR shaders & memory budget
+    {
+        assert(ra::MESH_COUNT == 166);
+        assert(gs.meshes.meshes[ra::MESH_TERRAIN_START].vertCount == 57u * 57u);
+
+        auto checkShoreProps = [&](uint32_t realm) {
+            gs.switchRealm(realm);
+            assert(gs.world.shorePropCount >= 200u);
+            for (uint32_t i = 0; i < gs.world.shorePropCount; ++i) {
+                const ra::ShoreProp& sp = gs.world.shoreProps[i];
+                float tm = ra::trailMask(sp.pos.x, sp.pos.z);
+                if (tm > 0.145f) {
+                    std::printf("[FAIL] Realm %u shoreProp %u on trail (tm=%.3f at %.1f,%.1f)\n",
+                        realm, i, tm, sp.pos.x, sp.pos.z);
+                    assert(false);
+                }
+                if (ra::bridgeDeckHeightAt(gs.world, sp.pos.x, sp.pos.z, -1e6f) > -1e8f) {
+                    std::printf("[FAIL] Realm %u shoreProp %u under/on bridge (%.1f,%.1f)\n",
+                        realm, i, sp.pos.x, sp.pos.z);
+                    assert(false);
+                }
+                if (ra::dockDeckHeightAt(gs.world, sp.pos.x, sp.pos.z) > -1e8f) {
+                    std::printf("[FAIL] Realm %u shoreProp %u under/on dock (%.1f,%.1f)\n",
+                        realm, i, sp.pos.x, sp.pos.z);
+                    assert(false);
+                }
+            }
+            return gs.world.shorePropCount;
+        };
+        uint32_t r0Props = checkShoreProps(0u);
+        uint32_t r1Props = checkShoreProps(1u);
+        gs.switchRealm(0u);
+
+        gs.buildRenderFrame(16.0f / 9.0f);
+        float nearDiff = 0.0f;
+        float nearAbsSum = 0.0f;
+        for (int i = 0; i < 16; ++i) {
+            float vn = gs.renderer.lightViewProjNear[i];
+            float vf = gs.renderer.uniforms.lightViewProj[i];
+            assert(std::isfinite(vn));
+            nearAbsSum += std::fabs(vn);
+            nearDiff += std::fabs(vn - vf);
+        }
+        assert(nearAbsSum > 1e-3f && nearDiff > 1e-3f);
+
+        const ra::MeshData& river = gs.meshes.meshes[ra::MESH_WATER_RIVER];
+        assert(river.vertCount > 0);
+        for (uint32_t i = 0; i < river.vertCount; ++i) {
+            const ra::Vertex& v = river.verts[i];
+            float fx = v.r * 2.0f - 1.0f;
+            float fz = v.g * 2.0f - 1.0f;
+            float fl = std::sqrt(fx * fx + fz * fz);
+            assert(fl >= 0.95f && fl <= 1.05f);
+            assert(v.b > 0.15f);
+        }
+
+        const char* worldFS = get_shader(5);
+        const char* waterFS = get_shader(9);
+        const char* cotFS = get_shader(17);
+        assert(std::strstr(worldFS, "uShadowMapNear") && std::strstr(worldFS, "uPbrAlbedo") && std::strstr(worldFS, "uPbrNormal"));
+        assert(std::strstr(cotFS, "uShadowMapNear") && std::strstr(cotFS, "uPbrAlbedo") && std::strstr(cotFS, "uPbrNormal"));
+        assert(std::strstr(waterFS, "uViewProj") && std::strstr(waterFS, "uQuality"));
+
+        assert(gs.permArena.offset < 32u * 1024u * 1024u);
+        double permMB = static_cast<double>(gs.permArena.offset) / (1024.0 * 1024.0);
+        std::printf("[PASS] Realism upgrade: MESH_COUNT=166, N=56 (3249 verts/chunk), shoreProps R0=%u R1=%u, 2-cascade CSM, river flow-maps, PBR/SSR shaders, permArena=%.2f MB\n",
+            r0Props, r1Props, permMB);
+    }
+
+    std::printf("\nALL 34 TESTS PASSED!\n");
     return 0;
 }

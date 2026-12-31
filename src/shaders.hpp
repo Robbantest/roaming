@@ -41,6 +41,7 @@ layout(location=3) in vec3 aMeta; // matType, windWeight, ao
 
 uniform mat4 uViewProj;
 uniform mat4 uLightVP;
+uniform mat4 uLightVPNear;
 uniform float uTime;
 
 out vec3 vWorldPos;
@@ -48,6 +49,7 @@ out vec3 vNormal;
 out vec3 vColor;
 out vec3 vMeta;
 out vec4 vShadowPos;
+out vec4 vShadowPosNear;
 out float vWaterInfo;
 out float vIsInstanced;
 
@@ -59,6 +61,7 @@ void main() {
     vWaterInfo = aMeta.y;
     vIsInstanced = 0.0;
     vShadowPos = uLightVP * vec4(aPos + vNormal * 0.14, 1.0);
+    vShadowPosNear = uLightVPNear * vec4(aPos + vNormal * 0.07, 1.0);
     gl_Position = uViewProj * vec4(aPos, 1.0);
 }
 )GLSL";
@@ -77,6 +80,7 @@ layout(location=8) in vec4 aTint; // rgb tint multiplier, a = additive shimmer/e
 
 uniform mat4 uViewProj;
 uniform mat4 uLightVP;
+uniform mat4 uLightVPNear;
 uniform float uTime;
 
 out vec3 vWorldPos;
@@ -84,6 +88,7 @@ out vec3 vNormal;
 out vec3 vColor;
 out vec3 vMeta;
 out vec4 vShadowPos;
+out vec4 vShadowPosNear;
 out float vWaterInfo;
 out float vIsInstanced;
 
@@ -107,22 +112,28 @@ void main() {
     vWaterInfo = 0.0;
     vIsInstanced = 1.0;
     vShadowPos = uLightVP * vec4(wp.xyz + wn * 0.12, 1.0);
+    vShadowPosNear = uLightVPNear * vec4(wp.xyz + wn * 0.06, 1.0);
     gl_Position = uViewProj * wp;
 }
 )GLSL";
 
 static const char* kWorldFS = R"GLSL(#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec3 vColor;
 in vec3 vMeta; // matType, shimmer, ao
 in vec4 vShadowPos;
+in vec4 vShadowPosNear;
 in float vWaterInfo;
 in float vIsInstanced;
 
 uniform sampler2D uShadowMap;
+uniform sampler2D uShadowMapNear;
+uniform sampler2DArray uPbrAlbedo;
+uniform sampler2DArray uPbrNormal;
 uniform vec3 uCamPos;
 uniform vec3 uPlayerPos;
 uniform vec3 uSunDir;
@@ -154,30 +165,66 @@ float noise2(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-float sampleShadow(vec4 sp, float ndl) {
-    vec3 proj = sp.xyz / max(sp.w, 0.0001);
-    proj = proj * 0.5 + 0.5;
-    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
-        return 1.0;
-    }
-    float bias = mix(0.0028, 0.0012, clamp(ndl, 0.0, 1.0));
-    vec2 texel = vec2(1.0 / 2048.0);
+void samplePbr(float layer, vec3 p, vec3 n, float scale, out vec3 alb, out float rough, out vec3 nOff, out float pao) {
+    vec3 w = pow(abs(n), vec3(4.0));
+    w /= max(w.x + w.y + w.z, 0.0001);
+    vec2 ux = p.zy * scale;
+    vec2 uy = p.xz * scale;
+    vec2 uz = p.xy * scale;
+    vec4 ax = texture(uPbrAlbedo, vec3(ux, layer));
+    vec4 ay = texture(uPbrAlbedo, vec3(uy, layer));
+    vec4 az = texture(uPbrAlbedo, vec3(uz, layer));
+    vec4 a = ax * w.x + ay * w.y + az * w.z;
+    alb = a.rgb;
+    rough = a.a;
+    vec4 nx = texture(uPbrNormal, vec3(ux, layer));
+    vec4 ny = texture(uPbrNormal, vec3(uy, layer));
+    vec4 nz = texture(uPbrNormal, vec3(uz, layer));
+    vec2 tx = nx.xy * 2.0 - 1.0;
+    vec2 ty = ny.xy * 2.0 - 1.0;
+    vec2 tz = nz.xy * 2.0 - 1.0;
+    nOff = vec3(0.0, tx.y, tx.x) * w.x
+         + vec3(ty.x, 0.0, ty.y) * w.y
+         + vec3(tz.x, tz.y, 0.0) * w.z;
+    pao = nx.a * w.x + ny.a * w.y + nz.a * w.z;
+}
+
+float sampleShadowTex(sampler2D sm, vec3 proj, float bias, float invRes) {
+    vec2 texel = vec2(invRes);
     if (uQuality < 0.5) {
         float s4 = 0.0;
-        s4 += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2(-0.8, -0.8)).r) ? 1.0 : 0.0;
-        s4 += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2( 0.8, -0.8)).r) ? 1.0 : 0.0;
-        s4 += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2(-0.8,  0.8)).r) ? 1.0 : 0.0;
-        s4 += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2( 0.8,  0.8)).r) ? 1.0 : 0.0;
+        s4 += (proj.z - bias <= texture(sm, proj.xy + texel * vec2(-0.8, -0.8)).r) ? 1.0 : 0.0;
+        s4 += (proj.z - bias <= texture(sm, proj.xy + texel * vec2( 0.8, -0.8)).r) ? 1.0 : 0.0;
+        s4 += (proj.z - bias <= texture(sm, proj.xy + texel * vec2(-0.8,  0.8)).r) ? 1.0 : 0.0;
+        s4 += (proj.z - bias <= texture(sm, proj.xy + texel * vec2( 0.8,  0.8)).r) ? 1.0 : 0.0;
         return s4 * 0.25;
     }
     float sum = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             vec2 o = vec2(float(x), float(y)) * texel * 1.35;
-            sum += (proj.z - bias <= texture(uShadowMap, proj.xy + o).r) ? 1.0 : 0.0;
+            sum += (proj.z - bias <= texture(sm, proj.xy + o).r) ? 1.0 : 0.0;
         }
     }
     return sum * (1.0 / 9.0);
+}
+
+float sampleShadowCascade(vec4 spNear, vec4 spFar, float ndl) {
+    vec3 projF = (spFar.xyz / max(spFar.w, 0.0001)) * 0.5 + 0.5;
+    float shFar = 1.0;
+    if (projF.x >= 0.0 && projF.x <= 1.0 && projF.y >= 0.0 && projF.y <= 1.0 && projF.z <= 1.0) {
+        float biasF = mix(0.0028, 0.0012, clamp(ndl, 0.0, 1.0));
+        shFar = sampleShadowTex(uShadowMap, projF, biasF, 1.0 / 2048.0);
+    }
+    vec3 projN = (spNear.xyz / max(spNear.w, 0.0001)) * 0.5 + 0.5;
+    if (projN.x > 0.01 && projN.x < 0.99 && projN.y > 0.01 && projN.y < 0.99 && projN.z <= 1.0) {
+        float biasN = mix(0.0014, 0.0005, clamp(ndl, 0.0, 1.0));
+        float shNear = sampleShadowTex(uShadowMapNear, projN, biasN, 1.0 / 1536.0);
+        float edge = max(abs(projN.x - 0.5), abs(projN.y - 0.5)) * 2.0;
+        float blend = smoothstep(0.84, 0.96, edge);
+        return mix(shNear, shFar, blend);
+    }
+    return shFar;
 }
 
 float bayer4(vec2 p) {
@@ -231,19 +278,26 @@ void main() {
     vec3 baseCol = vColor;
     float micro = noise2(vWorldPos.xz * 0.65);
     float rimScale = (mat > 0.5 && mat < 8.5) ? 1.0 : 0.0;
+    float pbrRough = 0.80;
+    float pbrAo = 1.0;
 
     if (mat > 8.5) {
-        // Seamless meadow-to-cliff transition blended by noise-perturbed rock weight
+        // Seamless meadow-to-cliff transition blended by noise-perturbed rock weight + baked PBR maps!
         float rockT = clamp(mat - 9.0, 0.0, 1.0);
         float edgeNoise = (noise2(vWorldPos.xz * 0.24) - 0.5) * 0.24;
         float blend = smoothstep(0.10, 0.88, rockT + edgeNoise);
+
+        vec3 mAlb, mNOff, rAlb, rNOff;
+        float mRough, mPao, rRough, rPao;
+        samplePbr(2.0, vWorldPos, N, 0.18, mAlb, mRough, mNOff, mPao);
+        samplePbr(1.0, vWorldPos, N, 0.16, rAlb, rRough, rNOff, rPao);
 
         // Meadow shading
         float stroke = noise2(vec2(vWorldPos.x * 0.28 + vWorldPos.z * 0.14, vWorldPos.z * 0.85));
         float macro = noise2(vWorldPos.xz * 0.045);
         float brush = noise2(vec2(vWorldPos.x * 1.4, vWorldPos.z * 0.45));
         float blades = noise2(vec2(vWorldPos.x * 3.4 + sin(vWorldPos.z * 0.9) * 0.5, vWorldPos.z * 4.2));
-        vec3 mCol = vColor * (0.86 + 0.22 * micro) * (0.93 + 0.14 * brush) * (0.94 + 0.14 * blades);
+        vec3 mCol = vColor * mix(vec3(1.0), mAlb * 1.65, 0.34) * (0.88 + 0.18 * micro) * (0.94 + 0.12 * brush) * (0.94 + 0.12 * blades);
         float isTrail = smoothstep(0.02, 0.16, vColor.r - vColor.g * mix(0.88, 1.08, uRealmBlend)) * (1.0 - blend);
         vec3 warmPatch = mix(vec3(1.10, 1.04, 0.78), vec3(1.24, 0.90, 0.62), uRealmBlend);
         mCol = mix(mCol, mCol * warmPatch, smoothstep(0.38, 0.76, macro) * 0.30);
@@ -255,7 +309,7 @@ void main() {
         float nearGrassBed = (1.0 - smoothstep(10.0, 42.0, length(vWorldPos.xz - uPlayerPos.xz)))
                            * (1.0 - isTrail) * (1.0 - blend) * smoothstep(0.65, 0.88, vNormal.y) * (1.0 - uRealmBlend * 0.65);
         mCol *= mix(1.0, 0.68, nearGrassBed);
-        vec3 mN = normalize(N + vec3((micro - 0.5) * 0.18, 0.0, (stroke - 0.5) * 0.18));
+        vec3 mN = normalize(N + vec3((micro - 0.5) * 0.14, 0.0, (stroke - 0.5) * 0.14) + mNOff * 0.28);
         if (isTrail > 0.01) {
             float grit = noise2(vWorldPos.xz * 3.8);
             float pebble = noise2(vWorldPos.xz * 9.5 + vec2(3.1, 7.4));
@@ -273,26 +327,31 @@ void main() {
         vec3 coolCliff = mix(vec3(0.20, 0.36, 0.54), vec3(0.42, 0.14, 0.14), uRealmBlend);
         float sunFace = smoothstep(-0.25, 0.45, dot(N, L));
         vec3 rockPal = mix(coolCliff, warmCliff, sunFace * 0.68 + band * 0.25);
-        vec3 rCol = mix(vColor * (0.72 + 0.42 * strata2), rockPal * (0.82 + 0.30 * band), 0.58);
-        vec3 rN = normalize(N + vec3((strata - 0.5) * 0.38, (strata2 - 0.5) * 0.46, (strata2 - 0.5) * 0.34));
+        vec3 rCol = mix(vColor * (0.72 + 0.42 * strata2), rockPal * (0.82 + 0.30 * band), 0.52);
+        rCol *= mix(vec3(1.0), rAlb * 1.55, 0.42);
+        vec3 rN = normalize(N + vec3((strata - 0.5) * 0.26, (strata2 - 0.5) * 0.32, (strata2 - 0.5) * 0.24) + rNOff * 0.44);
         float moss = smoothstep(0.56, 0.82, vNormal.y) * smoothstep(2.0, 14.0, vWorldPos.y + 4.0) * (1.0 - smoothstep(46.0, 62.0, vWorldPos.y));
         vec3 mossCol = mix(vec3(0.20, 0.48, 0.15), vec3(0.62, 0.32, 0.10), uRealmBlend);
         rCol = mix(rCol, mossCol, moss * 0.65);
 
         baseCol = mix(mCol, rCol, blend);
         N = normalize(mix(mN, rN, blend));
+        pbrRough = mix(mRough, rRough, blend);
+        pbrAo = mix(mPao, rPao, blend);
         rimScale = blend * 0.35;
     } else if (mat < 0.5) {
+        vec3 mAlb, mNOff;
+        float mRough, mPao;
+        samplePbr(2.0, vWorldPos, N, 0.20, mAlb, mRough, mNOff, mPao);
         // Painterly wind-swept meadow strokes synchronized with 3D Gladiator grass waves!
         float stroke = noise2(vec2(vWorldPos.x * 0.28 + vWorldPos.z * 0.14, vWorldPos.z * 0.85));
         float macro = noise2(vWorldPos.xz * 0.045);
         float brush = noise2(vec2(vWorldPos.x * 1.4, vWorldPos.z * 0.45));
         float blades = noise2(vec2(vWorldPos.x * 3.4 + sin(vWorldPos.z * 0.9) * 0.5, vWorldPos.z * 4.2));
         float isTrail = smoothstep(0.02, 0.16, baseCol.r - baseCol.g * mix(0.88, 1.08, uRealmBlend));
-        baseCol *= (0.86 + 0.22 * micro) * (0.93 + 0.14 * brush) * (0.94 + 0.14 * blades);
+        baseCol *= mix(vec3(1.0), mAlb * 1.60, 0.32) * (0.86 + 0.22 * micro) * (0.93 + 0.14 * brush) * (0.94 + 0.14 * blades);
         vec3 warmPatch = mix(vec3(1.24, 1.14, 0.76), vec3(1.28, 0.92, 0.64), uRealmBlend);
         baseCol = mix(baseCol, baseCol * warmPatch, smoothstep(0.38, 0.76, macro) * 0.48);
-        // Subtle synchronized moving wind wave sheen across distant meadows
         vec2 wDir = vec2(0.75, 0.66);
         float gWave = 0.55 + 0.45 * sin(dot(vWorldPos.xz, wDir) * 0.095 - uTime * 1.45);
         baseCol += mix(vec3(0.04, 0.05, 0.01), vec3(0.06, 0.03, 0.01), uRealmBlend) * smoothstep(0.60, 1.0, gWave) * (1.0 - isTrail);
@@ -305,9 +364,14 @@ void main() {
             baseCol = mix(baseCol, trailCol, isTrail);
             N = normalize(N + vec3((grit - 0.5) * 0.28 * isTrail, 0.0, (rut - 0.5) * 0.24 * isTrail));
         }
-        N = normalize(N + vec3((micro - 0.5) * 0.18, 0.0, (stroke - 0.5) * 0.18));
+        N = normalize(N + vec3((micro - 0.5) * 0.14, 0.0, (stroke - 0.5) * 0.14) + mNOff * 0.26);
+        pbrRough = mRough;
+        pbrAo = mPao;
     } else if (mat > 1.5 && mat < 2.5) {
-        // Bold painterly cliff planes — slate/terracotta in Gröna dalen, deep crimson sandstone in Glöddalen!
+        // Bold painterly cliff planes & granite bridges/boulders backed by triplanar PBR Layer 1!
+        vec3 rAlb, rNOff;
+        float rRough, rPao;
+        samplePbr(1.0, vWorldPos, N, 0.24, rAlb, rRough, rNOff, rPao);
         float strata = noise2(vec2(vWorldPos.y * 1.15, vWorldPos.x * 0.18 + vWorldPos.z * 0.18));
         float strata2 = noise2(vec2(vWorldPos.y * 2.8 + strata * 2.0, vWorldPos.x * 0.42 - vWorldPos.z * 0.35));
         float band = sin(vWorldPos.y * 2.0 + strata * 3.6) * 0.5 + 0.5;
@@ -315,20 +379,30 @@ void main() {
         vec3 coolCliff = mix(vec3(0.20, 0.36, 0.54), vec3(0.42, 0.14, 0.14), uRealmBlend);
         float sunFace = smoothstep(-0.25, 0.45, dot(N, L));
         vec3 rockPal = mix(coolCliff, warmCliff, sunFace * 0.68 + band * 0.25);
-        baseCol = mix(baseCol * (0.72 + 0.42 * strata2), rockPal * (0.82 + 0.30 * band), 0.58);
-        N = normalize(N + vec3((strata - 0.5) * 0.38, (strata2 - 0.5) * 0.46, (strata2 - 0.5) * 0.34));
+        baseCol = mix(baseCol * (0.72 + 0.42 * strata2), rockPal * (0.82 + 0.30 * band), 0.50);
+        baseCol *= mix(vec3(1.0), rAlb * 1.55, 0.44);
+        N = normalize(N + vec3((strata - 0.5) * 0.26, (strata2 - 0.5) * 0.32, (strata2 - 0.5) * 0.24) + rNOff * 0.46);
         float moss = smoothstep(0.60, 0.84, vNormal.y) * smoothstep(2.0, 14.0, vWorldPos.y + 4.0) * (1.0 - smoothstep(46.0, 62.0, vWorldPos.y));
         vec3 mossCol = mix(vec3(0.20, 0.48, 0.15), vec3(0.62, 0.32, 0.10), uRealmBlend);
         baseCol = mix(baseCol, mossCol, moss * 0.65);
+        pbrRough = rRough;
+        pbrAo = rPao;
     } else if (mat > 2.5 && mat < 3.5) {
+        // Oak wood planks & fibrous bark backed by triplanar PBR Layer 0!
+        vec3 wAlb, wNOff;
+        float wRough, wPao;
+        samplePbr(0.0, vWorldPos, N, 0.38, wAlb, wRough, wNOff, wPao);
         float b1 = noise2(vec2(vWorldPos.x * 9.0 + vWorldPos.z * 9.0, vWorldPos.y * 1.1));
         float b2 = noise2(vec2(vWorldPos.x * 18.0 - vWorldPos.z * 16.0, vWorldPos.y * 2.8));
         float furrow = smoothstep(0.25, 0.78, b1 * 0.68 + b2 * 0.42);
-        baseCol *= (0.64 + 0.52 * furrow);
-        N = normalize(N + vec3((b1 - 0.5) * 0.42, (b2 - 0.5) * 0.18, (b2 - 0.5) * 0.42));
+        baseCol *= mix(vec3(1.0), wAlb * 1.65, 0.45) * (0.72 + 0.40 * furrow);
+        N = normalize(N + vec3((b1 - 0.5) * 0.24, (b2 - 0.5) * 0.12, (b2 - 0.5) * 0.24) + wNOff * 0.42);
+        pbrRough = wRough;
+        pbrAo = wPao;
     } else if (mat > 3.5 && mat < 4.5) {
         float grain = noise2(vec2(vWorldPos.x * 14.0, vWorldPos.y * 14.0 + vWorldPos.z * 14.0));
         baseCol *= (0.94 + 0.12 * grain);
+        pbrRough = 0.22;
     } else if (mat > 5.5 && mat < 6.5) {
         // Anisotropic micro-stroke fur/skin sheen so wolves, bears, horses & frogs look soft and 3D!
         float fur1 = noise2(vec2(vWorldPos.x * 24.0 + vWorldPos.z * 18.0, vWorldPos.y * 9.0));
@@ -336,6 +410,7 @@ void main() {
         float strand = smoothstep(0.22, 0.85, fur1 * 0.65 + fur2 * 0.45);
         baseCol *= (0.82 + 0.34 * strand);
         N = normalize(N + vec3((fur1 - 0.5) * 0.24, (fur2 - 0.5) * 0.14, (fur1 - 0.5) * 0.22));
+        pbrRough = 0.86;
     } else if (mat > 6.5 && mat < 7.5) {
         // Everest crisp snow & glacial cyan ice facets!
         float iceStrata = noise2(vec2(vWorldPos.x * 0.25 + vWorldPos.z * 0.22, vWorldPos.y * 0.85));
@@ -343,6 +418,7 @@ void main() {
         baseCol = mix(baseCol, vec3(0.66, 0.88, 1.00), smoothstep(0.45, 0.85, iceStrata) * 0.35);
         baseCol += vec3(0.45, 0.55, 0.68) * sparkle * 0.35;
         N = normalize(N + vec3((iceStrata - 0.5) * 0.22, 0.0, (micro - 0.5) * 0.22));
+        pbrRough = 0.34;
     } else if (mat > 7.5 && mat < 8.5) {
         // Rugged charred obsidian/basalt volcano strata with subtle magma underglow near caldera
         float ash = noise2(vec2(vWorldPos.y * 1.35, vWorldPos.x * 0.24 - vWorldPos.z * 0.24));
@@ -350,11 +426,28 @@ void main() {
         baseCol *= (0.62 + 0.54 * ash);
         baseCol += vec3(0.32, 0.07, 0.01) * crack * smoothstep(26.0, 56.0, vWorldPos.y);
         N = normalize(N + vec3((ash - 0.5) * 0.42, (micro - 0.5) * 0.30, (ash - 0.5) * 0.42));
+        pbrRough = 0.68;
     }
+
+    // Wet shoreline pebbles, darkening & damp specular sheen (Layer 3 — ZERO blue streaks!)
+    float wetAmt = 0.0;
+    if (vIsInstanced < 0.5 && vWaterInfo > 0.02) {
+        wetAmt = clamp(vWaterInfo, 0.0, 1.0);
+        vec3 pAlb, pNOff;
+        float pRough, pPao;
+        samplePbr(3.0, vWorldPos, N, 0.42, pAlb, pRough, pNOff, pPao);
+        baseCol = mix(baseCol, pAlb * (0.72 + 0.28 * micro), wetAmt * 0.72);
+        baseCol *= mix(1.0, 0.58, wetAmt);
+        N = normalize(N + pNOff * 0.42 * wetAmt);
+        pbrRough = mix(pbrRough, 0.16, wetAmt);
+        pbrAo = mix(pbrAo, pPao, wetAmt * 0.75);
+    }
+
+    ao *= mix(1.0, pbrAo, 0.55);
 
     float dist = length(uCamPos - vWorldPos);
     float NdotL = dot(N, L);
-    float sh = sampleShadow(vShadowPos, NdotL);
+    float sh = sampleShadowCascade(vShadowPosNear, vShadowPos, NdotL);
     sh = mix(sh, 1.0, smoothstep(135.0, 220.0, dist));
 
     // Keep distant trees, cliffs & props visually grounded with soft canopy/directional shadow coherence!
@@ -391,6 +484,16 @@ void main() {
 
     vec3 lit = baseCol * (hemi * 0.36 * ao * mix(1.0, 0.14, uCaveFactor) + sunCol * sunAmt * 1.24 * outdoor);
 
+    // Subtle roughness-driven Blinn-Phong PBR micro-specular (damp river pebbles shine vividly!)
+    if (mat < 3.5 || mat > 8.5 || wetAmt > 0.02) {
+        vec3 H = normalize(L + V);
+        float ndh = max(dot(N, H), 0.0);
+        float gloss = 1.0 - clamp(pbrRough, 0.12, 0.95);
+        float specPow = mix(10.0, 88.0, gloss * gloss);
+        float specStr = mix(0.04, 0.46, gloss) * (1.0 + wetAmt * 1.15);
+        lit += sunCol * pow(ndh, specPow) * specStr * mix(0.2, 1.0, sh) * outdoor;
+    }
+
     // True submerged riverbed caustics ONLY where terrain vertex is genuinely underwater (vWaterInfo < -0.02)!
     if (vIsInstanced < 0.5 && vWaterInfo < -0.02 && vNormal.y > 0.30) {
         float depth = -vWaterInfo;
@@ -400,12 +503,12 @@ void main() {
         float caust = pow(clamp((ca1 * ca2) * 0.5 + 0.5, 0.0, 1.0), 4.0);
         float subMask = smoothstep(0.05, 0.35, depth) * (1.0 - smoothstep(2.8, 4.2, depth));
         lit += mix(vec3(0.30, 0.62, 0.60), vec3(0.60, 0.48, 0.24), uRealmBlend) * caust * subMask * 0.52 * outdoor;
-    } else if (vIsInstanced < 0.5 && vWaterInfo > 0.02) {
-        // Subtle warm water-reflected sunlight glitter on dry banks right beside water (NO blue streaks!)
+    } else if (vIsInstanced < 0.5 && wetAmt > 0.02) {
+        // Subtle warm water-reflected sunlight glitter on damp banks right beside water (NO blue streaks!)
         float g1 = noise2(vWorldPos.xz * 1.35 + vec2(uTime * 0.42, -uTime * 0.31));
         float g2 = noise2(vWorldPos.xz * 2.65 - vec2(uTime * 0.28,  uTime * 0.46));
         float sparkle = pow(clamp(g1 * g2 * 1.45, 0.0, 1.0), 6.0);
-        lit += vec3(1.00, 0.94, 0.78) * sparkle * vWaterInfo * 0.34 * outdoor;
+        lit += vec3(1.00, 0.94, 0.78) * sparkle * wetAmt * 0.38 * outdoor;
     }
 
     // Dynamic cozy flickering golden-amber point lights from lanterns, cottages & troll dwellings!
@@ -519,6 +622,7 @@ layout(location=5) in vec4 aInst1; // scale, flowerType, cutFactor, seed
 
 uniform mat4 uViewProj;
 uniform mat4 uLightVP;
+uniform mat4 uLightVPNear;
 uniform vec3 uPlayerPos;
 uniform float uTime;
 uniform float uRealmBlend;
@@ -531,6 +635,7 @@ out float vWave;
 out float vAo;
 out float vIsFlower;
 out vec4 vShadowPos;
+out vec4 vShadowPosNear;
 out float vPlayerDist;
 
 void main() {
@@ -602,6 +707,7 @@ void main() {
 
     vColor = col;
     vShadowPos = uLightVP * vec4(wp, 1.0);
+    vShadowPosNear = uLightVPNear * vec4(wp, 1.0);
     gl_Position = uViewProj * vec4(wp, 1.0);
 }
 )GLSL";
@@ -617,9 +723,11 @@ in float vWave;
 in float vAo;
 in float vIsFlower;
 in vec4 vShadowPos;
+in vec4 vShadowPosNear;
 in float vPlayerDist;
 
 uniform sampler2D uShadowMap;
+uniform sampler2D uShadowMapNear;
 uniform vec3 uCamPos;
 uniform vec3 uSunDir;
 uniform float uTime;
@@ -646,10 +754,13 @@ float noise2(vec2 p) {
 void main() {
     vec3 V = normalize(uCamPos - vWorldPos);
     vec3 L = normalize(uSunDir);
-    vec3 sp = (vShadowPos.xyz / max(vShadowPos.w, 0.0001)) * 0.5 + 0.5;
+    vec3 spN = (vShadowPosNear.xyz / max(vShadowPosNear.w, 0.0001)) * 0.5 + 0.5;
+    vec3 spF = (vShadowPos.xyz / max(vShadowPos.w, 0.0001)) * 0.5 + 0.5;
     float sh = 1.0;
-    if (sp.x >= 0.0 && sp.x <= 1.0 && sp.y >= 0.0 && sp.y <= 1.0 && sp.z <= 1.0) {
-        sh = (sp.z - 0.0024 <= texture(uShadowMap, sp.xy).r) ? 1.0 : 0.24;
+    if (spN.x > 0.01 && spN.x < 0.99 && spN.y > 0.01 && spN.y < 0.99 && spN.z <= 1.0) {
+        sh = (spN.z - 0.0011 <= texture(uShadowMapNear, spN.xy).r) ? 1.0 : 0.24;
+    } else if (spF.x >= 0.0 && spF.x <= 1.0 && spF.y >= 0.0 && spF.y <= 1.0 && spF.z <= 1.0) {
+        sh = (spF.z - 0.0024 <= texture(uShadowMap, spF.xy).r) ? 1.0 : 0.24;
     }
 
     float cloud = noise2(vWorldPos.xz * 0.0072 + vec2(uTime * 0.011, -uTime * 0.007));
@@ -814,10 +925,12 @@ in float vWaveH;
 
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
+uniform mat4 uViewProj;
 uniform vec2 uResolution;
 uniform vec3 uCamPos;
 uniform vec3 uSunDir;
 uniform float uTime;
+uniform float uQuality;
 uniform float uRealmBlend;
 uniform float uCaveFactor;
 uniform float uVolcanoGlow;
@@ -903,19 +1016,28 @@ void main() {
         }
     } else {
         // Custom Realistic Water Engine:
-        // Screen-space depth + refraction + caustics + Beer-Lambert absorption + Schlick Fresnel + contact foam!
+        // Screen-space depth + refraction + dual-phase directional flow-maps + caustics + SSR + Beer-Lambert + Schlick Fresnel!
         vec2 screenUv = clamp(gl_FragCoord.xy / max(uResolution, vec2(1.0)), vec2(0.001), vec2(0.999));
         float waterZ = linearDepth(gl_FragCoord.z);
         float bgZ = linearDepth(texture(uSceneDepth, screenUv).r);
         float waterDepth = max(0.0, bgZ - waterZ);
 
-        float flow = (vMeta.x > 0.5) ? 2.15 : 0.42;
-        vec2 uv1 = vWorldPos.xz * 0.55 + vec2(uTime * 0.12, -uTime * flow * 0.55);
-        vec2 uv2 = vWorldPos.xz * 1.15 + vec2(-uTime * 0.18, -uTime * flow * 0.88);
-        vec2 uv3 = vWorldPos.xz * 2.45 + vec2(uTime * 0.25, uTime * 0.19);
-        float h1 = fbm(uv1);
-        float h2 = fbm(uv2);
-        float h3 = noise2(uv3);
+        // Dual-phase flow-map advection encoded in vColor.rg (tangent dir) & vColor.b (speed)
+        vec2 flowDir = vColor.rg * 2.0 - 1.0;
+        float flowLen = length(flowDir);
+        vec2 fDir = (flowLen > 0.04) ? (flowDir / flowLen) : vec2(0.0, 1.0);
+        float flowSpd = max(vColor.b, 0.14) * ((vMeta.x > 0.5) ? 2.15 : 1.0);
+        float fAmp = (flowLen > 0.04) ? (1.15 * flowSpd) : 0.25;
+        float ph0 = fract(uTime * 0.32 * flowSpd);
+        float ph1 = fract(ph0 + 0.5);
+        float wPh = abs(ph0 * 2.0 - 1.0);
+        vec2 fUv0 = vWorldPos.xz * 0.62 - fDir * ph0 * fAmp * 3.8;
+        vec2 fUv1 = vWorldPos.xz * 0.62 - fDir * ph1 * fAmp * 3.8 + vec2(4.7, -2.9);
+        float h1 = mix(fbm(fUv0), fbm(fUv1), wPh);
+        vec2 fUv2 = vWorldPos.xz * 1.28 - fDir * ph0 * fAmp * 5.2 + vec2(-1.3, 3.4);
+        vec2 fUv3 = vWorldPos.xz * 1.28 - fDir * ph1 * fAmp * 5.2 + vec2(2.6, -5.1);
+        float h2 = mix(fbm(fUv2), fbm(fUv3), wPh);
+        float h3 = noise2(vWorldPos.xz * 2.45 + vec2(uTime * 0.25, uTime * 0.19));
         float nx = (h1 - 0.5) * 0.20 + (h2 - 0.5) * 0.16 + (h3 - 0.5) * 0.08;
         float nz = (h2 - 0.5) * 0.20 + (h1 - 0.5) * 0.16 + (h3 - 0.5) * 0.08;
 
@@ -962,7 +1084,7 @@ void main() {
         vec3 tintCol = mix(vec3(0.06, 0.46, 0.56), vec3(0.32, 0.44, 0.38), uRealmBlend);
         refracted = mix(refracted, tintCol, clamp(optDepth * 0.09, 0.0, 0.36));
 
-        // Sky & horizon Fresnel reflection
+        // Sky & horizon Fresnel reflection + 6-step Screen-Space Reflections (SSR) when uQuality >= 0.5!
         vec3 R = reflect(-V, N);
         float skyElev = clamp(R.y, 0.0, 1.0);
         vec3 skyZen = mix(vec3(0.12, 0.46, 0.84), vec3(0.50, 0.18, 0.18), uRealmBlend);
@@ -970,6 +1092,32 @@ void main() {
         vec3 reflCol = mix(skyHor, skyZen, smoothstep(0.0, 0.58, skyElev));
         reflCol = mix(reflCol, vec3(0.22, 0.08, 0.06), uVolcanoGlow * 0.68);
         reflCol = mix(reflCol, vec3(0.80, 0.88, 0.96), uSnowStorm * 0.72);
+
+        if (uQuality >= 0.5 && R.y > -0.05) {
+            vec3 ssrCol = vec3(0.0);
+            float ssrHit = 0.0;
+            vec3 stepPos = vWorldPos;
+            float stepSize = 1.6;
+            for (int k = 0; k < 6; ++k) {
+                stepPos += R * stepSize;
+                stepSize *= 1.52;
+                vec4 clip = uViewProj * vec4(stepPos, 1.0);
+                if (clip.w <= 0.1) break;
+                vec2 sUv = (clip.xy / clip.w) * 0.5 + 0.5;
+                if (sUv.x < 0.02 || sUv.x > 0.98 || sUv.y < 0.02 || sUv.y > 0.98) break;
+                float rayZ = linearDepth(clamp((clip.z / clip.w) * 0.5 + 0.5, 0.0, 1.0));
+                float scnZ = linearDepth(texture(uSceneDepth, sUv).r);
+                float diff = rayZ - scnZ;
+                if (diff > 0.05 && diff < 2.2 + float(k) * 1.15) {
+                    float eX = min(sUv.x, 1.0 - sUv.x);
+                    float eY = min(sUv.y, 1.0 - sUv.y);
+                    ssrHit = smoothstep(0.02, 0.14, min(eX, eY)) * (1.0 - float(k) * 0.08);
+                    ssrCol = texture(uSceneColor, sUv).rgb;
+                    break;
+                }
+            }
+            reflCol = mix(reflCol, ssrCol, clamp(ssrHit * 0.78, 0.0, 0.78));
+        }
 
         // Schlick Fresnel (F0 = 0.02 for clear water)
         float ndv = max(dot(N, V), 0.0);
@@ -985,7 +1133,7 @@ void main() {
         col += sunSpecCol * (pow(ndh, 190.0) * 1.9 + pow(ndh, 28.0) * 0.24) * (1.0 - uSnowStorm * 0.65);
 
         // Shoreline & obstacle contact foam + rapids churning whitewater (faded strictly clear of dry banks!)
-        float foamNoise = noise2(vWorldPos.xz * 2.8 + vec2(uTime * 0.35, -uTime * 0.65));
+        float foamNoise = noise2(vWorldPos.xz * 2.8 - fDir * uTime * 0.65 * flowSpd);
         float shoreEdge = smoothstep(0.02, 0.08, optDepth) * (1.0 - smoothstep(0.04, 0.44, optDepth));
         float shoreFoam = shoreEdge * smoothstep(0.28, 0.78, foamNoise + (1.0 - smoothstep(0.02, 0.14, optDepth)) * 0.50);
         float rapidFoam = (vMeta.x > 0.5) ? smoothstep(0.44, 0.82, h1 + h2 * 0.6) * 0.72 : 0.0;
@@ -1324,6 +1472,7 @@ layout(location=8) in vec4 aTint; // rgb variation tint, a = deterministic cotta
 
 uniform mat4 uViewProj;
 uniform mat4 uLightVP;
+uniform mat4 uLightVPNear;
 uniform float uTime;
 
 out vec3 vWorldPos;
@@ -1333,6 +1482,7 @@ out vec3 vLocalNorm;
 out vec3 vColor;
 out vec3 vMeta; // matType, seed, ao
 out vec4 vShadowPos;
+out vec4 vShadowPosNear;
 
 void main() {
     mat4 model = mat4(aM0, aM1, aM2, aM3);
@@ -1345,12 +1495,14 @@ void main() {
     vColor = aCol * aTint.rgb;
     vMeta = vec3(aMeta.x, aTint.a, aMeta.z);
     vShadowPos = uLightVP * vec4(wp.xyz + wn * 0.12, 1.0);
+    vShadowPosNear = uLightVPNear * vec4(wp.xyz + wn * 0.06, 1.0);
     gl_Position = uViewProj * wp;
 }
 )GLSL";
 
 static const char* kCottageFS = R"GLSL(#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 
 in vec3 vWorldPos;
 in vec3 vLocalPos;
@@ -1359,8 +1511,12 @@ in vec3 vLocalNorm;
 in vec3 vColor;
 in vec3 vMeta; // matType, seed, ao
 in vec4 vShadowPos;
+in vec4 vShadowPosNear;
 
 uniform sampler2D uShadowMap;
+uniform sampler2D uShadowMapNear;
+uniform sampler2DArray uPbrAlbedo;
+uniform sampler2DArray uPbrNormal;
 uniform vec3 uCamPos;
 uniform vec3 uPlayerPos;
 uniform vec3 uSunDir;
@@ -1392,6 +1548,30 @@ float noise2(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+void samplePbr(float layer, vec3 p, vec3 n, float scale, out vec3 alb, out float rough, out vec3 nOff, out float pao) {
+    vec3 w = pow(abs(n), vec3(4.0));
+    w /= max(w.x + w.y + w.z, 0.0001);
+    vec2 ux = p.zy * scale;
+    vec2 uy = p.xz * scale;
+    vec2 uz = p.xy * scale;
+    vec4 ax = texture(uPbrAlbedo, vec3(ux, layer));
+    vec4 ay = texture(uPbrAlbedo, vec3(uy, layer));
+    vec4 az = texture(uPbrAlbedo, vec3(uz, layer));
+    vec4 a = ax * w.x + ay * w.y + az * w.z;
+    alb = a.rgb;
+    rough = a.a;
+    vec4 nx = texture(uPbrNormal, vec3(ux, layer));
+    vec4 ny = texture(uPbrNormal, vec3(uy, layer));
+    vec4 nz = texture(uPbrNormal, vec3(uz, layer));
+    vec2 tx = nx.xy * 2.0 - 1.0;
+    vec2 ty = ny.xy * 2.0 - 1.0;
+    vec2 tz = nz.xy * 2.0 - 1.0;
+    nOff = vec3(0.0, tx.y, tx.x) * w.x
+         + vec3(ty.x, 0.0, ty.y) * w.y
+         + vec3(tz.x, tz.y, 0.0) * w.z;
+    pao = nx.a * w.x + ny.a * w.y + nz.a * w.z;
+}
+
 float bayer4(vec2 p) {
     ivec2 ip = ivec2(mod(p, 4.0));
     int idx = ip.x + ip.y * 4;
@@ -1413,28 +1593,42 @@ float bayer4(vec2 p) {
     return 5.0 / 16.0;
 }
 
-float sampleShadow(vec4 sp, float ndl) {
-    vec3 proj = sp.xyz / max(sp.w, 0.0001);
-    proj = proj * 0.5 + 0.5;
-    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
-    float bias = mix(0.0028, 0.0012, clamp(ndl, 0.0, 1.0));
-    vec2 texel = vec2(1.0 / 2048.0);
+float sampleShadowTex(sampler2D sm, vec3 proj, float bias, float invRes) {
+    vec2 texel = vec2(invRes);
     if (uQuality < 0.5) {
         float s4 = 0.0;
-        s4 += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2(-0.8, -0.8)).r) ? 1.0 : 0.0;
-        s4 += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2( 0.8, -0.8)).r) ? 1.0 : 0.0;
-        s4 += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2(-0.8,  0.8)).r) ? 1.0 : 0.0;
-        s4 += (proj.z - bias <= texture(uShadowMap, proj.xy + texel * vec2( 0.8,  0.8)).r) ? 1.0 : 0.0;
+        s4 += (proj.z - bias <= texture(sm, proj.xy + texel * vec2(-0.8, -0.8)).r) ? 1.0 : 0.0;
+        s4 += (proj.z - bias <= texture(sm, proj.xy + texel * vec2( 0.8, -0.8)).r) ? 1.0 : 0.0;
+        s4 += (proj.z - bias <= texture(sm, proj.xy + texel * vec2(-0.8,  0.8)).r) ? 1.0 : 0.0;
+        s4 += (proj.z - bias <= texture(sm, proj.xy + texel * vec2( 0.8,  0.8)).r) ? 1.0 : 0.0;
         return s4 * 0.25;
     }
     float sum = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             vec2 o = vec2(float(x), float(y)) * texel * 1.35;
-            sum += (proj.z - bias <= texture(uShadowMap, proj.xy + o).r) ? 1.0 : 0.0;
+            sum += (proj.z - bias <= texture(sm, proj.xy + o).r) ? 1.0 : 0.0;
         }
     }
     return sum * (1.0 / 9.0);
+}
+
+float sampleShadowCascade(vec4 spNear, vec4 spFar, float ndl) {
+    vec3 projF = (spFar.xyz / max(spFar.w, 0.0001)) * 0.5 + 0.5;
+    float shFar = 1.0;
+    if (projF.x >= 0.0 && projF.x <= 1.0 && projF.y >= 0.0 && projF.y <= 1.0 && projF.z <= 1.0) {
+        float biasF = mix(0.0028, 0.0012, clamp(ndl, 0.0, 1.0));
+        shFar = sampleShadowTex(uShadowMap, projF, biasF, 1.0 / 2048.0);
+    }
+    vec3 projN = (spNear.xyz / max(spNear.w, 0.0001)) * 0.5 + 0.5;
+    if (projN.x > 0.01 && projN.x < 0.99 && projN.y > 0.01 && projN.y < 0.99 && projN.z <= 1.0) {
+        float biasN = mix(0.0014, 0.0005, clamp(ndl, 0.0, 1.0));
+        float shNear = sampleShadowTex(uShadowMapNear, projN, biasN, 1.0 / 1536.0);
+        float edge = max(abs(projN.x - 0.5), abs(projN.y - 0.5)) * 2.0;
+        float blend = smoothstep(0.84, 0.96, edge);
+        return mix(shNear, shFar, blend);
+    }
+    return shFar;
 }
 
 void main() {
@@ -1465,6 +1659,8 @@ void main() {
     float seed = vMeta.y;
     float ao = clamp(vMeta.z, 0.36, 1.15);
     vec3 baseCol = vColor;
+    float pbrRough = 0.82;
+    float pbrAo = 1.0;
 
     // Triplanar-style wall UV derived cleanly from object-space coordinates
     vec2 wUv = (abs(LN.x) > abs(LN.z)) ? vLocalPos.zy : vLocalPos.xy;
@@ -1476,7 +1672,10 @@ void main() {
     float foliageBack = 0.0;
 
     if (mat > 1.5 && mat < 2.5) {
-        // Staggered fairytale cobblestone masonry with mortar crevices, base dampness & creeping moss
+        // Staggered fairytale cobblestone masonry with baked PBR Layer 1 + mortar crevices & creeping moss
+        vec3 cAlb, cNOff;
+        float cRough, cPao;
+        samplePbr(1.0, vWorldPos, N, 0.36, cAlb, cRough, cNOff, cPao);
         vec2 p = rUv * 2.35 + seedOff;
         float row = floor(p.y);
         vec2 cell = vec2(fract(p.x + mod(row, 2.0) * 0.47 + (hash21(vec2(row, seed)) - 0.5) * 0.16), fract(p.y));
@@ -1485,54 +1684,73 @@ void main() {
         float my = smoothstep(0.0, 0.13, cell.y) * (1.0 - smoothstep(0.87, 1.0, cell.y));
         float stoneMask = mx * my;
         float micro = noise2(vLocalPos.xz * 7.5 + vLocalPos.y * 5.2 + seedOff);
-        vec3 stoneVar = mix(baseCol * 0.72, baseCol * vec3(1.18, 1.12, 1.02), id) * (0.86 + 0.28 * micro);
+        vec3 stoneVar = mix(baseCol * 0.72, baseCol * vec3(1.18, 1.12, 1.02), id) * mix(vec3(1.0), cAlb * 1.55, 0.50) * (0.86 + 0.28 * micro);
         vec3 mortarCol = vec3(0.14, 0.15, 0.13);
         baseCol = mix(mortarCol, stoneVar, stoneMask);
-        // Subtle dampness near ground & lush green moss in crevices + upward ledges
         float damp = 1.0 - smoothstep(0.0, 1.05, vLocalPos.y);
         baseCol *= (1.0 - damp * 0.22);
         float moss = smoothstep(0.32, 0.78, noise2(vLocalPos.xz * 1.9 + vLocalPos.y * 1.4 + seedOff)) * max(smoothstep(0.32, 0.75, N.y), (1.0 - stoneMask) * 0.55);
         vec3 mossCol = mix(vec3(0.14, 0.34, 0.10), vec3(0.42, 0.24, 0.08), uRealmBlend);
         baseCol = mix(baseCol, mossCol, moss * 0.62);
-        N = normalize(N + vec3((micro - 0.5) * 0.26, (stoneMask - 0.5) * 0.28, (id - 0.5) * 0.20));
+        N = normalize(N + vec3((micro - 0.5) * 0.16, (stoneMask - 0.5) * 0.18, (id - 0.5) * 0.14) + cNOff * 0.52);
+        pbrRough = mix(cRough, 0.38, damp * 0.55);
+        pbrAo = cPao;
     } else if (mat > 10.5 && mat < 11.5) {
-        // Aged hand-troweled lime wattle-and-daub plaster varied per cottage seed
+        // Aged hand-troweled lime wattle-and-daub plaster backed by PBR Layer 5!
+        vec3 pAlb, pNOff;
+        float rRough, rPao;
+        samplePbr(5.0, vWorldPos, N, 0.42, pAlb, rRough, pNOff, rPao);
         float trowel = noise2(wUv * 3.2 + seedOff);
         float stucco = noise2(wUv * 12.5 - seedOff * 0.4);
         vec3 tintVar = mix(vec3(0.95, 0.90, 0.80), vec3(1.06, 0.98, 0.86), fract(seed * 3.7));
-        baseCol = baseCol * tintVar * (0.86 + 0.20 * trowel + 0.09 * stucco);
-        // Subtle soft eave AO under roofline
+        baseCol = baseCol * tintVar * mix(vec3(1.0), pAlb * 1.25, 0.48) * (0.88 + 0.18 * trowel + 0.08 * stucco);
         float eaveAo = mix(0.76, 1.0, 1.0 - smoothstep(2.4, 3.25, vLocalPos.y));
         ao *= eaveAo;
-        N = normalize(N + vec3((stucco - 0.5) * 0.16, (trowel - 0.5) * 0.12, (stucco - 0.5) * 0.16));
+        N = normalize(N + vec3((stucco - 0.5) * 0.12, (trowel - 0.5) * 0.10, (stucco - 0.5) * 0.12) + pNOff * 0.36);
+        pbrRough = rRough;
+        pbrAo = rPao;
     } else if (mat > 11.5 && mat < 12.5) {
-        // Deep weathered carved oak timber framing & arched plank doors with subtle iron band darkening
+        // Deep weathered carved oak timber framing & arched plank doors backed by PBR Layer 0!
+        vec3 wAlb, wNOff;
+        float wRough, wPao;
+        samplePbr(0.0, vWorldPos, N, 0.48, wAlb, wRough, wNOff, wPao);
         float grain = noise2(vec2(wUv.x * 16.0, wUv.y * 2.2) + seedOff);
         float plank = smoothstep(0.0, 0.08, fract(wUv.x * 3.4)) * (1.0 - smoothstep(0.92, 1.0, fract(wUv.x * 3.4)));
-        baseCol *= (0.72 + 0.38 * grain) * (0.78 + 0.22 * plank);
-        N = normalize(N + vec3((grain - 0.5) * 0.24, (plank - 0.5) * 0.16, (grain - 0.5) * 0.22));
+        baseCol *= mix(vec3(1.0), wAlb * 1.65, 0.52) * (0.76 + 0.34 * grain) * (0.80 + 0.20 * plank);
+        N = normalize(N + vec3((grain - 0.5) * 0.18, (plank - 0.5) * 0.12, (grain - 0.5) * 0.16) + wNOff * 0.48);
+        pbrRough = wRough;
+        pbrAo = wPao;
     } else if (mat > 12.5 && mat < 13.5) {
-        // Thick layered fibrous golden-brown thatched roof (Ref 1!)
+        // Thick layered fibrous golden-brown thatched roof backed by PBR Layer 4!
+        vec3 tAlb, tNOff;
+        float tRough, tPao;
+        samplePbr(4.0, vWorldPos, N, 0.42, tAlb, tRough, tNOff, tPao);
         float slopeCoord = vLocalPos.y * 3.8 + abs(vLocalPos.z) * 1.4;
         float strand = noise2(vec2(vLocalPos.x * 11.5, slopeCoord * 1.8) + seedOff);
         float fine = noise2(vec2(vLocalPos.x * 28.0, slopeCoord * 3.5) - seedOff);
         float course = smoothstep(0.0, 0.35, fract(vLocalPos.y * 2.4));
         vec3 thatchDark = baseCol * vec3(0.70, 0.62, 0.48);
         vec3 thatchLit  = baseCol * vec3(1.18, 1.08, 0.84);
-        baseCol = mix(thatchDark, thatchLit, strand * 0.65 + fine * 0.35) * (0.76 + 0.28 * course);
-        // Organic green moss patches creeping across aged thatch
+        baseCol = mix(thatchDark, thatchLit, strand * 0.65 + fine * 0.35) * mix(vec3(1.0), tAlb * 1.55, 0.48) * (0.78 + 0.26 * course);
         float rMoss = smoothstep(0.56, 0.82, noise2(vLocalPos.xz * 0.95 + seedOff * 1.7));
         vec3 mCol = mix(vec3(0.15, 0.35, 0.11), vec3(0.45, 0.28, 0.10), uRealmBlend);
         baseCol = mix(baseCol, mCol, rMoss * 0.55);
-        N = normalize(N + vec3((strand - 0.5) * 0.32, (course - 0.5) * 0.26, (fine - 0.5) * 0.26));
+        N = normalize(N + vec3((strand - 0.5) * 0.22, (course - 0.5) * 0.18, (fine - 0.5) * 0.18) + tNOff * 0.46);
+        pbrRough = tRough;
+        pbrAo = tPao;
     } else if (mat > 13.5 && mat < 14.5) {
-        // Lush fairytale velvet moss-carpet roof (Ref 2!)
+        // Lush fairytale velvet moss-carpet roof backed by PBR Layer 2!
+        vec3 mAlb, mNOff;
+        float mRough, mPao;
+        samplePbr(2.0, vWorldPos, N, 0.35, mAlb, mRough, mNOff, mPao);
         float clump = noise2(vLocalPos.xz * 2.4 + vLocalPos.y * 1.2 + seedOff);
         float tuft = noise2(vLocalPos.xz * 9.5 + vLocalPos.y * 4.5 - seedOff);
         vec3 deepMoss = mix(vec3(0.09, 0.22, 0.08), vec3(0.32, 0.16, 0.08), uRealmBlend);
         vec3 brightMoss = mix(vec3(0.24, 0.46, 0.14), vec3(0.58, 0.34, 0.11), uRealmBlend);
-        baseCol = mix(deepMoss, brightMoss, smoothstep(0.22, 0.80, clump * 0.65 + tuft * 0.42));
-        N = normalize(N + vec3((clump - 0.5) * 0.32, (tuft - 0.5) * 0.24, (clump - 0.5) * 0.30));
+        baseCol = mix(deepMoss, brightMoss, smoothstep(0.22, 0.80, clump * 0.65 + tuft * 0.42)) * mix(vec3(1.0), mAlb * 1.65, 0.42);
+        N = normalize(N + vec3((clump - 0.5) * 0.22, (tuft - 0.5) * 0.16, (clump - 0.5) * 0.20) + mNOff * 0.38);
+        pbrRough = mRough;
+        pbrAo = mPao;
     } else if (mat > 14.5 && mat < 15.5) {
         // Softly glowing leaded-glass mullioned cottage windows (warm hearth glow, NOT neon!)
         isSoftWin = 1.0;
@@ -1544,9 +1762,11 @@ void main() {
         isPond = 1.0;
     }
 
+    ao *= mix(1.0, pbrAo, 0.55);
+
     float dist = length(uCamPos - vWorldPos);
     float NdotL = dot(N, L);
-    float sh = sampleShadow(vShadowPos, NdotL);
+    float sh = sampleShadowCascade(vShadowPosNear, vShadowPos, NdotL);
     sh = mix(sh, 1.0, smoothstep(135.0, 220.0, dist));
 
     float celBand = smoothstep(-0.08, 0.14, NdotL);
@@ -1562,6 +1782,13 @@ void main() {
     vec3 hemi = mix(mix(vec3(0.14, 0.24, 0.10), vec3(0.30, 0.13, 0.05), uRealmBlend), mix(skyShadow, skyTop, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)), 0.82);
 
     vec3 lit = baseCol * (hemi * 0.38 * ao * mix(1.0, 0.18, uCaveFactor) + sunCol * sunAmt * 1.18 * outdoor);
+
+    if (isSoftWin < 0.5 && isPond < 0.5) {
+        vec3 H = normalize(L + V);
+        float ndh = max(dot(N, H), 0.0);
+        float gloss = 1.0 - clamp(pbrRough, 0.15, 0.95);
+        lit += sunCol * pow(ndh, mix(10.0, 72.0, gloss * gloss)) * mix(0.04, 0.36, gloss) * mix(0.2, 1.0, sh) * outdoor;
+    }
 
     if (isSoftWin > 0.5) {
         // Procedural leaded-glass crosspane/diamond muntin grid + gentle flickering candlelight warmth

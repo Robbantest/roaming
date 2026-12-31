@@ -1,4 +1,6 @@
 // Thin WebGL2 driver executing render commands produced by the C++ Wasm renderer.
+import { parseGlbToRoamingMesh } from './gltf_loader.js';
+
 export class GpuDriver {
   constructor(canvas, wasmExports, readCStr) {
     this.canvas = canvas;
@@ -18,11 +20,14 @@ export class GpuDriver {
     this.floatExt = gl.getExtension('EXT_color_buffer_float');
     this.useHdr = !!this.floatExt;
     this.shadowSize = 2048;
+    this.shadowSizeNear = 1536;
     this.quality = 1;
+    this.defaultMeshes = new Map();
 
     this._initShaders();
     this._initBuffers();
     this._initShadowMap();
+    this._initPbrTextures();
     this._initSceneFbo(1280, 720);
     this._uploadAllMeshes();
   }
@@ -74,14 +79,14 @@ export class GpuDriver {
       for (const n of names) out[n] = gl.getUniformLocation(p, n);
       return out;
     };
-    const worldNames = ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uPlayerPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount'];
+    const worldNames = ['uViewProj', 'uLightVP', 'uLightVPNear', 'uShadowMap', 'uShadowMapNear', 'uPbrAlbedo', 'uPbrNormal', 'uCamPos', 'uPlayerPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount'];
     this.uShadowStatic = getU(this.progShadowStatic, ['uLightVP']);
     this.uShadowInst = getU(this.progShadowInst, ['uLightVP']);
     this.uWorldStatic = getU(this.progWorldStatic, worldNames);
     this.uWorldInst = getU(this.progWorldInst, worldNames);
     this.uCottage = getU(this.progCottage, worldNames);
-    this.uGrass = getU(this.progGrass, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uPlayerPos', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount']);
-    this.uWater = getU(this.progWater, ['uViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uPlayerPos', 'uBobberPos', 'uSceneColor', 'uSceneDepth', 'uResolution', 'uVolcanoGlow', 'uSnowStorm']);
+    this.uGrass = getU(this.progGrass, ['uViewProj', 'uLightVP', 'uLightVPNear', 'uShadowMap', 'uShadowMapNear', 'uCamPos', 'uSunDir', 'uPlayerPos', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount']);
+    this.uWater = getU(this.progWater, ['uViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uPlayerPos', 'uBobberPos', 'uSceneColor', 'uSceneDepth', 'uResolution', 'uVolcanoGlow', 'uSnowStorm']);
     this.uSky = getU(this.progSky, ['uInvViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm']);
     this.uParticle = getU(this.progParticle, ['uViewProj', 'uCamRight', 'uCamUp']);
     this.uPost = getU(this.progPost, ['uScene', 'uDepth', 'uTexelSize', 'uWakeFade', 'uQuality', 'uSunScreen', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uTime']);
@@ -91,7 +96,7 @@ export class GpuDriver {
     const gl = this.gl;
     this.instanceVbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, 4096 * 80, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, 6144 * 80, gl.DYNAMIC_DRAW);
 
     this.grassVbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.grassVbo);
@@ -106,20 +111,222 @@ export class GpuDriver {
 
   _initShadowMap() {
     const gl = this.gl;
-    this.shadowTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, this.shadowSize, this.shadowSize, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-
-    this.shadowFbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.shadowTex, 0);
-    gl.drawBuffers([gl.NONE]);
-    gl.readBuffer(gl.NONE);
+    const makeShadow = (size) => {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+      gl.drawBuffers([gl.NONE]);
+      gl.readBuffer(gl.NONE);
+      return { tex, fbo };
+    };
+    const far = makeShadow(this.shadowSize);
+    this.shadowTex = far.tex;
+    this.shadowFbo = far.fbo;
+    const near = makeShadow(this.shadowSizeNear);
+    this.shadowTexNear = near.tex;
+    this.shadowFboNear = near.fbo;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  _initPbrTextures() {
+    const gl = this.gl;
+    const S = 256;
+    const LAYERS = 6;
+    const albData = new Uint8Array(S * S * LAYERS * 4);
+    const nrmData = new Uint8Array(S * S * LAYERS * 4);
+    const height = new Float32Array(S * S);
+
+    const hash2 = (x, y, p, s) => {
+      const wx = ((x % p) + p) % p;
+      const wy = ((y % p) + p) % p;
+      let h = Math.imul(wx, 374761393) + Math.imul(wy, 668265263) + Math.imul(s, 1442695041);
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+    };
+    const vnoise = (u, v, p, s) => {
+      const x = u * p, y = v * p;
+      const xi = Math.floor(x), yi = Math.floor(y);
+      const fx = x - xi, fy = y - yi;
+      const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+      const a = hash2(xi, yi, p, s), b = hash2(xi + 1, yi, p, s);
+      const c = hash2(xi, yi + 1, p, s), d = hash2(xi + 1, yi + 1, p, s);
+      return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+    };
+    const fbm = (u, v, baseP, s) => (
+      vnoise(u, v, baseP, s) * 0.52 +
+      vnoise(u, v, baseP * 2, s + 17) * 0.28 +
+      vnoise(u, v, baseP * 4, s + 31) * 0.14 +
+      vnoise(u, v, baseP * 8, s + 53) * 0.06
+    );
+    const clamp8 = (x) => Math.max(0, Math.min(255, Math.round(x * 255)));
+
+    // Precompute tiled Voronoi stone cells for pebbles (Layer 3)
+    const pebblePts = [];
+    for (let i = 0; i < 64; ++i) {
+      pebblePts.push([hash2(i, 1, 997, 303), hash2(i, 2, 997, 409), 0.72 + hash2(i, 3, 997, 521) * 0.52]);
+    }
+
+    for (let layer = 0; layer < LAYERS; ++layer) {
+      const baseOff = layer * S * S * 4;
+      for (let y = 0; y < S; ++y) {
+        const v = y / S;
+        for (let x = 0; x < S; ++x) {
+          const u = x / S;
+          const idx = y * S + x;
+          let r = 0.6, g = 0.6, b = 0.6, rough = 0.8, h = 0.5;
+
+          if (layer === 0) {
+            // Oak wood planks
+            const plankN = 4;
+            const py = v * plankN;
+            const pRow = Math.floor(py);
+            const pFrac = py - pRow;
+            const seam = Math.min(pFrac, 1 - pFrac);
+            const seamMask = Math.min(1, seam / 0.045);
+            const endOff = hash2(pRow, 0, 17, 11) * 0.9;
+            const endFrac = ((u + endOff) % 1 + 1) % 1;
+            const endMask = Math.min(1, Math.min(endFrac, 1 - endFrac) / 0.025);
+            const joint = seamMask * endMask;
+            const grain = fbm(u * 1.0, v * 1.0 + Math.sin(u * Math.PI * 2 + pRow * 2.1) * 0.03, 12, 10 + pRow);
+            const fine = vnoise(u, v, 32, 23);
+            const tone = 0.82 + hash2(pRow, 7, 17, 91) * 0.30;
+            h = (0.35 + grain * 0.45 + fine * 0.14) * (0.25 + 0.75 * joint);
+            r = (0.44 + grain * 0.24) * tone * (0.38 + 0.62 * joint);
+            g = (0.30 + grain * 0.17) * tone * (0.36 + 0.64 * joint);
+            b = (0.18 + grain * 0.10) * tone * (0.34 + 0.66 * joint);
+            rough = 0.64 + (1 - grain) * 0.18 + (1 - joint) * 0.12;
+          } else if (layer === 1) {
+            // Mossy cobble / granite
+            const rows = 4, cols = 4;
+            const ry = v * rows;
+            const rIdx = Math.floor(ry);
+            const cx = u * cols + (rIdx % 2) * 0.5;
+            const cIdx = Math.floor(cx);
+            const fx = cx - cIdx, fy = ry - rIdx;
+            const id = hash2(cIdx, rIdx, 64, 71);
+            const warp = (fbm(u, v, 8, 41) - 0.5) * 0.12;
+            const mx = Math.min(fx + warp, 1 - fx - warp);
+            const my = Math.min(fy + warp * 0.8, 1 - fy - warp * 0.8);
+            const stone = Math.max(0, Math.min(1, Math.min(mx, my) / 0.11));
+            const speck = fbm(u, v, 16, 131);
+            const moss = Math.max(0, Math.min(1, (fbm(u, v, 6, 199) - 0.52) * 3.0)) * (1 - stone * 0.65);
+            h = stone * (0.55 + speck * 0.40) + 0.08 * (1 - stone);
+            const sr = (0.42 + id * 0.22) * (0.78 + speck * 0.40);
+            const sg = (0.41 + id * 0.20) * (0.78 + speck * 0.40);
+            const sb = (0.39 + id * 0.18) * (0.78 + speck * 0.38);
+            r = (0.20 * (1 - stone) + sr * stone) * (1 - moss) + 0.18 * moss;
+            g = (0.21 * (1 - stone) + sg * stone) * (1 - moss) + 0.36 * moss;
+            b = (0.18 * (1 - stone) + sb * stone) * (1 - moss) + 0.14 * moss;
+            rough = 0.62 + speck * 0.22 + moss * 0.14 + (1 - stone) * 0.10;
+          } else if (layer === 2) {
+            // Forest moss / meadow loam
+            const f1 = fbm(u, v, 8, 211);
+            const f2 = fbm(u, v, 20, 263);
+            const turf = Math.max(0, Math.min(1, f1 * 0.62 + f2 * 0.38));
+            h = turf * 0.85 + vnoise(u, v, 32, 277) * 0.15;
+            r = 0.28 + turf * 0.22;
+            g = 0.42 + turf * 0.28;
+            b = 0.22 + turf * 0.12;
+            rough = 0.78 + (1 - turf) * 0.18;
+          } else if (layer === 3) {
+            // Wet river pebbles (tiled Voronoi)
+            let d1 = 9, d2 = 9, pid = 0;
+            for (let i = 0; i < pebblePts.length; ++i) {
+              const p = pebblePts[i];
+              let dx = Math.abs(u - p[0]); if (dx > 0.5) dx = 1 - dx;
+              let dy = Math.abs(v - p[1]); if (dy > 0.5) dy = 1 - dy;
+              const d = Math.hypot(dx, dy) / p[2];
+              if (d < d1) { d2 = d1; d1 = d; pid = i; }
+              else if (d < d2) d2 = d;
+            }
+            const edge = Math.max(0, Math.min(1, (d2 - d1) / 0.032));
+            const dome = Math.max(0, Math.min(1, 1 - d1 * 6.5));
+            const tone = hash2(pid, 9, 997, 613);
+            const speck = vnoise(u, v, 32, 617);
+            h = edge * (0.25 + dome * 0.75);
+            const pr = 0.24 + tone * 0.24 + speck * 0.08;
+            const pg = 0.23 + tone * 0.20 + speck * 0.07;
+            const pb = 0.21 + tone * 0.18 + speck * 0.06;
+            r = 0.11 * (1 - edge) + pr * edge;
+            g = 0.10 * (1 - edge) + pg * edge;
+            b = 0.09 * (1 - edge) + pb * edge;
+            rough = 0.16 + (1 - edge) * 0.34 + speck * 0.08;
+          } else if (layer === 4) {
+            // Thatch / fibrous bark
+            const course = (v * 6) % 1;
+            const strand = vnoise(u, v, 24, 701) * 0.65 + fbm(u, v * 0.5, 16, 733) * 0.35;
+            const rib = 0.5 + 0.5 * Math.sin((u * 32 + strand * 1.4) * Math.PI * 2);
+            h = (strand * 0.6 + rib * 0.25) * (0.45 + 0.55 * course);
+            r = (0.48 + strand * 0.24) * (0.72 + 0.28 * course);
+            g = (0.37 + strand * 0.18) * (0.72 + 0.28 * course);
+            b = (0.22 + strand * 0.12) * (0.70 + 0.30 * course);
+            rough = 0.78 + (1 - rib) * 0.16;
+          } else {
+            // Hand-troweled lime plaster
+            const t1 = fbm(u, v, 6, 809);
+            const t2 = fbm(u, v, 18, 829);
+            const trowel = Math.sin((u * 3 + v * 2 + t1 * 1.6) * Math.PI * 2) * 0.5 + 0.5;
+            h = t1 * 0.45 + t2 * 0.30 + trowel * 0.25;
+            r = 0.74 + t1 * 0.14 + t2 * 0.06;
+            g = 0.70 + t1 * 0.14 + t2 * 0.05;
+            b = 0.62 + t1 * 0.12 + t2 * 0.04;
+            rough = 0.74 + (1 - trowel) * 0.16;
+          }
+
+          height[idx] = h;
+          const o = baseOff + idx * 4;
+          albData[o + 0] = clamp8(r);
+          albData[o + 1] = clamp8(g);
+          albData[o + 2] = clamp8(b);
+          albData[o + 3] = clamp8(rough);
+        }
+      }
+
+      // Wrapped 3x3 Sobel normal + cavity AO pass
+      const hAt = (px, py) => height[(((py % S) + S) % S) * S + (((px % S) + S) % S)];
+      const strength = (layer === 3 || layer === 1) ? 3.2 : (layer === 0 || layer === 4 ? 2.6 : 1.7);
+      for (let y = 0; y < S; ++y) {
+        for (let x = 0; x < S; ++x) {
+          const tl = hAt(x - 1, y - 1), tc = hAt(x, y - 1), tr = hAt(x + 1, y - 1);
+          const ml = hAt(x - 1, y),                        mr = hAt(x + 1, y);
+          const bl = hAt(x - 1, y + 1), bc = hAt(x, y + 1), br = hAt(x + 1, y + 1);
+          const dx = (tr + 2 * mr + br) - (tl + 2 * ml + bl);
+          const dy = (bl + 2 * bc + br) - (tl + 2 * tc + tr);
+          let nx = -dx * strength, ny = -dy * strength, nz = 1.0;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          nx /= nl; ny /= nl; nz /= nl;
+          const avg = (tl + tc + tr + ml + mr + bl + bc + br) / 8;
+          const ao = Math.max(0.45, Math.min(1.0, 0.88 + (hAt(x, y) - avg) * 1.4));
+          const o = baseOff + (y * S + x) * 4;
+          nrmData[o + 0] = clamp8(nx * 0.5 + 0.5);
+          nrmData[o + 1] = clamp8(ny * 0.5 + 0.5);
+          nrmData[o + 2] = clamp8(nz * 0.5 + 0.5);
+          nrmData[o + 3] = clamp8(ao);
+        }
+      }
+    }
+
+    const uploadArr = (data) => {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, S, S, LAYERS, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+      return tex;
+    };
+    this.pbrAlbedoTex = uploadArr(albData);
+    this.pbrNormalTex = uploadArr(nrmData);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
   }
 
   _initSceneFbo(w, h) {
@@ -293,12 +500,83 @@ export class GpuDriver {
   _reuploadMeshVerts(id, mem) {
     const gl = this.gl;
     const m = this.meshes[id];
-    if (!m) return;
+    if (!m || m.customGlb) return;
     const vCount = this.wasm.get_mesh_vert_count(id);
     if (vCount === 0) return;
     const vPtr = this.wasm.get_mesh_verts(id);
     gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(mem, vPtr, vCount * 12));
+  }
+
+  replaceMeshFromGlb(meshId, arrayBuffer, opts = {}) {
+    const gl = this.gl;
+    const id = Number(meshId);
+    if (!Number.isInteger(id) || id < 64 || id >= this.meshes.length || id === 113 || id === 114 || id === 116) {
+      throw new Error(`Mesh-ID ${id} kan inte ersättas med .glb.`);
+    }
+    const parsed = parseGlbToRoamingMesh(arrayBuffer, opts);
+    if (!this.defaultMeshes.has(id) && this.meshes[id]) {
+      this.defaultMeshes.set(id, this.meshes[id]);
+    }
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, parsed.verts, gl.STATIC_DRAW);
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, parsed.indices, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 48, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 48, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 48, 24);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 48, 36);
+
+    const vaoInst = gl.createVertexArray();
+    gl.bindVertexArray(vaoInst);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 48, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 48, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 48, 24);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 48, 36);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
+    for (let col = 0; col < 4; ++col) {
+      gl.enableVertexAttribArray(4 + col);
+      gl.vertexAttribPointer(4 + col, 4, gl.FLOAT, false, 80, col * 16);
+      gl.vertexAttribDivisor(4 + col, 1);
+    }
+    gl.enableVertexAttribArray(8);
+    gl.vertexAttribPointer(8, 4, gl.FLOAT, false, 80, 64);
+    gl.vertexAttribDivisor(8, 1);
+    gl.bindVertexArray(null);
+
+    const prev = this.meshes[id];
+    if (prev && prev.customGlb) {
+      gl.deleteVertexArray(prev.vao);
+      if (prev.vaoInst) gl.deleteVertexArray(prev.vaoInst);
+      gl.deleteBuffer(prev.vbo);
+      gl.deleteBuffer(prev.ibo);
+    }
+    this.meshes[id] = { vao, vaoInst, indexCount: parsed.indexCount, vbo, ibo, customGlb: true };
+    return parsed;
+  }
+
+  restoreDefaultMesh(meshId) {
+    const gl = this.gl;
+    const id = Number(meshId);
+    const orig = this.defaultMeshes.get(id);
+    if (!orig) return false;
+    const cur = this.meshes[id];
+    if (cur && cur.customGlb) {
+      gl.deleteVertexArray(cur.vao);
+      if (cur.vaoInst) gl.deleteVertexArray(cur.vaoInst);
+      gl.deleteBuffer(cur.vbo);
+      gl.deleteBuffer(cur.ibo);
+    }
+    this.meshes[id] = orig;
+    this.defaultMeshes.delete(id);
+    return true;
   }
 
   render() {
@@ -321,6 +599,9 @@ export class GpuDriver {
     const viewProj = uF.subarray(0, 16);
     const invViewProj = uF.subarray(16, 32);
     const lightVP = uF.subarray(32, 48);
+    const lightVPNear = this.wasm.get_light_vp_near_ptr
+      ? new Float32Array(mem, this.wasm.get_light_vp_near_ptr(), 16)
+      : lightVP;
     const camPos = uF.subarray(48, 51);
     const camRight = uF.subarray(52, 55);
     const camUp = uF.subarray(56, 59);
@@ -371,42 +652,47 @@ export class GpuDriver {
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, partData);
     }
 
-    // 1. Shadow Pass
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
-    gl.viewport(0, 0, this.shadowSize, this.shadowSize);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
-    gl.enable(gl.CULL_FACE);
-    gl.cullFace(gl.BACK);
+    const renderShadowCascade = (fbo, size, matVP) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, size, size);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
 
-    gl.useProgram(this.progShadowStatic);
-    gl.uniformMatrix4fv(this.uShadowStatic.uLightVP, false, lightVP);
-    for (let i = 0; i < terrainCount; ++i) {
-      const m = this.meshes[terrainDraws[i]];
-      if (!m) continue;
-      gl.bindVertexArray(m.vao);
-      gl.drawElements(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0);
-    }
+      gl.useProgram(this.progShadowStatic);
+      gl.uniformMatrix4fv(this.uShadowStatic.uLightVP, false, matVP);
+      for (let i = 0; i < terrainCount; ++i) {
+        const m = this.meshes[terrainDraws[i]];
+        if (!m) continue;
+        gl.bindVertexArray(m.vao);
+        gl.drawElements(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0);
+      }
 
-    gl.useProgram(this.progShadowInst);
-    gl.uniformMatrix4fv(this.uShadowInst.uLightVP, false, lightVP);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
-    for (let b = 0; b < batchCount; ++b) {
-      const meshId = batches[b * 4 + 0];
-      const start = batches[b * 4 + 1];
-      const count = batches[b * 4 + 2];
-      const castSh = batches[b * 4 + 3];
-      if (!castSh) continue;
-      const m = this.meshes[meshId];
-      if (!m || !m.vaoInst) continue;
-      gl.bindVertexArray(m.vaoInst);
-      const off = start * 80;
-      for (let col = 0; col < 4; ++col) gl.vertexAttribPointer(4 + col, 4, gl.FLOAT, false, 80, off + col * 16);
-      gl.vertexAttribPointer(8, 4, gl.FLOAT, false, 80, off + 64);
-      gl.drawElementsInstanced(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0, count);
-    }
+      gl.useProgram(this.progShadowInst);
+      gl.uniformMatrix4fv(this.uShadowInst.uLightVP, false, matVP);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
+      for (let b = 0; b < batchCount; ++b) {
+        const meshId = batches[b * 4 + 0];
+        const start = batches[b * 4 + 1];
+        const count = batches[b * 4 + 2];
+        const castSh = batches[b * 4 + 3];
+        if (!castSh) continue;
+        const m = this.meshes[meshId];
+        if (!m || !m.vaoInst) continue;
+        gl.bindVertexArray(m.vaoInst);
+        const off = start * 80;
+        for (let col = 0; col < 4; ++col) gl.vertexAttribPointer(4 + col, 4, gl.FLOAT, false, 80, off + col * 16);
+        gl.vertexAttribPointer(8, 4, gl.FLOAT, false, 80, off + 64);
+        gl.drawElementsInstanced(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0, count);
+      }
+    };
+
+    // 1. 2-Cascade Shadow Maps (Far 2048px wide + Near 1536px razor-sharp 28m!)
+    renderShadowCascade(this.shadowFbo, this.shadowSize, lightVP);
+    renderShadowCascade(this.shadowFboNear, this.shadowSizeNear, lightVPNear);
 
     // 2. Main Scene Pass
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
@@ -428,17 +714,28 @@ export class GpuDriver {
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    // 2b. Terrain Chunks
+    // 2b. Terrain Chunks (bind CSM far=0, PBR albedo=3, PBR normal=4, CSM near=5)
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(true);
     gl.enable(gl.CULL_FACE);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pbrAlbedoTex);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pbrNormalTex);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, this.shadowTexNear);
+    gl.activeTexture(gl.TEXTURE0);
 
     gl.useProgram(this.progWorldStatic);
     gl.uniformMatrix4fv(this.uWorldStatic.uViewProj, false, viewProj);
     gl.uniformMatrix4fv(this.uWorldStatic.uLightVP, false, lightVP);
+    gl.uniformMatrix4fv(this.uWorldStatic.uLightVPNear, false, lightVPNear);
     gl.uniform1i(this.uWorldStatic.uShadowMap, 0);
+    gl.uniform1i(this.uWorldStatic.uShadowMapNear, 5);
+    gl.uniform1i(this.uWorldStatic.uPbrAlbedo, 3);
+    gl.uniform1i(this.uWorldStatic.uPbrNormal, 4);
     gl.uniform3fv(this.uWorldStatic.uCamPos, camPos);
     gl.uniform3fv(this.uWorldStatic.uPlayerPos, playerPos);
     gl.uniform3fv(this.uWorldStatic.uSunDir, sunDir);
@@ -458,12 +755,16 @@ export class GpuDriver {
       gl.drawElements(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0);
     }
 
-    // 2c. Instanced World Objects (rocks, trees, cottages, docks, rods, seaweed, fish, knight, cape, glider, wildlife, giants, NPCs)
+    // 2c. Instanced World Objects (rocks, trees, cottages, shore props, docks, rods, seaweed, fish, knight, cape, glider, wildlife, giants, NPCs)
     const bindWorldUniforms = (prog, u) => {
       gl.useProgram(prog);
       gl.uniformMatrix4fv(u.uViewProj, false, viewProj);
       gl.uniformMatrix4fv(u.uLightVP, false, lightVP);
+      gl.uniformMatrix4fv(u.uLightVPNear, false, lightVPNear);
       gl.uniform1i(u.uShadowMap, 0);
+      gl.uniform1i(u.uShadowMapNear, 5);
+      gl.uniform1i(u.uPbrAlbedo, 3);
+      gl.uniform1i(u.uPbrNormal, 4);
       gl.uniform3fv(u.uCamPos, camPos);
       gl.uniform3fv(u.uPlayerPos, playerPos);
       gl.uniform3fv(u.uSunDir, sunDir);
@@ -508,7 +809,9 @@ export class GpuDriver {
         gl.useProgram(this.progGrass);
         gl.uniformMatrix4fv(this.uGrass.uViewProj, false, viewProj);
         gl.uniformMatrix4fv(this.uGrass.uLightVP, false, lightVP);
+        gl.uniformMatrix4fv(this.uGrass.uLightVPNear, false, lightVPNear);
         gl.uniform1i(this.uGrass.uShadowMap, 0);
+        gl.uniform1i(this.uGrass.uShadowMapNear, 5);
         gl.uniform3fv(this.uGrass.uCamPos, camPos);
         gl.uniform3fv(this.uGrass.uSunDir, sunDir);
         gl.uniform3fv(this.uGrass.uPlayerPos, playerPos);
@@ -524,13 +827,13 @@ export class GpuDriver {
       }
     }
 
-    // Blit opaque scene (color + depth) to waterBgFbo for feedback-free screen-space refraction & caustics!
+    // Blit opaque scene (color + depth) to waterBgFbo for feedback-free screen-space refraction, caustics & SSR!
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.sceneFbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.waterBgFbo);
     gl.blitFramebuffer(0, 0, this.fboW, this.fboH, 0, 0, this.fboW, this.fboH, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
 
-    // 2e. Custom Realistic Water Engine (Gerstner waves, refraction, caustics, Beer-Lambert, Fresnel, contact foam)
+    // 2e. Custom Realistic Water Engine (Gerstner waves, flow-maps, refraction, caustics, SSR, Beer-Lambert, Fresnel, foam)
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
@@ -549,6 +852,7 @@ export class GpuDriver {
     gl.uniform1i(this.uWater.uSceneDepth, 2);
     gl.uniform2f(this.uWater.uResolution, this.fboW, this.fboH);
     gl.uniform1f(this.uWater.uTime, time);
+    gl.uniform1f(this.uWater.uQuality, quality);
     gl.uniform1f(this.uWater.uRealmBlend, realmBlend);
     gl.uniform1f(this.uWater.uCaveFactor, caveFactor);
     gl.uniform1f(this.uWater.uVolcanoGlow, volcanoGlow);
@@ -603,6 +907,13 @@ export class GpuDriver {
     gl.uniform1f(this.uPost.uTime, time);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // Cleanly unbind all texture units (5..0) to prevent Firefox feedback-loop warnings
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE1);

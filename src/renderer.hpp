@@ -5,7 +5,7 @@
 
 namespace ra {
 
-static constexpr uint32_t MAX_INSTANCE_DATA = 4096;
+static constexpr uint32_t MAX_INSTANCE_DATA = 6144;
 static constexpr uint32_t MAX_GRASS_INSTANCES = 30000;
 static constexpr uint32_t MAX_PARTICLES = 1600;
 static constexpr uint32_t MAX_TERRAIN_DRAWS = 64;
@@ -68,6 +68,7 @@ struct Renderer {
     static constexpr uint32_t MAX_POINT_LIGHTS = 8;
 
     FrameUniforms uniforms{};
+    float lightViewProjNear[16]{};
     float pointLights[MAX_POINT_LIGHTS * 4]{}; // xyz=world pos, w=radius
     uint32_t pointLightCount = 0;
     float waterBobber[4]{}; // xyz=jig/ripple pos, w=ripple strength

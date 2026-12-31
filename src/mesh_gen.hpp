@@ -139,8 +139,10 @@ enum MeshId : uint16_t {
     MESH_DINO_BRACH_NECK = 161,
     MESH_DINO_PARA_BODY = 162,
     MESH_DINO_PARA_LEG = 163,
+    MESH_SHORE_FERN = 164,
+    MESH_RIVER_PEBBLE = 165,
 
-    MESH_COUNT = 164
+    MESH_COUNT = 166
 };
 
 struct MeshData {
