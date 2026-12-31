@@ -184,15 +184,22 @@ static float evalSmoothTrail(float x, float z, const Vec2* pts, int count, float
 static void applyBridgeApproach(float x, float z, float& h, float brX, float brZ, float brYaw, float halfSpan, float deckEndY) {
     float dx = x - brX;
     float dz = z - brZ;
-    float ca, sa; m_sincosf(-brYaw, sa, ca);
+    float sa, ca; m_sincosf(brYaw, sa, ca);
     float lx = dx * ca - dz * sa;
     float lz = dx * sa + dz * ca;
     float alx = m_fabsf(lx);
     float alz = m_fabsf(lz);
-    if (alx > halfSpan - 1.5f && alx < halfSpan + 16.0f && alz < 12.0f) {
-        float tx = m_smoothstep(halfSpan - 1.5f, halfSpan + 0.3f, alx) * (1.0f - m_smoothstep(halfSpan + 5.5f, halfSpan + 16.0f, alx));
-        float tz = 1.0f - m_smoothstep(3.4f, 11.5f, alz);
-        h = m_lerp(h, deckEndY, tx * tz);
+    // Keep terrain cleanly below the bridge deck across the entire span so no bank spike pokes through!
+    if (alx <= halfSpan - 0.5f && alz < 5.6f) {
+        float tzSpan = 1.0f - m_smoothstep(3.0f, 5.6f, alz);
+        float capY = deckEndY - 0.50f;
+        if (h > capY) h = m_lerp(h, capY, tzSpan);
+    }
+    // Smoothly level both bank approaches flush with the bridge end aprons
+    if (alx > halfSpan - 1.6f && alx < halfSpan + 18.0f && alz < 12.5f) {
+        float tx = m_smoothstep(halfSpan - 1.6f, halfSpan - 0.1f, alx) * (1.0f - m_smoothstep(halfSpan + 4.5f, halfSpan + 18.0f, alx));
+        float tz = 1.0f - m_smoothstep(3.6f, 12.5f, alz);
+        h = m_lerp(h, deckEndY - 0.02f, tx * tz);
     }
 }
 
@@ -449,32 +456,37 @@ static float terrainHeightR1(float x, float z) {
     }
     applyUpdraftPad(x, z, h, 1u);
 
-    // Carve deep transparent Bärnstensfloden river channel w/ crisp bank walls (zero blue slivers on grass!)
+    // Carve transparent Bärnstensfloden river channel w/ wide, low, softly rounded meadow banks
     float wy = 0.0f, bankDist = 100.0f;
     isInRiver(x, z, wy, bankDist);
-    if (bankDist < 12.0f) {
-        float carve = 1.0f - m_smoothstep(-2.0f, 12.0f, bankDist);
-        float bedTarget = (bankDist <= 0.4f)
-            ? m_minf(wy - 0.38f, wy - 2.25f + m_maxf(0.0f, bankDist + 2.5f) * 0.48f)
-            : (wy + 0.35f + (bankDist - 1.2f) * 0.36f);
-        if (bankDist > 0.4f && bankDist < 1.2f) {
-            bedTarget = m_lerp(wy - 0.38f, wy + 0.38f, (bankDist - 0.4f) / 0.8f);
+    if (bankDist < 32.0f) {
+        if (bankDist <= 0.0f) {
+            float bedY = m_lerp(wy - 2.30f, wy - 0.48f, m_smoothstep(-4.5f, 0.0f, bankDist));
+            h = m_minf(h, bedY);
+        } else if (bankDist < 1.5f) {
+            float tShore = m_smoothstep(0.0f, 1.5f, bankDist);
+            float target = m_lerp(wy - 0.48f, wy + 0.48f, tShore);
+            h = target;
+        } else {
+            float bankProfile = wy + 0.48f + m_smoothstep(1.5f, 32.0f, bankDist) * 5.0f;
+            float pull = (1.0f - m_smoothstep(1.5f, 32.0f, bankDist)) * 0.92f;
+            float pulled = m_lerp(h, m_minf(h, bankProfile), pull);
+            h = m_maxf(pulled, wy + 0.44f);
         }
-        h = m_lerp(h, (bankDist <= 0.4f) ? m_minf(h, bedTarget) : m_maxf(h, bedTarget), carve * (bankDist <= 1.2f ? 1.0f : 0.65f));
     }
 
-    // Carve deep Saffranskällan geothermal oasis (3.0m bed under 5.25m water)
+    // Carve deep Saffranskällan geothermal oasis (3.0m bed under 5.25m water, gently sloped shores)
     float dMarsh = m_sqrtf((x + 132.0f) * (x + 132.0f) + (z - 122.0f) * (z - 122.0f));
-    if (dMarsh < 34.0f) {
-        float t = 1.0f - m_smoothstep(12.0f, 34.0f, dMarsh);
+    if (dMarsh < 44.0f) {
+        float t = 1.0f - m_smoothstep(12.0f, 44.0f, dMarsh);
         float target = dMarsh < 18.0f ? 3.0f : 4.2f;
         h = m_lerp(h, m_minf(h, target), t * 0.96f);
     }
 
-    // Carve deep Gyllenfallet waterfall lagoon (7.4m bed under 10.6m water — never dry!)
+    // Carve deep Gyllenfallet waterfall lagoon (7.4m bed under 10.6m water — never dry, rounded outer rim)
     float dLag = m_sqrtf((x + 178.0f) * (x + 178.0f) + (z + 158.0f) * (z + 158.0f));
-    if (dLag < 30.0f) {
-        float t = 1.0f - m_smoothstep(12.0f, 30.0f, dLag);
+    if (dLag < 40.0f) {
+        float t = 1.0f - m_smoothstep(12.0f, 40.0f, dLag);
         float target = dLag < 18.0f ? 7.4f : 9.4f;
         h = m_lerp(h, m_minf(h, target), t * 0.98f);
     }
@@ -500,8 +512,8 @@ static float terrainHeightR1(float x, float z) {
     {
         float brZ = 56.0f;
         float brX = riverCenterX(brZ);
-        float deckEndY = riverWaterHeight(brZ) + 2.35f;
-        applyBridgeApproach(x, z, h, brX, brZ, -0.12f, 10.125f, deckEndY);
+        float deckEndY = riverWaterHeight(brZ) + 1.80f;
+        applyBridgeApproach(x, z, h, brX, brZ, -0.12f, 8.8f * 1.35f, deckEndY);
     }
 
     // Walkable winding return cave floor along x in [272 .. 336] centered on z = -24 + caveLocalZ(x - 308)
@@ -603,32 +615,37 @@ float terrainHeight(float x, float z) {
     }
     applyUpdraftPad(x, z, h, 0u);
 
-    // Carve deep transparent winding river channel w/ crisp bank walls (zero blue slivers on grass!)
+    // Carve transparent winding river channel w/ wide, low, softly rounded meadow banks
     float wy = 0.0f, bankDist = 100.0f;
     isInRiver(x, z, wy, bankDist);
-    if (bankDist < 12.0f) {
-        float carve = 1.0f - m_smoothstep(-2.0f, 12.0f, bankDist);
-        float bedTarget = (bankDist <= 0.4f)
-            ? m_minf(wy - 0.38f, wy - 2.25f + m_maxf(0.0f, bankDist + 2.5f) * 0.48f)
-            : (wy + 0.35f + (bankDist - 1.2f) * 0.36f);
-        if (bankDist > 0.4f && bankDist < 1.2f) {
-            bedTarget = m_lerp(wy - 0.38f, wy + 0.38f, (bankDist - 0.4f) / 0.8f);
+    if (bankDist < 32.0f) {
+        if (bankDist <= 0.0f) {
+            float bedY = m_lerp(wy - 2.30f, wy - 0.48f, m_smoothstep(-4.5f, 0.0f, bankDist));
+            h = m_minf(h, bedY);
+        } else if (bankDist < 1.5f) {
+            float tShore = m_smoothstep(0.0f, 1.5f, bankDist);
+            float target = m_lerp(wy - 0.48f, wy + 0.48f, tShore);
+            h = target;
+        } else {
+            float bankProfile = wy + 0.48f + m_smoothstep(1.5f, 32.0f, bankDist) * 5.0f;
+            float pull = (1.0f - m_smoothstep(1.5f, 32.0f, bankDist)) * 0.92f;
+            float pulled = m_lerp(h, m_minf(h, bankProfile), pull);
+            h = m_maxf(pulled, wy + 0.44f);
         }
-        h = m_lerp(h, (bankDist <= 0.4f) ? m_minf(h, bedTarget) : m_maxf(h, bedTarget), carve * (bankDist <= 1.2f ? 1.0f : 0.65f));
     }
 
-    // Carve deep Smaragdträsket marsh pond basin (3.0m bed under 5.25m water)
+    // Carve deep Smaragdträsket marsh pond basin (3.0m bed under 5.25m water, gently sloped shores)
     float dMarsh = m_sqrtf((x + 132.0f) * (x + 132.0f) + (z - 122.0f) * (z - 122.0f));
-    if (dMarsh < 34.0f) {
-        float t = 1.0f - m_smoothstep(12.0f, 34.0f, dMarsh);
+    if (dMarsh < 44.0f) {
+        float t = 1.0f - m_smoothstep(12.0f, 44.0f, dMarsh);
         float target = dMarsh < 18.0f ? 3.0f : 4.2f;
         h = m_lerp(h, m_minf(h, target), t * 0.96f);
     }
 
-    // Carve deep Silverfallet waterfall lagoon (7.4m bed under 10.6m water — never dry!)
+    // Carve deep Silverfallet waterfall lagoon (7.4m bed under 10.6m water — never dry, rounded outer rim)
     float dLag = m_sqrtf((x + 178.0f) * (x + 178.0f) + (z + 158.0f) * (z + 158.0f));
-    if (dLag < 30.0f) {
-        float t = 1.0f - m_smoothstep(12.0f, 30.0f, dLag);
+    if (dLag < 40.0f) {
+        float t = 1.0f - m_smoothstep(12.0f, 40.0f, dLag);
         float target = dLag < 18.0f ? 7.4f : 9.4f;
         h = m_lerp(h, m_minf(h, target), t * 0.98f);
     }
@@ -654,11 +671,11 @@ float terrainHeight(float x, float z) {
     {
         float brZ = 34.0f;
         float brX = riverCenterX(brZ);
-        applyBridgeApproach(x, z, h, brX, brZ, 0.14f, 8.875f, riverWaterHeight(brZ) + 0.85f);
+        applyBridgeApproach(x, z, h, brX, brZ, 0.14f, 8.2f * 1.25f, riverWaterHeight(brZ) + 0.85f);
 
         float tbZ = -218.0f;
         float tbX = riverCenterX(tbZ);
-        applyBridgeApproach(x, z, h, tbX, tbZ, 0.14f, 10.5f, riverWaterHeight(tbZ) + 2.55f);
+        applyBridgeApproach(x, z, h, tbX, tbZ, 0.14f, 8.8f * 1.40f, riverWaterHeight(tbZ) + 1.85f);
     }
 
     // Walkable winding cave floor between Everesttoppen & Vulkanen (Tvillinggrottan)
@@ -964,22 +981,29 @@ float grassHeightScaleAt(float x, float z) {
     return 1.0f + boost;
 }
 
-float bridgeDeckHeightAt(const WorldData& world, float x, float z) {
+float bridgeDeckHeightAt(const WorldData& world, float x, float z, float refY) {
     float bestY = -1e9f;
     for (uint32_t i = 0; i < world.buildingCount; ++i) {
         const Building& b = world.buildings[i];
         if (b.kind != BLD_BRIDGE_WOOD && b.kind != BLD_BRIDGE_STONE) continue;
         float dx = x - b.pos.x;
         float dz = z - b.pos.z;
-        float ca, sa; m_sincosf(-b.yaw, sa, ca);
+        float sa, ca; m_sincosf(b.yaw, sa, ca);
         float lx = dx * ca - dz * sa;
         float lz = dx * sa + dz * ca;
-        float hw = (b.kind == BLD_BRIDGE_WOOD ? 7.4f : 7.8f) * b.scale;
-        float hd = 2.65f * b.scale;
-        if (m_fabsf(lx) < hw && m_fabsf(lz) < hd) {
-            float t = m_clampf(lx / hw, -1.0f, 1.0f);
-            float arch = (b.kind == BLD_BRIDGE_WOOD) ? ((1.0f - t * t) * 1.25f + 0.14f) * b.scale : 1.15f * b.scale;
-            bestY = m_maxf(bestY, b.pos.y + arch);
+        float halfLen = bridgeHalfSpanLocal(b.kind) * b.scale;
+        float deckHalfZ = bridgeDeckHalfZLocal(b.kind) * b.scale;
+        float railZ = bridgeRailCenterZLocal(b.kind) * b.scale;
+        float railHT = bridgeRailHalfThickLocal(b.kind) * b.scale;
+        if (m_fabsf(lx) <= halfLen + 0.45f) {
+            float u = m_clampf(lx / halfLen, -1.0f, 1.0f);
+            float deckY = b.pos.y + bridgeDeckTopYLocal(b.kind, u) * b.scale;
+            float railTopY = b.pos.y + bridgeRailTopYLocal(b.kind, u) * b.scale;
+            if (m_fabsf(m_fabsf(lz) - railZ) <= railHT + 0.28f && refY >= railTopY - 0.36f) {
+                bestY = m_maxf(bestY, railTopY);
+            } else if (m_fabsf(lz) <= deckHalfZ + 0.12f) {
+                bestY = m_maxf(bestY, deckY);
+            }
         }
     }
     return bestY;
@@ -1290,7 +1314,7 @@ void populateWorld(WorldData& world) {
             fy = terrainHeight(fx, fz);
         } else {
             float dY = dockDeckHeightAt(world, fx, fz);
-            float bY = bridgeDeckHeightAt(world, fx, fz);
+            float bY = bridgeDeckHeightAt(world, fx, fz, -1e6f);
             float deckY = m_maxf(dY, bY);
             if (deckY > -1e8f) {
                 fy = deckY;
@@ -1468,8 +1492,8 @@ void populateWorld(WorldData& world) {
 
         float brZ = 56.0f;
         float brX = riverCenterX(brZ);
-        float brDeckEndY = riverWaterHeight(brZ) + 2.35f;
-        world.buildings[world.buildingCount++] = {BLD_BRIDGE_STONE, {brX, brDeckEndY - 1.15f * 1.35f, brZ}, -0.12f, 1.35f, 0, 0, 4.0f, 0.0f};
+        float brDeckEndY = riverWaterHeight(brZ) + 1.80f;
+        world.buildings[world.buildingCount++] = {BLD_BRIDGE_STONE, {brX, brDeckEndY - 0.90f * 1.35f, brZ}, -0.12f, 1.35f, 0, 0, 4.0f, 0.0f};
 
         addBld(BLD_STONE_ARCH, -162.0f, 18.0f, 0.4f, 1.35f, 0, 0, 2.0f, -1.0f);
         // 4 flanking Viking monoliths framing Soltemplet megalithic archway
@@ -1778,8 +1802,8 @@ void populateWorld(WorldData& world) {
 
     float tbZ = -218.0f;
     float tbX = riverCenterX(tbZ);
-    float tbDeckEndY = riverWaterHeight(tbZ) + 2.55f;
-    world.buildings[world.buildingCount++] = {BLD_BRIDGE_STONE, {tbX, tbDeckEndY - 1.15f * 1.40f, tbZ}, 0.14f, 1.4f, 0, 0, 4.0f, 0.0f};
+    float tbDeckEndY = riverWaterHeight(tbZ) + 1.85f;
+    world.buildings[world.buildingCount++] = {BLD_BRIDGE_STONE, {tbX, tbDeckEndY - 0.90f * 1.40f, tbZ}, 0.14f, 1.4f, 0, 0, 4.0f, 0.0f};
     addBld(BLD_LANTERN_POST, tbX - 7.0f, -214.0f, 0.0f, 1.0f, 0, 0, 0.4f);
     addBld(BLD_TROLL_COTTAGE, tbX - 15.0f, -212.0f, -0.6f, 0.95f, 1, 1, 3.8f);
 

@@ -77,6 +77,19 @@ struct MeshBuilder {
         }
     }
 
+    void addTiltedBoxZ(const Vec3& center, const Vec3& half, float rotZ, const Vec3& col, float mat = 3.0f, float wind = 0.0f, float aoBottom = 0.84f, float aoTop = 1.0f) {
+        Mat4 r = Mat4::rotateZ(rotZ);
+        uint32_t start = verts.count;
+        addBox({0,0,0}, half, col, mat, wind, aoBottom, aoTop);
+        for (uint32_t i = start; i < verts.count; ++i) {
+            Vertex& v = verts[i];
+            Vec3 np = r.transformDir({v.px, v.py, v.pz}) + center;
+            Vec3 nn = normalize(r.transformDir({v.nx, v.ny, v.nz}));
+            v.px = np.x; v.py = np.y; v.pz = np.z;
+            v.nx = nn.x; v.ny = nn.y; v.nz = nn.z;
+        }
+    }
+
     void addCylinder(const Vec3& base, float rBot, float rTop, float h, int segs, const Vec3& colBot, const Vec3& colTop, float mat = 3.0f, float windBot = 0.0f, float windTop = 0.0f, bool capTop = true, bool capBot = false) {
         uint32_t start = verts.count;
         for (int i = 0; i <= segs; ++i) {
@@ -1369,42 +1382,159 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         lib.meshes[MESH_WELL] = mb.finalize(arena);
     }
 
-    // Wooden Bridge
+    // Wooden Bridge (arched dark weathered oak inspired by bild_2.png, curved continuous railings matching exact deck arch!)
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 560, 1300);
-        for (int i = -6; i <= 6; ++i) {
-            float x = i * 1.1f;
-            float arch = (1.0f - (i / 6.0f) * (i / 6.0f)) * 1.25f;
-            mb.addBox({x, arch, 0}, {0.5f, 0.14f, 2.2f}, {0.46f, 0.33f, 0.20f}, 3.0f);
-        }
-        // Subtle timber end ramps bridging into leveled banks cleanly
-        mb.addRotatedBox({-7.45f, -0.02f, 0.0f}, {0.95f, 0.12f, 2.22f}, 0.0f, 0.0f, {0.42f, 0.30f, 0.18f}, 3.0f);
-        mb.addRotatedBox({ 7.45f, -0.02f, 0.0f}, {0.95f, 0.12f, 2.22f}, 0.0f, 0.0f, {0.42f, 0.30f, 0.18f}, 3.0f);
-        for (int s = -1; s <= 1; s += 2) {
-            for (int i = -5; i <= 5; i += 2) {
-                float x = i * 1.1f;
-                float arch = (1.0f - (i / 6.0f) * (i / 6.0f)) * 1.25f;
-                mb.addCapsule({x, arch, s * 2.05f}, {x, arch + 1.25f, s * 2.05f}, 0.12f, 0.11f, 6, 3, {0.35f, 0.24f, 0.15f}, {0.38f, 0.26f, 0.16f}, 3.0f);
+        mb.init(scratch, 4200, 14000);
+        const float halfSpan = bridgeHalfSpanLocal(BLD_BRIDGE_WOOD); // 8.2m
+        const float deckHalfZ = bridgeDeckHalfZLocal(BLD_BRIDGE_WOOD); // 2.15m
+        const float railZ = bridgeRailCenterZLocal(BLD_BRIDGE_WOOD); // 2.02m
+        auto archY = [&](float x) -> float { return bridgeArchYLocal(BLD_BRIDGE_WOOD, x / halfSpan); };
+
+        const Vec3 beamCol{0.27f, 0.18f, 0.11f};
+        const Vec3 postCol{0.31f, 0.21f, 0.13f};
+        const Vec3 railCol{0.37f, 0.26f, 0.16f};
+        const Vec3 railCapCol{0.33f, 0.22f, 0.14f};
+
+        // 3 continuous curved under-deck stringer beams (16 segments)
+        const int segs = 16;
+        for (int s = 0; s < segs; ++s) {
+            float x0 = m_lerp(-halfSpan, halfSpan, static_cast<float>(s) / segs);
+            float x1 = m_lerp(-halfSpan, halfSpan, static_cast<float>(s + 1) / segs);
+            float y0 = archY(x0), y1 = archY(x1);
+            float cx = 0.5f * (x0 + x1);
+            float cy = 0.5f * (y0 + y1) - 0.14f;
+            float dx = x1 - x0, dy = y1 - y0;
+            float segLen = m_sqrtf(dx * dx + dy * dy);
+            float rotZ = m_atan2f(dy, dx);
+            static const float kStrZ[3] = {-1.78f, 0.0f, 1.78f};
+            for (int zi = 0; zi < 3; ++zi) {
+                mb.addTiltedBoxZ({cx, cy, kStrZ[zi]}, {segLen * 0.53f, 0.14f, 0.16f}, rotZ, beamCol, 3.0f, 0.0f, 0.72f, 0.94f);
             }
-            mb.addBox({0, 1.5f, s * 2.05f}, {6.2f, 0.1f, 0.1f}, {0.38f, 0.26f, 0.16f}, 3.0f);
+        }
+
+        // Sturdy timber pilings & abutments plunging deeply into riverbed
+        static const float kPileX[4] = {-7.6f, -5.2f, 5.2f, 7.6f};
+        static const float kPileZ[2] = {-1.78f, 1.78f};
+        for (int xi = 0; xi < 4; ++xi) {
+            float px = kPileX[xi];
+            float pyTop = archY(px) + 0.04f;
+            for (int zi = 0; zi < 2; ++zi) {
+                mb.addCylinder({px, -2.4f, kPileZ[zi]}, 0.20f, 0.18f, pyTop - (-2.4f), 8, {0.22f, 0.15f, 0.10f}, beamCol, 3.0f, 0.0f, 0.0f, true, true);
+            }
+        }
+
+        // 26 closely fitted arched dark-oak deck planks tilted smoothly to arch tangent (top surface at archY + 0.14f)
+        const int nPlanks = 26;
+        for (int i = 0; i < nPlanks; ++i) {
+            float t0 = static_cast<float>(i) / nPlanks;
+            float t1 = static_cast<float>(i + 1) / nPlanks;
+            float x0 = m_lerp(-8.05f, 8.05f, t0);
+            float x1 = m_lerp(-8.05f, 8.05f, t1);
+            float y0 = archY(x0), y1 = archY(x1);
+            float cx = 0.5f * (x0 + x1);
+            float cy = 0.5f * (y0 + y1) + 0.07f;
+            float rotZ = m_atan2f(y1 - y0, x1 - x0);
+            float shade = 0.88f + 0.18f * m_fract(m_sinf(static_cast<float>(i) * 12.9898f) * 43758.5453f);
+            Vec3 pCol{0.39f * shade, 0.27f * shade, 0.17f * shade};
+            mb.addTiltedBoxZ({cx, cy, 0.0f}, {0.285f, 0.07f, deckHalfZ}, rotZ, pCol, 3.0f, 0.0f, 0.80f, 1.0f);
+        }
+
+        // Subtle curved end threshold aprons flush with leveled banks
+        mb.addTiltedBoxZ({-8.25f, 0.04f, 0.0f}, {0.42f, 0.08f, deckHalfZ + 0.04f},  0.14f, {0.34f, 0.24f, 0.15f}, 3.0f, 0.0f, 0.80f, 0.96f);
+        mb.addTiltedBoxZ({ 8.25f, 0.04f, 0.0f}, {0.42f, 0.08f, deckHalfZ + 0.04f}, -0.14f, {0.34f, 0.24f, 0.15f}, 3.0f, 0.0f, 0.80f, 0.96f);
+
+        // Curved arched railings on BOTH sides (z = ±2.02f) matching bridgeArchYLocal & bridgeRailTopYLocal!
+        for (int side = -1; side <= 1; side += 2) {
+            float rz = side * railZ;
+            // 9 sturdy chamfered vertical posts per side with dark caps
+            for (int i = -4; i <= 4; ++i) {
+                float px = i * 1.95f;
+                float py = archY(px);
+                mb.addBox({px, py + 0.50f, rz}, {0.105f, 0.68f, 0.105f}, postCol, 3.0f, 0.0f, 0.78f, 0.98f);
+                mb.addBox({px, py + 1.20f, rz}, {0.135f, 0.045f, 0.135f}, beamCol, 3.0f, 0.0f, 0.88f, 1.0f);
+            }
+            // 16-segment continuous curved top handrail, mid rail & edge kick-curb
+            for (int s = 0; s < segs; ++s) {
+                float x0 = m_lerp(-8.0f, 8.0f, static_cast<float>(s) / segs);
+                float x1 = m_lerp(-8.0f, 8.0f, static_cast<float>(s + 1) / segs);
+                float y0 = archY(x0), y1 = archY(x1);
+                float cx = 0.5f * (x0 + x1);
+                float yMid = 0.5f * (y0 + y1);
+                float dx = x1 - x0, dy = y1 - y0;
+                float segLen = m_sqrtf(dx * dx + dy * dy);
+                float rotZ = m_atan2f(dy, dx);
+                // Top handrail: top surface right at archY + 1.195f (exact bridgeRailTopYLocal = archY + 1.19f!)
+                mb.addTiltedBoxZ({cx, yMid + 1.14f, rz}, {segLen * 0.52f, 0.055f, 0.085f}, rotZ, railCapCol, 3.0f, 0.0f, 0.88f, 1.0f);
+                // Mid rail
+                mb.addTiltedBoxZ({cx, yMid + 0.62f, rz}, {segLen * 0.52f, 0.045f, 0.065f}, rotZ, railCol, 3.0f, 0.0f, 0.82f, 0.98f);
+                // Edge kick-curb
+                mb.addTiltedBoxZ({cx, yMid + 0.22f, rz}, {segLen * 0.52f, 0.065f, 0.075f}, rotZ, postCol, 3.0f, 0.0f, 0.78f, 0.96f);
+            }
         }
         lib.meshes[MESH_BRIDGE_WOOD] = mb.finalize(arena);
     }
 
-    // Stone Bridge (Trollbron & Bärnstensfloden)
+    // Stone Bridge (Trollbron & Bärnstensfloden — arched granite vault, curved parapets & coping caps!)
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 560, 1300);
-        mb.addBox({0, 0.65f, 0}, {7.5f, 0.5f, 2.6f}, {0.48f, 0.50f, 0.49f}, 2.0f);
-        mb.addBox({-8.2f, 0.52f, 0}, {1.2f, 0.60f, 2.62f}, {0.44f, 0.46f, 0.45f}, 2.0f);
-        mb.addBox({ 8.2f, 0.52f, 0}, {1.2f, 0.60f, 2.62f}, {0.44f, 0.46f, 0.45f}, 2.0f);
-        mb.addBox({0, 1.35f,  2.4f}, {7.5f, 0.5f, 0.32f}, {0.45f, 0.47f, 0.46f}, 2.0f);
-        mb.addBox({0, 1.35f, -2.4f}, {7.5f, 0.5f, 0.32f}, {0.45f, 0.47f, 0.46f}, 2.0f);
-        mb.addBox({-6.2f, -1.2f, 0}, {1.6f, 1.8f, 2.7f}, {0.39f, 0.42f, 0.42f}, 2.0f);
-        mb.addBox({ 6.2f, -1.2f, 0}, {1.6f, 1.8f, 2.7f}, {0.39f, 0.42f, 0.42f}, 2.0f);
+        mb.init(scratch, 4200, 14000);
+        const float halfSpan = bridgeHalfSpanLocal(BLD_BRIDGE_STONE); // 8.8m
+        const float deckHalfZ = bridgeDeckHalfZLocal(BLD_BRIDGE_STONE); // 2.60m
+        const float railZ = bridgeRailCenterZLocal(BLD_BRIDGE_STONE); // 2.38m
+        auto archY = [&](float x) -> float { return bridgeArchYLocal(BLD_BRIDGE_STONE, x / halfSpan); };
+
+        const Vec3 stoneDeck{0.47f, 0.49f, 0.48f};
+        const Vec3 stoneWall{0.41f, 0.43f, 0.42f};
+        const Vec3 stoneDark{0.34f, 0.36f, 0.36f};
+        const Vec3 stoneCap{0.53f, 0.55f, 0.52f};
+
+        const int segs = 16;
+        for (int s = 0; s < segs; ++s) {
+            float x0 = m_lerp(-halfSpan, halfSpan, static_cast<float>(s) / segs);
+            float x1 = m_lerp(-halfSpan, halfSpan, static_cast<float>(s + 1) / segs);
+            float y0 = archY(x0), y1 = archY(x1);
+            float cx = 0.5f * (x0 + x1);
+            float yMid = 0.5f * (y0 + y1);
+            float dx = x1 - x0, dy = y1 - y0;
+            float segLen = m_sqrtf(dx * dx + dy * dy);
+            float rotZ = m_atan2f(dy, dx);
+            float shade = 0.94f + 0.12f * m_fract(m_sinf(static_cast<float>(s) * 9.73f) * 43758.5453f);
+
+            // Arched granite roadway (top surface at archY + 0.90f!)
+            mb.addTiltedBoxZ({cx, yMid + 0.45f, 0.0f}, {segLen * 0.53f, 0.45f, deckHalfZ}, rotZ, stoneDeck * shade, 2.0f, 0.0f, 0.78f, 1.0f);
+            // Arched underside masonry vault trim
+            mb.addTiltedBoxZ({cx, yMid - 0.10f, 0.0f}, {segLen * 0.53f, 0.18f, deckHalfZ - 0.18f}, rotZ, stoneDark, 2.0f, 0.0f, 0.66f, 0.88f);
+
+            // Curved stone parapets & beveled coping caps on BOTH sides (top at archY + 1.85f = exact bridgeRailTopYLocal!)
+            for (int side = -1; side <= 1; side += 2) {
+                float rz = side * railZ;
+                mb.addTiltedBoxZ({cx, yMid + 1.32f, rz}, {segLen * 0.53f, 0.42f, 0.24f}, rotZ, stoneWall * shade, 2.0f, 0.0f, 0.80f, 0.98f);
+                mb.addTiltedBoxZ({cx, yMid + 1.79f, rz}, {segLen * 0.54f, 0.06f, 0.28f}, rotZ, stoneCap * shade, 2.0f, 0.0f, 0.88f, 1.0f);
+            }
+        }
+
+        // Heavy stone abutment piers plunging into riverbed
+        static const float kPierX[2] = {-6.6f, 6.6f};
+        for (int xi = 0; xi < 2; ++xi) {
+            float px = kPierX[xi];
+            float pyTop = archY(px) + 0.35f;
+            mb.addBox({px, 0.5f * (-2.8f + pyTop), 0.0f}, {1.65f, 0.5f * (pyTop - (-2.8f)), deckHalfZ + 0.18f}, stoneDark, 2.0f, 0.0f, 0.68f, 0.92f);
+        }
+
+        // 4 carved stone corner bollards framing bridge entrances
+        static const float kBollardX[2] = {-8.6f, 8.6f};
+        for (int xi = 0; xi < 2; ++xi) {
+            float bx = kBollardX[xi];
+            float by = archY(bx);
+            for (int side = -1; side <= 1; side += 2) {
+                float bz = side * railZ;
+                mb.addBox({bx, by + 1.48f, bz}, {0.34f, 0.62f, 0.34f}, stoneWall, 2.0f, 0.0f, 0.78f, 0.98f);
+                mb.addBox({bx, by + 2.15f, bz}, {0.38f, 0.08f, 0.38f}, stoneCap, 2.0f, 0.0f, 0.90f, 1.0f);
+            }
+        }
         lib.meshes[MESH_BRIDGE_STONE] = mb.finalize(arena);
     }
 

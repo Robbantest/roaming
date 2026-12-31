@@ -1416,6 +1416,153 @@ int main() {
             spY, spBed, bwLip.rock, wf.vertCount, minAo, nSubmerged, nShoreGlitter);
     }
 
-    std::printf("\nALL 32 TESTS PASSED!\n");
+    // 33. Rounded low riverbanks, smooth zero-spike bridge entry/exit, arched curved railings,
+    //     railing side collision, and jumping onto railings
+    {
+        assert(gs.meshes.overflowCount == 0);
+        // Check rounded, low riverbanks on both sides of R0 & R1 rivers
+        float maxBankH5 = 0.0f;
+        float minBankNy4 = 1.0f;
+        for (uint32_t realm : {0u, 1u}) {
+            gs.switchRealm(realm);
+            for (float z = -140.0f; z <= 140.0f; z += 40.0f) {
+                float cx = ra::riverCenterX(z);
+                float hw = ra::riverHalfWidth(z);
+                float wy = ra::riverWaterHeight(z);
+                for (int side = -1; side <= 1; side += 2) {
+                    float h15 = ra::terrainHeight(cx + side * (hw + 1.5f), z);
+                    float h50 = ra::terrainHeight(cx + side * (hw + 5.0f), z);
+                    ra::Vec3 n40 = ra::terrainNormal(cx + side * (hw + 4.0f), z);
+                    if (h15 < wy + 0.35f) {
+                        std::printf("[FAIL] R%u bank wet at z=%.0f side=%d: h=%.2f < wy=%.2f+0.35\n", realm, z, side, h15, wy);
+                        assert(false);
+                    }
+                    if (h50 - wy >= 4.5f) {
+                        std::printf("[FAIL] R%u bank too tall at z=%.0f side=%d: h-wy=%.2f\n", realm, z, side, h50 - wy);
+                        assert(false);
+                    }
+                    if (n40.y <= 0.78f) {
+                        std::printf("[FAIL] R%u bank too steep at z=%.0f side=%d: n.y=%.2f\n", realm, z, side, n40.y);
+                        assert(false);
+                    }
+                    maxBankH5 = std::max(maxBankH5, h50 - wy);
+                    minBankNy4 = std::min(minBankNy4, n40.y);
+                }
+            }
+        }
+
+        // Check zero sky-spike walking across EVERY bridge in R0 and R1
+        float maxStepDelta = 0.0f;
+        for (uint32_t realm : {0u, 1u}) {
+            gs.switchRealm(realm);
+            for (uint32_t i = 0; i < gs.world.buildingCount; ++i) {
+                const ra::Building& b = gs.world.buildings[i];
+                if (b.kind != ra::BLD_BRIDGE_WOOD && b.kind != ra::BLD_BRIDGE_STONE) continue;
+                float halfLen = ra::bridgeHalfSpanLocal(b.kind) * b.scale;
+                float s = std::sin(b.yaw), c = std::cos(b.yaw);
+                float prevY = -1e9f;
+                for (float lx = -13.0f; lx <= 13.0f; lx += 0.5f) {
+                    float wx = b.pos.x + lx * c;
+                    float wz = b.pos.z - lx * s;
+                    float th = ra::terrainHeight(wx, wz);
+                    float bh = ra::bridgeDeckHeightAt(gs.world, wx, wz, 0.0f);
+                    if (std::fabs(lx) <= halfLen - 0.5f && bh > -1e8f) {
+                        if (th > bh + 0.10f) {
+                            std::printf("[FAIL] R%u bridge kind=%d terrain spike at lx=%.1f: th=%.2f > bh=%.2f\n",
+                                realm, static_cast<int>(b.kind), lx, th, bh);
+                            assert(false);
+                        }
+                    }
+                    float gy = std::max(th, bh);
+                    if (prevY > -1e8f) {
+                        float dy = std::fabs(gy - prevY);
+                        maxStepDelta = std::max(maxStepDelta, dy);
+                        if (dy >= 0.35f) {
+                            std::printf("[FAIL] R%u bridge kind=%d step jump at lx=%.1f: dy=%.2f (prev=%.2f cur=%.2f)\n",
+                                realm, static_cast<int>(b.kind), lx, dy, prevY, gy);
+                            assert(false);
+                        }
+                    }
+                    prevY = gy;
+                }
+            }
+        }
+
+        // Verify arched curved railings on BOTH bridge meshes (center significantly higher than ends)
+        auto checkCurvedRail = [&](ra::MeshId mid, float railZMin, float minArchRise) {
+            const ra::MeshData& m = gs.meshes.meshes[mid];
+            float maxCenterY = -1e9f, maxEndY = -1e9f;
+            for (uint32_t i = 0; i < m.vertCount; ++i) {
+                const ra::Vertex& v = m.verts[i];
+                if (std::fabs(v.pz) < railZMin) continue;
+                if (std::fabs(v.px) < 1.5f) maxCenterY = std::max(maxCenterY, v.py);
+                if (std::fabs(v.px) > 6.5f && std::fabs(v.px) < 8.1f) maxEndY = std::max(maxEndY, v.py);
+            }
+            if (maxCenterY - maxEndY < minArchRise) {
+                std::printf("[FAIL] Bridge mesh %u rail not arched: center=%.2f end=%.2f (rise=%.2f < %.2f)\n",
+                    static_cast<unsigned>(mid), maxCenterY, maxEndY, maxCenterY - maxEndY, minArchRise);
+                assert(false);
+            }
+            return maxCenterY - maxEndY;
+        };
+        float wRise = checkCurvedRail(ra::MESH_BRIDGE_WOOD, 1.90f, 0.70f);
+        float sRise = checkCurvedRail(ra::MESH_BRIDGE_STONE, 2.20f, 0.35f);
+
+        // Verify railing side collision & jump-on-top on R0 wood & stone bridges
+        gs.switchRealm(0u);
+        gs.mode = ra::MODE_PLAYING;
+        gs.mountedAnimalIdx = -1;
+        gs.swimming = false;
+        for (ra::BuildingKind bk : {ra::BLD_BRIDGE_WOOD, ra::BLD_BRIDGE_STONE}) {
+            const ra::Building* br = nullptr;
+            for (uint32_t i = 0; i < gs.world.buildingCount; ++i) {
+                if (gs.world.buildings[i].kind == bk) { br = &gs.world.buildings[i]; break; }
+            }
+            assert(br != nullptr);
+            float sa = std::sin(br->yaw), ca = std::cos(br->yaw);
+            float deckY = br->pos.y + ra::bridgeDeckTopYLocal(bk, 0.0f) * br->scale;
+            float railZ = ra::bridgeRailCenterZLocal(bk) * br->scale;
+            float railHT = ra::bridgeRailHalfThickLocal(bk) * br->scale;
+            float railTopY = br->pos.y + ra::bridgeRailTopYLocal(bk, 0.0f) * br->scale;
+
+            // Walk sideways (+local Z) from deck center into railing -> blocked cleanly inside!
+            gs.playerPos = {br->pos.x, deckY, br->pos.z};
+            gs.playerVel = {0, 0, 0};
+            gs.grounded = true;
+            gs.camYaw = br->yaw;
+            // Drive directly along world (+local Z) = (sin(yaw), 0, cos(yaw))
+            for (int f = 0; f < 40; ++f) {
+                float step = 0.25f;
+                gs.playerPos.x += sa * step;
+                gs.playerPos.z += ca * step;
+                gs.update(0.02f, empty);
+            }
+            float dx = gs.playerPos.x - br->pos.x, dz = gs.playerPos.z - br->pos.z;
+            float lz = dx * sa + dz * ca;
+            if (lz > railZ - railHT + 0.02f) {
+                std::printf("[FAIL] Bridge kind=%d railing failed to block side walk: lz=%.2f > %.2f\n",
+                    static_cast<int>(bk), lz, railZ - railHT);
+                assert(false);
+            }
+
+            // Jump up onto railing top -> lands cleanly ON TOP & grounded!
+            float dropX = br->pos.x + sa * railZ;
+            float dropZ = br->pos.z + ca * railZ;
+            gs.playerPos = {dropX, railTopY + 0.35f, dropZ};
+            gs.playerVel = {0, 0.0f, 0};
+            gs.grounded = false;
+            for (int f = 0; f < 30; ++f) gs.update(0.02f, empty);
+            if (!(gs.playerPos.y >= railTopY - 0.06f && gs.grounded)) {
+                std::printf("[FAIL] Bridge kind=%d jump-on-top railing failed: y=%.2f railTop=%.2f grounded=%d\n",
+                    static_cast<int>(bk), gs.playerPos.y, railTopY, gs.grounded ? 1 : 0);
+                assert(false);
+            }
+        }
+
+        std::printf("[PASS] Rounded riverbanks (maxH5=%.2fm minNy=%.2f), zero bridge spikes (maxStep=%.2fm), curved rails (W=+%.2fm S=+%.2fm), railing collision & jump-on-top OK\n",
+            maxBankH5, minBankNy4, maxStepDelta, wRise, sRise);
+    }
+
+    std::printf("\nALL 33 TESTS PASSED!\n");
     return 0;
 }

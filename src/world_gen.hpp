@@ -345,7 +345,30 @@ float grassHeightScaleAt(float x, float z);
 bool  isGrassAllowed(float x, float z);
 float caveLocalZ(float lx);
 void  getUpdraftSite(uint32_t realm, int idx, float& outX, float& outZ);
-float bridgeDeckHeightAt(const WorldData& world, float x, float z);
+inline float bridgeHalfSpanLocal(BuildingKind k) {
+    return (k == BLD_BRIDGE_WOOD) ? 8.2f : 8.8f;
+}
+inline float bridgeDeckHalfZLocal(BuildingKind k) {
+    return (k == BLD_BRIDGE_WOOD) ? 2.15f : 2.60f;
+}
+inline float bridgeRailCenterZLocal(BuildingKind k) {
+    return (k == BLD_BRIDGE_WOOD) ? 2.02f : 2.38f;
+}
+inline float bridgeRailHalfThickLocal(BuildingKind k) {
+    return (k == BLD_BRIDGE_WOOD) ? 0.16f : 0.28f;
+}
+inline float bridgeArchYLocal(BuildingKind k, float lxNorm) {
+    float u = m_clampf(lxNorm, -1.0f, 1.0f);
+    return (1.0f - u * u) * ((k == BLD_BRIDGE_WOOD) ? 1.15f : 0.72f);
+}
+inline float bridgeDeckTopYLocal(BuildingKind k, float lxNorm) {
+    return bridgeArchYLocal(k, lxNorm) + ((k == BLD_BRIDGE_WOOD) ? 0.14f : 0.90f);
+}
+inline float bridgeRailTopYLocal(BuildingKind k, float lxNorm) {
+    return bridgeDeckTopYLocal(k, lxNorm) + ((k == BLD_BRIDGE_WOOD) ? 1.05f : 0.95f);
+}
+
+float bridgeDeckHeightAt(const WorldData& world, float x, float z, float refY = 1e9f);
 float dockDeckHeightAt(const WorldData& world, float x, float z);
 float rockTopHeightAt(const WorldData& world, float x, float z, float curY);
 float getCutFactor(const WorldData& world, float x, float z);

@@ -926,6 +926,37 @@ void GameState::resolveCollisions(Vec3& pos, float radius) {
     for (uint32_t i = 0; i < world.buildingCount; ++i) {
         const Building& b = world.buildings[i];
         if (b.kind == BLD_CAVE_TUNNEL) continue;
+        if (b.kind == BLD_BRIDGE_WOOD || b.kind == BLD_BRIDGE_STONE) {
+            // Solid side collision against arched bridge railings (jump above railTopY - 0.22m to stand on top!)
+            float dx = pos.x - b.pos.x;
+            float dz = pos.z - b.pos.z;
+            float sa, ca; m_sincosf(b.yaw, sa, ca);
+            float lx = dx * ca - dz * sa;
+            float lz = dx * sa + dz * ca;
+            float halfLen = bridgeHalfSpanLocal(b.kind) * b.scale;
+            if (m_fabsf(lx) < halfLen + radius * 0.45f) {
+                float u = m_clampf(lx / halfLen, -1.0f, 1.0f);
+                float deckY = b.pos.y + bridgeDeckTopYLocal(b.kind, u) * b.scale;
+                float railTopY = b.pos.y + bridgeRailTopYLocal(b.kind, u) * b.scale;
+                if (pos.y >= deckY - 1.4f && pos.y < railTopY - 0.22f) {
+                    float railZ = bridgeRailCenterZLocal(b.kind) * b.scale;
+                    float minZ = bridgeRailHalfThickLocal(b.kind) * b.scale + radius;
+                    bool pushed = false;
+                    for (int side = -1; side <= 1; side += 2) {
+                        float rz = side * railZ;
+                        if (m_fabsf(lz - rz) < minZ) {
+                            lz = (lz <= rz) ? (rz - minZ) : (rz + minZ);
+                            pushed = true;
+                        }
+                    }
+                    if (pushed) {
+                        pos.x = b.pos.x + lx * ca + lz * sa;
+                        pos.z = b.pos.z - lx * sa + lz * ca;
+                    }
+                }
+            }
+            continue;
+        }
         if (b.kind == BLD_RUIN_ARCH) {
             // Walk-through Viking Dolmen Arch: collide solidly with the two monolith pillars at local x = ±2.55 * scale
             float sa, ca; m_sincosf(b.yaw, sa, ca);
@@ -1308,7 +1339,7 @@ void GameState::updatePlayer(float dt, const InputState& in) {
     resolveCollisions(playerPos, isMounted ? 0.72f : 0.45f);
 
     float groundY = terrainHeight(playerPos.x, playerPos.z);
-    groundY = m_maxf(groundY, bridgeDeckHeightAt(world, playerPos.x, playerPos.z));
+    groundY = m_maxf(groundY, bridgeDeckHeightAt(world, playerPos.x, playerPos.z, playerPos.y));
     groundY = m_maxf(groundY, dockDeckHeightAt(world, playerPos.x, playerPos.z));
     groundY = m_maxf(groundY, rockTopHeightAt(world, playerPos.x, playerPos.z, playerPos.y));
 
@@ -1379,6 +1410,8 @@ void GameState::updatePlayer(float dt, const InputState& in) {
         grounded = true;
         gliding = false;
         airTime = 0.0f;
+    } else if (playerPos.y > groundY + 0.14f) {
+        grounded = false;
     }
     prevGrounded = grounded;
     if (landSquash > 0.0f) landSquash = m_maxf(0.0f, landSquash - dt * 4.5f);
