@@ -363,6 +363,21 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
                     pRng.range(0.55f, 1.15f), pRng.range(1.2f, 2.2f), {1.0f, 0.78f, 0.34f}, 0.26f, 0.0f, 0.12f);
             }
         }
+        // Subtle rising crimson-amber Viking rune/hearth embers around altars & dolmen portals
+        for (uint32_t b = 0; b < world.buildingCount; ++b) {
+            const Building& bld = world.buildings[b];
+            if (bld.kind != BLD_SHRINECAIRN && bld.kind != BLD_RUIN_ARCH) continue;
+            float d2 = (bld.pos - camPos).lenSq();
+            if (d2 > 55.0f * 55.0f) continue;
+            if (pRng.next01() < dt * 2.2f) {
+                float offX = (bld.kind == BLD_RUIN_ARCH) ? ((pRng.next01() < 0.5f ? -1.62f : 1.62f) * bld.scale) : pRng.range(-0.35f, 0.35f);
+                float offZ = (bld.kind == BLD_RUIN_ARCH) ? (0.65f * bld.scale) : pRng.range(-0.35f, 0.35f);
+                float sc, cc; m_sincosf(bld.yaw, sc, cc);
+                Vec3 ep = bld.pos + Vec3{offX * cc + offZ * sc, (bld.kind == BLD_SHRINECAIRN ? 1.35f : 0.75f) * bld.scale, -offX * sc + offZ * cc};
+                spawnParticle(ep, {pRng.range(-0.28f, 0.28f), pRng.range(0.55f, 1.35f), pRng.range(-0.28f, 0.28f)},
+                    pRng.range(0.16f, 0.30f), pRng.range(1.2f, 2.1f), {1.0f, 0.36f, 0.14f}, 0.82f, -0.18f, -0.02f);
+            }
+        }
     }
 
     // Soft valley mist banks drifting across the vista

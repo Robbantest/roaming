@@ -208,7 +208,8 @@ int main() {
             ra::MESH_FROG, ra::MESH_FROG_LEG, ra::MESH_GNOME_BODY, ra::MESH_HUMAN_BODY, ra::MESH_TROLL_BODY,
             ra::MESH_GIANT_BODY, ra::MESH_GIANT_ARM, ra::MESH_GIANT_LEG,
             ra::MESH_FISHING_DOCK, ra::MESH_FISHING_ROD, ra::MESH_FISHING_JIG, ra::MESH_FISHING_LINE,
-            ra::MESH_TREE_BIRCH, ra::MESH_TREE_ANCIENT_PINE
+            ra::MESH_TREE_BIRCH, ra::MESH_TREE_ANCIENT_PINE,
+            ra::MESH_RUIN_PILLAR, ra::MESH_RUIN_ARCH, ra::MESH_SHRINE_CAIRN, ra::MESH_VIKING_MENHIR
         };
         const size_t meshCount = sizeof(solidIds) / sizeof(solidIds[0]);
         bool anyMeshFail = false;
@@ -872,6 +873,77 @@ int main() {
             fishBefore, fishAfter2);
     }
 
-    std::printf("\nALL 28 TESTS PASSED!\n");
+    // 29. Valheim Viking stone structures: runes/stone/moss materials, stone circles in both realms & walk-through arch collision
+    {
+        const ra::MeshId vikingMeshes[6] = {
+            ra::MESH_RUIN_ARCH, ra::MESH_RUIN_PILLAR, ra::MESH_VIKING_MENHIR,
+            ra::MESH_SHRINE_CAIRN, ra::MESH_ANCIENT_RELIC, ra::MESH_STONE_ARCH
+        };
+        for (ra::MeshId mid : vikingMeshes) {
+            const ra::MeshData& m = gs.meshes.meshes[mid];
+            bool hasRune = false, hasStone = false, hasMoss = false;
+            for (uint32_t i = 0; i < m.vertCount; ++i) {
+                const ra::Vertex& v = m.verts[i];
+                if (v.matType > 4.5f && v.matType < 5.5f && v.r > 0.75f) hasRune = true;
+                if (v.matType > 1.5f && v.matType < 2.5f) hasStone = true;
+                if (v.matType > 0.5f && v.matType < 1.5f) hasMoss = true;
+            }
+            if (!hasRune || !hasStone || !hasMoss) {
+                std::printf("[FAIL] Viking mesh %u materials: rune=%d stone=%d moss=%d\n",
+                    static_cast<unsigned>(mid), hasRune ? 1 : 0, hasStone ? 1 : 0, hasMoss ? 1 : 0);
+                assert(false);
+            }
+        }
+
+        // Verify standing stone circles populated in BOTH realms without overflowing MAX_BUILDINGS
+        int mR0 = 0, pR0 = 0, mR1 = 0, pR1 = 0;
+        gs.switchRealm(0u);
+        assert(gs.world.zoneCount == 16);
+        assert(gs.world.buildingCount < ra::MAX_BUILDINGS);
+        for (uint32_t i = 0; i < gs.world.buildingCount; ++i) {
+            if (gs.world.buildings[i].kind == ra::BLD_VIKING_MENHIR) ++mR0;
+            if (gs.world.buildings[i].kind == ra::BLD_RUIN_PILLAR) ++pR0;
+        }
+        assert(mR0 >= 15 && pR0 >= 10);
+
+        gs.switchRealm(1u);
+        assert(gs.world.buildingCount < ra::MAX_BUILDINGS);
+        for (uint32_t i = 0; i < gs.world.buildingCount; ++i) {
+            if (gs.world.buildings[i].kind == ra::BLD_VIKING_MENHIR) ++mR1;
+            if (gs.world.buildings[i].kind == ra::BLD_RUIN_PILLAR) ++pR1;
+        }
+        assert(mR1 >= 10 && pR1 >= 6);
+
+        // Verify knight walks straight through Eko-ruinen BLD_RUIN_ARCH center while colliding against pillars
+        gs.switchRealm(0u);
+        const ra::Building* arch = nullptr;
+        for (uint32_t i = 0; i < gs.world.buildingCount; ++i) {
+            if (gs.world.buildings[i].kind == ra::BLD_RUIN_ARCH) { arch = &gs.world.buildings[i]; break; }
+        }
+        assert(arch != nullptr);
+        gs.mode = ra::MODE_PLAYING;
+        gs.playerPos = arch->pos;
+        gs.playerVel = {0, 0, 0};
+        gs.grounded = true;
+        gs.update(0.016f, empty);
+        assert((gs.playerPos - arch->pos).lenXZ() < 0.05f); // open walk-through doorway!
+
+        float sa, ca; ra::m_sincosf(arch->yaw, sa, ca);
+        for (int side = -1; side <= 1; side += 2) {
+            float lx = side * 2.55f * arch->scale;
+            ra::Vec3 pillarCenter{arch->pos.x + ca * lx, arch->pos.y, arch->pos.z - sa * lx};
+            gs.playerPos = pillarCenter + ra::Vec3{0.05f, 0.0f, 0.0f};
+            gs.playerVel = {0, 0, 0};
+            gs.grounded = true;
+            gs.update(0.016f, empty);
+            float dXZ = (gs.playerPos - pillarCenter).lenXZ();
+            assert(dXZ >= 0.95f * arch->scale + 0.30f); // pushed cleanly out of solid monolith pillar!
+        }
+
+        std::printf("[PASS] Valheim Viking stones & circles (R0: M=%d P=%d, R1: M=%d P=%d, walk-through arch verified)\n",
+            mR0, pR0, mR1, pR1);
+    }
+
+    std::printf("\nALL 29 TESTS PASSED!\n");
     return 0;
 }

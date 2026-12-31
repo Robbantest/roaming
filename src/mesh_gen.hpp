@@ -125,8 +125,9 @@ enum MeshId : uint16_t {
     MESH_WOLF_TAIL = 147,
     MESH_BEAR_LOWER_LEG = 148,
     MESH_FROG_LEG = 149,
+    MESH_VIKING_MENHIR = 150,
 
-    MESH_COUNT = 150
+    MESH_COUNT = 151
 };
 
 struct MeshData {

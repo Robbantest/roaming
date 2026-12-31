@@ -873,6 +873,35 @@ void populateWorld(WorldData& world) {
         world.buildings[world.buildingCount++] = {k, {x, y, z}, yaw, scale, var, smoke, collR + 2.0f, collR};
     };
 
+    auto addVikingStoneCircle = [&](float cx, float cz, float radius, int count, float startAng,
+                                    bool skipArch, float archX, float archZ,
+                                    bool skipChest, float chestX, float chestZ) {
+        for (int i = 0; i < count; ++i) {
+            float ang = startAng + (static_cast<float>(i) / count) * TWO_PI + rng.range(-0.14f, 0.14f);
+            float rad = radius + rng.range(-0.45f, 0.45f);
+            float sx = cx + m_cosf(ang) * rad;
+            float sz = cz + m_sinf(ang) * rad;
+            bool hasW = false;
+            waterLevelAt(sx, sz, hasW);
+            if (hasW) continue;
+            if (skipArch) {
+                float dax = sx - archX, daz = sz - archZ;
+                if (dax * dax + daz * daz < 4.2f * 4.2f) continue;
+            }
+            if (skipChest) {
+                float dcx = sx - chestX, dcz = sz - chestZ;
+                if (dcx * dcx + dcz * dcz < 2.6f * 2.6f) continue;
+            }
+            // Rotate inward so carved glowing crimson runes face into the sacred circle
+            float yaw = m_atan2f(cx - sx, cz - sz);
+            if ((i & 1) == 0) {
+                addBld(BLD_VIKING_MENHIR, sx, sz, yaw, rng.range(0.90f, 1.24f), static_cast<uint8_t>(i & 1), 0, 0.85f, -0.35f);
+            } else {
+                addBld(BLD_RUIN_PILLAR, sx, sz, yaw, rng.range(0.92f, 1.14f), static_cast<uint8_t>(i & 1), 0, 0.85f, -0.25f);
+            }
+        }
+    };
+
     auto addDockAim = [&](float shoreX, float shoreZ, float aimX, float aimZ, float waterY) {
         if (world.dockCount >= MAX_DOCKS || world.buildingCount >= MAX_BUILDINGS) return;
         float dx = aimX - shoreX;
@@ -1048,11 +1077,20 @@ void populateWorld(WorldData& world) {
         world.buildings[world.buildingCount++] = {BLD_BRIDGE_STONE, {brX, brDeckEndY - 1.15f * 1.35f, brZ}, -0.12f, 1.35f, 0, 0, 4.0f, 0.0f};
 
         addBld(BLD_STONE_ARCH, -162.0f, 18.0f, 0.4f, 1.35f, 0, 0, 2.0f, -1.0f);
+        // 4 flanking Viking monoliths framing Soltemplet megalithic archway
+        addBld(BLD_VIKING_MENHIR, -172.0f, 12.0f, 0.9f, 1.28f, 0, 0, 0.9f, -0.35f);
+        addBld(BLD_RUIN_PILLAR,   -168.0f, 14.0f, 0.5f, 1.15f, 0, 0, 0.9f, -0.25f);
+        addBld(BLD_RUIN_PILLAR,   -156.0f, 24.0f, 2.6f, 1.15f, 1, 0, 0.9f, -0.25f);
+        addBld(BLD_VIKING_MENHIR, -152.0f, 27.0f, 2.2f, 1.25f, 1, 0, 0.9f, -0.35f);
+
         addBld(BLD_RUIN_ARCH,  -48.0f, 28.0f, 0.7f, 1.25f, 0, 0, 1.4f);
-        addBld(BLD_RUIN_PILLAR, -168.0f, 14.0f, 0.2f, 1.1f, 0, 0, 0.9f);
-        addBld(BLD_RUIN_PILLAR, -156.0f, 24.0f, 0.9f, 1.1f, 1, 0, 0.9f);
+        addVikingStoneCircle(-48.0f, 28.0f, 8.6f, 6, 0.15f, true, -48.0f, 28.0f, false, 0.0f, 0.0f);
+
         addBld(BLD_SHRINECAIRN, 148.0f, 112.0f, 0.1f, 1.4f, 1, 0, 1.6f);
+        addVikingStoneCircle(148.0f, 112.0f, 9.4f, 7, 0.4f, false, 0.0f, 0.0f, false, 0.0f, 0.0f);
+
         addBld(BLD_SHRINECAIRN, -238.0f, -110.0f, 0.0f, 1.5f, 1, 0, 1.8f);
+        addVikingStoneCircle(-238.0f, -110.0f, 8.2f, 5, 0.2f, false, 0.0f, 0.0f, false, 0.0f, 0.0f);
 
         // 3 warm golden-crimson updrafts on open plains with Grand Chests
         for (int s = 0; s < 3; ++s) {
@@ -1252,9 +1290,9 @@ void populateWorld(WorldData& world) {
     addBld(BLD_CHOPPING_BLOCK, 61.5f, -45.5f, 0.4f, 1.0f, 0, 0, 0.7f);
     addBld(BLD_LANTERN_POST, 63.0f, -48.5f, 0.0f, 1.0f, 0, 0, 0.4f);
 
+    // Eko-ruinen: Valheim Viking Dolmen Arch framing a 7-stone standing circle!
     addBld(BLD_RUIN_ARCH, -42.0f, 48.0f, 0.35f, 1.15f, 0, 0, 1.4f);
-    addBld(BLD_RUIN_PILLAR, -47.5f, 46.0f, 0.1f, 1.1f, 0, 0, 0.9f);
-    addBld(BLD_RUIN_PILLAR, -36.8f, 51.0f, 0.8f, 0.85f, 1, 0, 0.9f);
+    addVikingStoneCircle(-43.5f, 51.5f, 8.8f, 8, -0.35f, true, -42.0f, 48.0f, true, -44.0f, 52.0f);
 
     float brZ = 34.0f;
     float brX = riverCenterX(brZ);
@@ -1283,10 +1321,18 @@ void populateWorld(WorldData& world) {
     addBld(BLD_LANTERN_POST, 206.0f, 15.5f, 0.0f, 1.0f, 0, 0, 0.4f);
 
     addBld(BLD_STONE_ARCH, 156.0f, -224.0f, 0.45f, 1.35f, 0, 0, 2.0f, -1.0f);
+    // 4 flanking Viking approach monoliths framing Stenvalvet
+    addBld(BLD_VIKING_MENHIR, 145.5f, -219.0f, 0.95f, 1.28f, 0, 0, 0.9f, -0.35f);
+    addBld(BLD_RUIN_PILLAR,   150.0f, -215.5f, 0.55f, 1.15f, 0, 0, 0.9f, -0.25f);
+    addBld(BLD_RUIN_PILLAR,   162.5f, -216.5f, 2.45f, 1.15f, 1, 0, 0.9f, -0.25f);
+    addBld(BLD_VIKING_MENHIR, 166.5f, -221.0f, 2.15f, 1.25f, 1, 0, 0.9f, -0.35f);
 
+    // Dimskogen: Black Forest Viking Sacrificial Altar & 7-stone circle
     addBld(BLD_SHRINECAIRN, -188.0f, 22.0f, 0.2f, 1.2f, 0, 0, 1.5f);
-    addBld(BLD_RUIN_PILLAR, -193.0f, 20.0f, 0.4f, 0.9f, 0, 0, 0.8f);
-    addBld(BLD_RUIN_PILLAR, -183.0f, 25.0f, 1.2f, 0.9f, 1, 0, 0.8f);
+    addVikingStoneCircle(-188.0f, 22.0f, 9.2f, 7, 0.35f, false, 0.0f, 0.0f, true, -190.0f, 26.0f);
+
+    // Classic Valheim Meadows buried-treasure standing stone circle around chest at (88, 8)
+    addVikingStoneCircle(88.0f, 8.0f, 7.6f, 6, 0.10f, false, 0.0f, 0.0f, true, 88.0f, 8.0f);
 
     float tbZ = -218.0f;
     float tbX = riverCenterX(tbZ);
@@ -1295,7 +1341,9 @@ void populateWorld(WorldData& world) {
     addBld(BLD_LANTERN_POST, tbX - 7.0f, -214.0f, 0.0f, 1.0f, 0, 0, 0.4f);
     addBld(BLD_TROLL_COTTAGE, tbX - 15.0f, -212.0f, -0.6f, 0.95f, 1, 1, 3.8f);
 
+    // Gyllene Toppen: Summit Viking Altar & 5-stone standing circle
     addBld(BLD_SHRINECAIRN, 245.0f, -238.0f, 0.0f, 1.45f, 1, 0, 1.7f);
+    addVikingStoneCircle(245.0f, -238.0f, 8.0f, 5, 0.55f, false, 0.0f, 0.0f, true, 245.0f, -234.0f);
 
     // 3 Slow Glittering Updrafts ("uppåtvindar") on open sunlit meadows with Grand Gold-Sparking Chests!
     for (int s = 0; s < 3; ++s) {
@@ -1408,6 +1456,8 @@ void populateWorld(WorldData& world) {
         if (m_sqrtf(x * x + z * z) < 15.0f) continue;
         if (x < -270.0f && m_fabsf(z + 24.0f) < 16.0f) continue;
         if (nearUpdraftOrBridgeR0(x, z, 14.0f, 11.0f)) continue;
+        float dxC = x - 88.0f, dzC = z - 8.0f;
+        if (dxC * dxC + dzC * dzC < 10.5f * 10.5f) continue;
         float td = 1e9f, ty = 0.0f;
         if (everestTrailEval(x, z, td, ty) && td < 8.5f) continue;
         bool hasW = false; waterLevelAt(x, z, hasW);

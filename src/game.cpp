@@ -905,7 +905,30 @@ void GameState::resolveCollisions(Vec3& pos, float radius) {
     // Buildings & Wells
     for (uint32_t i = 0; i < world.buildingCount; ++i) {
         const Building& b = world.buildings[i];
-        if (b.kind == BLD_CAVE_TUNNEL || b.collRadius <= 0.1f) continue;
+        if (b.kind == BLD_CAVE_TUNNEL) continue;
+        if (b.kind == BLD_RUIN_ARCH) {
+            // Walk-through Viking Dolmen Arch: collide solidly with the two monolith pillars at local x = ±2.55 * scale
+            float sa, ca; m_sincosf(b.yaw, sa, ca);
+            float pOff = 2.55f * b.scale;
+            float pRad = 0.95f * b.scale;
+            float minR = radius + pRad;
+            for (int side = -1; side <= 1; side += 2) {
+                float lx = side * pOff;
+                float px = b.pos.x + ca * lx;
+                float pz = b.pos.z - sa * lx;
+                float dx = pos.x - px;
+                float dz = pos.z - pz;
+                float d2 = dx * dx + dz * dz;
+                if (d2 < minR * minR && d2 > 1e-5f) {
+                    float d = m_sqrtf(d2);
+                    float push = minR - d;
+                    pos.x += (dx / d) * push;
+                    pos.z += (dz / d) * push;
+                }
+            }
+            continue;
+        }
+        if (b.collRadius <= 0.1f) continue;
         float dx = pos.x - b.pos.x;
         float dz = pos.z - b.pos.z;
         float minR = radius + b.collRadius;
@@ -2509,16 +2532,16 @@ void GameState::submitWorldVisuals() {
             case BLD_WELL:          mid = MESH_WELL; break;
             case BLD_BRIDGE_WOOD:   mid = MESH_BRIDGE_WOOD; break;
             case BLD_BRIDGE_STONE:  mid = MESH_BRIDGE_STONE; break;
-            case BLD_RUIN_PILLAR:   mid = MESH_RUIN_PILLAR; break;
-            case BLD_RUIN_ARCH:     mid = MESH_RUIN_ARCH; break;
+            case BLD_RUIN_PILLAR:   mid = MESH_RUIN_PILLAR; tint = isRealm1 ? Vec3{1.10f, 0.86f, 0.72f} : Vec3{1,1,1}; break;
+            case BLD_RUIN_ARCH:     mid = MESH_RUIN_ARCH;   tint = isRealm1 ? Vec3{1.10f, 0.86f, 0.72f} : Vec3{1,1,1}; break;
             case BLD_MINE_ENTRANCE: mid = MESH_MINE_ENTRANCE; break;
-            case BLD_STONE_ARCH:    mid = MESH_STONE_ARCH; break;
+            case BLD_STONE_ARCH:    mid = MESH_STONE_ARCH;  tint = isRealm1 ? Vec3{1.10f, 0.86f, 0.72f} : Vec3{1,1,1}; break;
             case BLD_LANTERN_POST:  mid = MESH_LANTERN_POST; break;
             case BLD_CHOPPING_BLOCK:mid = MESH_CHOPPING_BLOCK; break;
-            case BLD_SHRINECAIRN:   mid = MESH_SHRINE_CAIRN; break;
+            case BLD_SHRINECAIRN:   mid = MESH_SHRINE_CAIRN; tint = isRealm1 ? Vec3{1.10f, 0.86f, 0.72f} : Vec3{1,1,1}; break;
             case BLD_FENCE:         mid = MESH_FENCE; break;
             case BLD_ANCIENT_TOWER: continue; // Replaced by translucent rising updrafts!
-            case BLD_ANCIENT_RELIC: mid = MESH_ANCIENT_RELIC; break;
+            case BLD_ANCIENT_RELIC: mid = MESH_ANCIENT_RELIC; tint = isRealm1 ? Vec3{1.10f, 0.86f, 0.72f} : Vec3{1,1,1}; break;
             case BLD_BUSH:
                 mid = MESH_BUSH;
                 tint = isRealm1
@@ -2529,6 +2552,7 @@ void GameState::submitWorldVisuals() {
             case BLD_TROLL_COTTAGE: mid = MESH_TROLL_COTTAGE; break;
             case BLD_GLACIER_SPIRE: mid = MESH_GLACIER_SPIRE; break;
             case BLD_FISHING_DOCK:  mid = MESH_FISHING_DOCK; break;
+            case BLD_VIKING_MENHIR: mid = MESH_VIKING_MENHIR; tint = isRealm1 ? Vec3{1.10f, 0.86f, 0.72f} : Vec3{1,1,1}; break;
         }
         renderer.submitInstance(mid, trs(b.pos, b.yaw, b.scale), tint);
     }
@@ -2983,6 +3007,10 @@ void GameState::buildRenderFrame(float aspect) {
         if (bld.kind == BLD_LANTERN_POST) pushCand(bld.pos + Vec3{0.0f, 2.9f, 0.0f}, 16.0f);
         else if (bld.kind == BLD_COTTAGE || bld.kind == BLD_MILL_CABIN || bld.kind == BLD_TROLL_COTTAGE) {
             pushCand(bld.pos + Vec3{0.0f, 2.2f, 0.0f}, 20.0f);
+        } else if (bld.kind == BLD_SHRINECAIRN) {
+            pushCand(bld.pos + Vec3{0.0f, 1.5f, 0.0f}, 14.0f);
+        } else if (bld.kind == BLD_RUIN_ARCH) {
+            pushCand(bld.pos + Vec3{0.0f, 1.2f, 0.0f}, 15.0f);
         }
     }
     if (world.volcanoPos.y > 0.0f && volcanoGlow > 0.05f) {

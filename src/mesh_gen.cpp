@@ -468,6 +468,92 @@ struct MeshBuilder {
         computeSmoothNormals(startVert, startIdx);
     }
 
+    // Right-handed oriented box (det = +1 guaranteed) for rune strokes, Viking knee braces & cross-spokes
+    void addOrientedBox(const Vec3& center, const Vec3& half, const Vec3& ax, const Vec3& ay, const Vec3& az,
+                        const Vec3& col, float mat = 5.0f, float aoBottom = 0.86f, float aoTop = 1.0f) {
+        Vec3 xA = normalize(ax);
+        Vec3 zA = cross(xA, ay);
+        if (zA.lenSq() < 1e-6f) zA = az;
+        zA = normalize(zA);
+        Vec3 yA = normalize(cross(zA, xA));
+        uint32_t start = verts.count;
+        addBox({0, 0, 0}, half, col, mat, 0.0f, aoBottom, aoTop);
+        for (uint32_t i = start; i < verts.count; ++i) {
+            Vertex& v = verts[i];
+            Vec3 np = center + xA * v.px + yA * v.py + zA * v.pz;
+            Vec3 nn = normalize(xA * v.nx + yA * v.ny + zA * v.nz);
+            v.px = np.x; v.py = np.y; v.pz = np.z;
+            v.nx = nn.x; v.ny = nn.y; v.nz = nn.z;
+        }
+    }
+
+    // Raised glowing rune bar carved along face plane (right, up) protruding outward along normal
+    void addRuneBar(const Vec3& origin, const Vec3& right, const Vec3& up, const Vec3& normal,
+                    float x0, float y0, float x1, float y1, float thick, float depth, const Vec3& col, float mat = 5.0f) {
+        Vec3 p0 = origin + right * x0 + up * y0;
+        Vec3 p1 = origin + right * x1 + up * y1;
+        Vec3 d = p1 - p0;
+        float len = d.len();
+        if (len < 1e-4f) return;
+        Vec3 dir = d * (1.0f / len);
+        Vec3 side = normalize(cross(normal, dir));
+        addOrientedBox((p0 + p1) * 0.5f + normal * (depth * 0.5f),
+                       {len * 0.5f + thick * 0.22f, thick * 0.5f, depth * 0.5f},
+                       dir, side, normal, col, mat, 0.95f, 1.0f);
+    }
+
+    // Valheim Elder Futhark carved crimson-red glowing runes (0=Algiz,1=Tiwaz,2=Othala,3=Ansuz,4=Sowilo,5=Fehu,6=Bindrune)
+    void addElderFutharkRune(const Vec3& center, const Vec3& right, const Vec3& up, const Vec3& normal,
+                             float scale, int glyph, const Vec3& col, float mat = 5.0f) {
+        float th = 0.088f * scale;
+        float dp = 0.042f;
+        auto bar = [&](float x0, float y0, float x1, float y1) {
+            addRuneBar(center, right, up, normal, x0 * scale, y0 * scale, x1 * scale, y1 * scale, th, dp, col, mat);
+        };
+        switch (glyph % 7) {
+            case 0: // Algiz (ᛉ)
+                bar(0.0f, -0.52f, 0.0f, 0.52f);
+                bar(0.0f, 0.08f, -0.34f, 0.44f);
+                bar(0.0f, 0.08f,  0.34f, 0.44f);
+                break;
+            case 1: // Tiwaz (ᛏ)
+                bar(0.0f, -0.52f, 0.0f, 0.52f);
+                bar(0.0f, 0.50f, -0.34f, 0.16f);
+                bar(0.0f, 0.50f,  0.34f, 0.16f);
+                break;
+            case 2: // Othala (ᛟ)
+                bar(0.0f, 0.52f, -0.32f, 0.14f);
+                bar(0.0f, 0.52f,  0.32f, 0.14f);
+                bar(-0.32f, 0.14f, 0.30f, -0.48f);
+                bar( 0.32f, 0.14f,-0.30f, -0.48f);
+                break;
+            case 3: // Ansuz (ᚨ)
+                bar(-0.22f, -0.52f, -0.22f, 0.52f);
+                bar(-0.22f, 0.48f, 0.28f, 0.18f);
+                bar(-0.22f, 0.10f, 0.28f, -0.20f);
+                break;
+            case 4: // Sowilo (ᛊ)
+                bar(0.24f, 0.50f, -0.22f, 0.06f);
+                bar(-0.22f, 0.06f, 0.24f, -0.06f);
+                bar(0.24f, -0.06f, -0.24f, -0.50f);
+                break;
+            case 5: // Fehu (ᚠ)
+                bar(-0.22f, -0.52f, -0.22f, 0.52f);
+                bar(-0.22f, 0.44f, 0.30f, 0.14f);
+                bar(-0.22f, 0.06f, 0.26f, -0.18f);
+                break;
+            default: // Bindrune diamond + stave (keystone emblem!)
+                bar(0.0f, -0.60f, 0.0f, 0.60f);
+                bar(0.0f, 0.48f, -0.38f, 0.0f);
+                bar(-0.38f, 0.0f, 0.0f, -0.48f);
+                bar(0.0f, -0.48f, 0.38f, 0.0f);
+                bar(0.38f, 0.0f, 0.0f, 0.48f);
+                bar(-0.24f, 0.24f, 0.24f, -0.24f);
+                bar(-0.24f, -0.24f, 0.24f, 0.24f);
+                break;
+        }
+    }
+
     MeshData finalize(Arena& arena) {
         MeshData out{};
         out.vertCount = verts.count;
@@ -1140,22 +1226,140 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         lib.meshes[MESH_BRIDGE_STONE] = mb.finalize(arena);
     }
 
-    // Smooth Ruin Pillar & Ruin Arch
+    // MESH_RUIN_PILLAR (80): Valheim Standing Runestone ("Runsten") with craggy Nordic granite, moss & glowing crimson Elder Futhark runes
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 360, 850);
-        mb.addBox({0, 0.4f, 0}, {0.85f, 0.4f, 0.85f}, {0.50f, 0.52f, 0.49f}, 2.0f);
-        mb.addCylinder({0, 0.8f, 0}, 0.55f, 0.48f, 3.6f, 14, {0.54f, 0.56f, 0.52f}, {0.48f, 0.52f, 0.46f}, 2.0f, 0, 0, true);
+        mb.init(scratch, 4200, 15000);
+        const Vec3 granD{0.34f, 0.37f, 0.40f};
+        const Vec3 granM{0.42f, 0.45f, 0.47f};
+        const Vec3 slabC{0.27f, 0.30f, 0.34f};
+        const Vec3 mossC{0.18f, 0.39f, 0.14f};
+        const Vec3 runeCol{0.96f, 0.22f, 0.11f};
+
+        // 4 mossy foundation boulders grounding the monolith firmly into the terrain
+        mb.addCragRock({-0.68f, 0.08f,  0.34f}, 0.56f, 0.42f, 0.48f, granD, 301u, 0.35f);
+        mb.addCragRock({ 0.66f, 0.06f, -0.28f}, 0.52f, 0.38f, 0.46f, granD, 307u, 0.30f);
+        mb.addCragRock({-0.25f, 0.05f, -0.52f}, 0.62f, 0.36f, 0.44f, granD * 0.94f, 311u, 0.25f);
+        mb.addCragRock({ 0.28f, 0.04f,  0.50f}, 0.54f, 0.34f, 0.42f, granD * 0.96f, 313u, 0.30f);
+
+        // Tall tapering rough-hewn granite monolith (3 stacked cleaved tiers)
+        mb.addCragRock({ 0.00f, 1.05f, 0.00f}, 0.86f, 1.45f, 0.54f, granD, 317u, 0.0f);
+        mb.addCragRock({-0.06f, 2.55f, 0.02f}, 0.78f, 1.25f, 0.48f, granM, 331u, 0.0f);
+        mb.addCragRock({ 0.04f, 3.85f,-0.02f}, 0.54f, 0.88f, 0.38f, granM, 337u, 0.0f);
+
+        // Chiseled dark-slate rune face tablet cleanly facing both +Z and -Z
+        mb.addBox({0.0f, 2.28f, 0.0f}, {0.36f, 1.24f, 0.46f}, slabC, 2.0f, 0.0f, 0.82f, 0.96f);
+        // Subtle carved granite frame borders on front & back
+        mb.addBox({-0.38f, 2.28f, 0.0f}, {0.06f, 1.28f, 0.50f}, granD * 0.85f, 2.0f);
+        mb.addBox({ 0.38f, 2.28f, 0.0f}, {0.06f, 1.28f, 0.50f}, granD * 0.85f, 2.0f);
+        mb.addBox({ 0.00f, 3.54f, 0.0f}, {0.42f, 0.07f, 0.50f}, granD * 0.85f, 2.0f);
+
+        // 3 vertical glowing crimson Elder Futhark runes (ᛉ, ᛟ, ᛏ) on BOTH front (+Z) and back (-Z) faces
+        const int glyphs[3] = {0, 2, 1};
+        for (int s = -1; s <= 1; s += 2) {
+            float sz = static_cast<float>(s);
+            Vec3 nrm{0.0f, 0.0f, sz};
+            Vec3 rgt{sz, 0.0f, 0.0f};
+            for (int g = 0; g < 3; ++g) {
+                float gy = 3.05f - g * 0.78f;
+                mb.addElderFutharkRune({0.0f, gy, sz * 0.465f}, rgt, {0.0f, 1.0f, 0.0f}, nrm, 0.56f, glyphs[g], runeCol, 5.0f);
+            }
+        }
+
+        // Lush Valheim moss cushions draped on shoulder & base crevices
+        mb.addSphere({-0.38f, 3.62f,  0.04f}, 0.46f, 0.24f, 0.36f, 5, 8, mossC, 1.0f, 0.0f, 0.18f, 347u);
+        mb.addSphere({ 0.18f, 4.30f, -0.05f}, 0.34f, 0.18f, 0.28f, 5, 8, mossC * 1.08f, 1.0f, 0.0f, 0.18f, 349u);
+        mb.addSphere({-0.55f, 0.38f,  0.42f}, 0.42f, 0.22f, 0.34f, 5, 8, mossC * 0.92f, 1.0f, 0.0f, 0.18f, 353u);
         lib.meshes[MESH_RUIN_PILLAR] = mb.finalize(arena);
     }
+
+    // MESH_RUIN_ARCH (81): Valheim Viking Dolmen & Runic Portal Archway
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 400, 900);
-        mb.addBox({-2.5f, 2.5f, 0}, {0.75f, 2.5f, 0.75f}, {0.50f, 0.52f, 0.49f}, 2.0f);
-        mb.addBox({ 2.5f, 2.5f, 0}, {0.75f, 2.5f, 0.75f}, {0.50f, 0.52f, 0.49f}, 2.0f);
-        mb.addBox({ 0.0f, 5.3f, 0}, {3.5f, 0.65f, 0.85f}, {0.46f, 0.50f, 0.44f}, 2.0f);
+        mb.init(scratch, 7600, 29000);
+        const Vec3 granD{0.33f, 0.36f, 0.39f};
+        const Vec3 granM{0.43f, 0.46f, 0.47f};
+        const Vec3 slabC{0.26f, 0.29f, 0.33f};
+        const Vec3 oakC{0.25f, 0.17f, 0.11f};
+        const Vec3 ironC{0.20f, 0.22f, 0.25f};
+        const Vec3 mossC{0.18f, 0.38f, 0.14f};
+        const Vec3 runeCol{0.96f, 0.22f, 0.11f};
+        const Vec3 emberCol{1.0f, 0.44f, 0.14f};
+
+        // Two massive tapering craggy granite monolith pillars leaning subtly inward
+        const int leftGlyphs[3]  = {5, 0, 1}; // ᚠ ᛉ ᛏ
+        const int rightGlyphs[3] = {3, 2, 4}; // ᚨ ᛟ ᛊ
+        for (int side = -1; side <= 1; side += 2) {
+            float sx = static_cast<float>(side);
+            float px = sx * 2.55f;
+            uint32_t sd = (side < 0) ? 401u : 461u;
+
+            // Grounding skirt boulders around pillar foot
+            mb.addCragRock({px - sx * 0.68f, 0.05f,  0.48f}, 0.72f, 0.56f, 0.64f, granD, sd + 1u, 0.35f);
+            mb.addCragRock({px + sx * 0.45f, 0.02f, -0.58f}, 0.68f, 0.52f, 0.60f, granD * 0.94f, sd + 3u, 0.30f);
+            mb.addCragRock({px - sx * 0.18f, 0.00f,  0.76f}, 0.58f, 0.42f, 0.52f, granD * 0.96f, sd + 5u, 0.32f);
+
+            // 3 stacked cleaved granite tiers (sunk to y=-0.45, rising to y=5.15)
+            mb.addCragRock({px,              0.95f, 0.00f}, 1.06f, 1.48f, 0.94f, granD, sd + 7u, 0.0f);
+            mb.addCragRock({px - sx * 0.07f, 2.72f, 0.02f}, 0.96f, 1.38f, 0.86f, granM, sd + 11u, 0.0f);
+            mb.addCragRock({px - sx * 0.14f, 4.25f,-0.02f}, 0.90f, 1.02f, 0.82f, granM, sd + 13u, 0.45f);
+
+            // Chiseled dark-granite rune panel facing both +Z and -Z
+            float rpx = px - sx * 0.07f;
+            mb.addBox({rpx, 2.68f, 0.0f}, {0.42f, 1.48f, 0.84f}, slabC, 2.0f, 0.0f, 0.80f, 0.95f);
+            const int* gl = (side < 0) ? leftGlyphs : rightGlyphs;
+            for (int f = -1; f <= 1; f += 2) {
+                float fz = static_cast<float>(f);
+                Vec3 nrm{0.0f, 0.0f, fz};
+                Vec3 rgt{fz, 0.0f, 0.0f};
+                for (int g = 0; g < 3; ++g) {
+                    mb.addElderFutharkRune({rpx, 3.60f - g * 0.90f, fz * 0.845f}, rgt, {0.0f, 1.0f, 0.0f}, nrm, 0.62f, gl[g], runeCol, 5.0f);
+                }
+            }
+
+            // Weathered Viking tarred-oak corbel beam + iron collar strap + diagonal knee brace
+            mb.addBox({px - sx * 0.22f, 4.78f, 0.0f}, {1.05f, 0.22f, 0.96f}, oakC, 3.0f);
+            mb.addBox({px - sx * 0.20f, 4.78f, 0.0f}, {0.14f, 0.26f, 1.00f}, ironC, 2.0f);
+            mb.addOrientedBox({px - sx * 0.82f, 4.22f, 0.0f}, {0.68f, 0.14f, 0.18f},
+                              normalize({-sx * 0.72f, 0.69f, 0.0f}), {0.0f, 0.0f, 1.0f}, normalize({sx * 0.69f, 0.72f, 0.0f}), oakC, 3.0f);
+
+            // Sweeping Norse dragon-prow/horn timber finials rising outward from lintel ends
+            mb.addOrientedBox({sx * 3.72f, 6.28f, 0.0f}, {0.82f, 0.18f, 0.20f},
+                              normalize({sx * 0.78f, 0.62f, 0.0f}), {0.0f, 0.0f, 1.0f}, normalize({-sx * 0.62f, 0.78f, 0.0f}), oakC, 3.0f);
+            mb.addOrientedBox({sx * 4.28f, 6.98f, 0.0f}, {0.58f, 0.13f, 0.15f},
+                              normalize({sx * 0.44f, 0.90f, 0.0f}), {0.0f, 0.0f, 1.0f}, normalize({-sx * 0.90f, 0.44f, 0.0f}), oakC * 0.92f, 3.0f);
+            mb.addBox({sx * 3.45f, 6.02f, 0.0f}, {0.16f, 0.26f, 0.24f}, ironC, 2.0f);
+
+            // Two low iron-ringed Viking stone hearth braziers flanking inner pillar bases
+            float bx = sx * 1.62f, bz = 0.65f;
+            mb.addCylinder({bx, 0.0f, bz}, 0.46f, 0.54f, 0.48f, 10, granD, granM, 2.0f, 0, 0, true, true);
+            mb.addCylinder({bx, 0.36f, bz}, 0.56f, 0.56f, 0.10f, 10, ironC, ironC, 2.0f, 0, 0, true, true);
+            mb.addSphere({bx, 0.50f, bz}, 0.36f, 0.16f, 0.36f, 5, 8, emberCol, 5.0f, 0.0f, 0.14f, sd + 23u);
+
+            // Moss draping at pillar base
+            mb.addSphere({px - sx * 0.45f, 0.48f, 0.72f}, 0.55f, 0.26f, 0.42f, 5, 8, mossC, 1.0f, 0.0f, 0.18f, sd + 29u);
+        }
+
+        // Heavy overhanging craggy granite dolmen lintel/capstone (3 interlocking slabs)
+        mb.addCragRock({-2.05f, 5.56f,  0.04f}, 1.98f, 0.78f, 1.18f, granD, 503u, 0.55f);
+        mb.addCragRock({ 0.00f, 5.72f, -0.02f}, 2.15f, 0.88f, 1.28f, granM, 509u, 0.60f);
+        mb.addCragRock({ 2.05f, 5.56f, -0.04f}, 1.98f, 0.78f, 1.18f, granD, 521u, 0.55f);
+
+        // Central carved Runic Keystone slab with prominent glowing crimson Bindrune (glyph 6) on both sides
+        mb.addBox({0.0f, 5.66f, 0.0f}, {0.92f, 0.82f, 1.16f}, slabC, 2.0f, 0.0f, 0.82f, 0.98f);
+        mb.addBox({0.0f, 6.48f, 0.0f}, {1.00f, 0.09f, 1.22f}, granD * 0.85f, 2.0f);
+        for (int f = -1; f <= 1; f += 2) {
+            float fz = static_cast<float>(f);
+            mb.addElderFutharkRune({0.0f, 5.66f, fz * 1.165f}, {fz, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, fz}, 0.92f, 6, runeCol, 5.0f);
+        }
+
+        // Thick olive-emerald moss blankets across dolmen crown
+        mb.addSphere({-1.65f, 6.18f,  0.18f}, 1.15f, 0.34f, 0.78f, 5, 10, mossC, 1.0f, 0.0f, 0.18f, 523u);
+        mb.addSphere({ 1.45f, 6.12f, -0.14f}, 1.28f, 0.36f, 0.82f, 5, 10, mossC * 1.06f, 1.0f, 0.0f, 0.18f, 541u);
+        mb.addSphere({-0.12f, 6.58f,  0.08f}, 0.72f, 0.24f, 0.56f, 5, 8, mossC * 0.95f, 1.0f, 0.0f, 0.18f, 547u);
+
         lib.meshes[MESH_RUIN_ARCH] = mb.finalize(arena);
     }
 
@@ -1178,22 +1382,42 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         lib.meshes[MESH_MINE_ENTRANCE] = mb.finalize(arena);
     }
 
-    // Smooth Natural Stone Arch (echoing bild.png!)
+    // MESH_STONE_ARCH (83): Monumental Valheim Megalithic Archway ("Stenvalvet" / "Soltemplet")
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 2200, 6200);
-        constexpr int SEG = 13;
+        mb.init(scratch, 7600, 29000);
+        const Vec3 granD{0.35f, 0.39f, 0.41f};
+        const Vec3 granM{0.44f, 0.47f, 0.48f};
+        const Vec3 slabC{0.26f, 0.29f, 0.33f};
+        const Vec3 mossC{0.18f, 0.40f, 0.14f};
+        const Vec3 runeCol{0.96f, 0.22f, 0.11f};
+
+        constexpr int SEG = 12;
         for (int i = 0; i <= SEG; ++i) {
             float t = static_cast<float>(i) / SEG;
             float a = t * PI;
             float x = m_cosf(a) * 14.0f;
             float y = m_sinf(a) * 16.5f;
-            float sx = (i == 0 || i == SEG) ? 4.4f : 3.1f;
-            float sy = (i == SEG / 2) ? 2.7f : 3.3f;
-            mb.addSphere({x, y, 0}, sx, sy, 4.0f, 7, 10, {0.42f, 0.46f, 0.45f}, 2.0f, 0.0f, 0.20f, 51u + i * 7u);
+            float sx = (i == 0 || i == SEG) ? 4.4f : 3.25f;
+            float sy = (i == SEG / 2) ? 2.85f : 3.35f;
+            Vec3 col = (i & 1) ? granM : granD;
+            mb.addCragRock({x, y, 0}, sx, sy, 4.15f, col, 601u + i * 11u, (i == SEG / 2 ? 0.55f : 0.0f));
+            if (i == 0 || i == SEG) {
+                // Stepped megalithic buttress boulders anchoring each foot
+                float sgn = (i == 0) ? 1.0f : -1.0f;
+                mb.addCragRock({x + sgn * 3.1f, -0.4f,  1.8f}, 2.8f, 2.5f, 2.6f, granD * 0.92f, 641u + i * 7u, 0.35f);
+                mb.addCragRock({x + sgn * 2.5f, -0.6f, -2.0f}, 2.6f, 2.2f, 2.4f, granD * 0.95f, 653u + i * 7u, 0.30f);
+            } else if (i >= 2 && i <= SEG - 2 && (i % 2 == 0)) {
+                mb.addSphere({x, y + sy * 0.86f, (i & 2) ? 0.45f : -0.45f}, 2.1f, 0.72f, 1.9f, 5, 8, mossC, 1.0f, 0.0f, 0.18f, 661u + i * 5u);
+            }
         }
-        mb.computeSmoothNormals(0, 0);
+        // Central carved Bindrune keystone slab facing both sides
+        mb.addBox({0.0f, 16.4f, 0.0f}, {2.3f, 2.1f, 3.65f}, slabC, 2.0f, 0.0f, 0.82f, 0.98f);
+        for (int f = -1; f <= 1; f += 2) {
+            float fz = static_cast<float>(f);
+            mb.addElderFutharkRune({0.0f, 16.4f, fz * 3.66f}, {fz, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, fz}, 2.15f, 6, runeCol, 5.0f);
+        }
         lib.meshes[MESH_STONE_ARCH] = mb.finalize(arena);
     }
 
@@ -1214,13 +1438,47 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         mb.addCylinder({0, 0, 0}, 0.58f, 0.52f, 0.78f, 12, {0.30f, 0.21f, 0.13f}, {0.68f, 0.54f, 0.34f}, 3.0f, 0, 0, true);
         lib.meshes[MESH_CHOPPING_BLOCK] = mb.finalize(arena);
     }
+    // MESH_SHRINE_CAIRN (86): Valheim Viking Runic Altar & Hearth ("Offeraltare" / "Runröse")
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 400, 900);
-        mb.addBox({0, 0.4f, 0}, {1.4f, 0.4f, 1.4f}, {0.46f, 0.48f, 0.46f}, 2.0f);
-        mb.addBox({0, 1.2f, 0}, {0.95f, 0.45f, 0.95f}, {0.50f, 0.52f, 0.48f}, 2.0f);
-        mb.addCone({0, 1.65f, 0}, 0.55f, 1.85f, 6, {0.30f, 0.78f, 0.90f}, {0.75f, 0.96f, 1.0f}, 5.0f, 0, 0);
+        mb.init(scratch, 4800, 18000);
+        const Vec3 granD{0.34f, 0.37f, 0.40f};
+        const Vec3 granM{0.44f, 0.47f, 0.49f};
+        const Vec3 slabC{0.25f, 0.28f, 0.32f};
+        const Vec3 ironC{0.19f, 0.21f, 0.24f};
+        const Vec3 mossC{0.18f, 0.39f, 0.14f};
+        const Vec3 runeCol{0.96f, 0.22f, 0.11f};
+        const Vec3 emberCol{1.0f, 0.46f, 0.14f};
+
+        // Stepped circular dark-granite dais slab + 8 rough-hewn cleaved fieldstones encircling it
+        mb.addCylinder({0, 0.0f, 0}, 1.85f, 1.72f, 0.28f, 14, granD, slabC, 2.0f, 0, 0, true, true);
+        for (int i = 0; i < 8; ++i) {
+            float a = i * (TWO_PI / 8.0f) + 0.15f;
+            float sa, ca; m_sincosf(a, sa, ca);
+            float rad = 1.56f + ((i & 1) ? 0.10f : -0.06f);
+            mb.addCragRock({ca * rad, 0.26f, sa * rad}, 0.56f, 0.42f + (i % 3) * 0.08f, 0.48f, (i & 1) ? granM : granD, 701u + i * 13u, 0.40f);
+            if (i % 2 == 0) {
+                mb.addSphere({ca * (rad + 0.15f), 0.34f, sa * (rad + 0.15f)}, 0.36f, 0.18f, 0.30f, 5, 8, mossC, 1.0f, 0.0f, 0.18f, 751u + i * 7u);
+            }
+        }
+
+        // Central Viking altar pedestal (cleaved stone core + flat chiseled altar table)
+        mb.addCragRock({0.0f, 0.58f, 0.0f}, 0.92f, 0.62f, 0.78f, granD, 761u, 0.55f);
+        mb.addBox({0.0f, 0.88f, 0.0f}, {0.98f, 0.18f, 0.82f}, slabC, 2.0f, 0.0f, 0.80f, 0.98f);
+
+        // Glowing crimson runes on front & back faces of the altar slab
+        mb.addElderFutharkRune({0.0f, 0.88f,  0.825f}, { 1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f,  1.0f}, 0.28f, 2, runeCol, 5.0f);
+        mb.addElderFutharkRune({0.0f, 0.88f, -0.825f}, {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, -1.0f}, 0.28f, 0, runeCol, 5.0f);
+
+        // Short carved standing waystone at rear edge (-Z) with Bindrune
+        mb.addCragRock({0.0f, 1.48f, -0.52f}, 0.56f, 0.74f, 0.28f, granM, 773u, 0.0f);
+        mb.addBox({0.0f, 1.48f, -0.44f}, {0.30f, 0.44f, 0.18f}, slabC, 2.0f);
+        mb.addElderFutharkRune({0.0f, 1.48f, -0.255f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, 0.42f, 6, runeCol, 5.0f);
+
+        // Iron-rimmed stone fire-bowl filled with glowing amber-crimson embers at y ~ 1.25
+        mb.addCylinder({0.0f, 1.06f, 0.16f}, 0.46f, 0.56f, 0.22f, 10, ironC, ironC, 2.0f, 0, 0, true, true);
+        mb.addSphere({0.0f, 1.26f, 0.16f}, 0.40f, 0.20f, 0.40f, 5, 10, emberCol, 5.0f, 0.0f, 0.16f, 787u);
         lib.meshes[MESH_SHRINE_CAIRN] = mb.finalize(arena);
     }
     {
@@ -1282,27 +1540,86 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         lib.meshes[MESH_UPDRAFT] = mb.finalize(arena);
     }
 
-    // Overgrown Mossy Ancient Relic with iconic ring crown (bild.png left foreground!)
+    // MESH_ANCIENT_RELIC (117): Valheim Carved Viking Sun-Wheel Stone Ring ("Solkors-sten")
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 1400, 3600);
-        mb.addSphere({0, 0.85f, 0}, 2.25f, 1.35f, 1.55f, 8, 12, {0.28f, 0.34f, 0.32f}, 2.0f, 0, 0.20f, 131u);
-        mb.addCapsule({-0.3f, 0.8f, 0}, {0.0f, 3.1f, 0}, 1.15f, 0.82f, 10, 5, {0.26f, 0.32f, 0.30f}, {0.34f, 0.40f, 0.36f}, 2.0f);
-        constexpr int RSEGS = 18;
-        Vec3 rc{0.0f, 3.85f, 0.0f};
-        for (int i = 0; i < RSEGS; ++i) {
-            float a0 = static_cast<float>(i) / RSEGS * TWO_PI;
-            float a1 = static_cast<float>(i + 1) / RSEGS * TWO_PI;
-            Vec3 p0 = rc + Vec3{0.0f, m_sinf(a0) * 0.72f, m_cosf(a0) * 0.72f};
-            Vec3 p1 = rc + Vec3{0.0f, m_sinf(a1) * 0.72f, m_cosf(a1) * 0.72f};
-            mb.addCapsule(p0, p1, 0.28f, 0.28f, 6, 3, {0.32f, 0.38f, 0.36f}, {0.38f, 0.44f, 0.40f}, 2.0f);
+        mb.init(scratch, 6000, 22000);
+        const Vec3 granD{0.31f, 0.35f, 0.37f};
+        const Vec3 granM{0.41f, 0.44f, 0.46f};
+        const Vec3 slabC{0.25f, 0.28f, 0.32f};
+        const Vec3 mossC{0.18f, 0.42f, 0.15f};
+        const Vec3 runeCol{0.96f, 0.22f, 0.11f};
+
+        // Craggy mossy granite mound + 4 perimeter offering stones
+        mb.addCragRock({0.0f, 0.48f, 0.0f}, 2.15f, 1.05f, 1.55f, granD, 809u, 0.50f);
+        for (int i = 0; i < 4; ++i) {
+            float a = i * HALF_PI + 0.55f;
+            float sa, ca; m_sincosf(a, sa, ca);
+            mb.addCragRock({ca * 1.95f, 0.18f, sa * 1.45f}, 0.58f, 0.44f, 0.50f, granM, 821u + i * 11u, 0.35f);
         }
-        mb.addSphere({0.95f, 1.45f, 0.85f}, 0.82f, 0.52f, 0.72f, 6, 8, {0.18f, 0.44f, 0.16f}, 1.0f, 0.08f, 0.18f, 19u);
-        mb.addSphere({-0.9f, 1.25f, -0.7f}, 0.90f, 0.58f, 0.76f, 6, 8, {0.16f, 0.40f, 0.15f}, 1.0f, 0.08f, 0.18f, 29u);
-        mb.addSphere({0.0f, 4.55f, 0.0f}, 0.65f, 0.30f, 0.52f, 5, 8, {0.20f, 0.46f, 0.17f}, 1.0f, 0.10f, 0.15f, 37u);
-        mb.computeSmoothNormals(0, 0);
+        // Tapered cleaved granite pedestal shaft
+        mb.addCragRock({-0.08f, 1.55f, 0.0f}, 0.92f, 1.15f, 0.62f, granD, 829u, 0.0f);
+        mb.addCragRock({ 0.02f, 2.65f, 0.0f}, 0.72f, 0.85f, 0.52f, granM, 839u, 0.0f);
+
+        // Rugged Viking Sun-Cross Stone Ring (14 cleaved granite segments around {0, 3.85, 0})
+        Vec3 rc{0.0f, 3.85f, 0.0f};
+        constexpr int RSEGS = 14;
+        for (int i = 0; i < RSEGS; ++i) {
+            float a = static_cast<float>(i) / RSEGS * TWO_PI;
+            Vec3 segC = rc + Vec3{0.0f, m_sinf(a) * 1.05f, m_cosf(a) * 1.05f};
+            mb.addCragRock(segC, 0.38f, 0.32f, 0.34f, (i & 1) ? granM : granD, 853u + i * 7u, 0.0f);
+        }
+        // 4 sturdy inner stone cross-spokes meeting a central glowing crimson rune hub boss
+        mb.addOrientedBox(rc, {0.22f, 0.98f, 0.18f}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, slabC, 2.0f);
+        mb.addOrientedBox(rc, {0.22f, 0.18f, 0.98f}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, slabC, 2.0f);
+        mb.addBox(rc, {0.29f, 0.34f, 0.34f}, slabC, 2.0f);
+        // Glowing crimson rune hub & cardinal ring emblems on +X and -X faces
+        for (int s = -1; s <= 1; s += 2) {
+            float sx = static_cast<float>(s);
+            Vec3 nrm{sx, 0.0f, 0.0f};
+            Vec3 rgt{0.0f, 0.0f, -sx};
+            mb.addElderFutharkRune(rc + Vec3{sx * 0.295f, 0.0f, 0.0f}, rgt, {0, 1, 0}, nrm, 0.44f, 6, runeCol, 5.0f);
+            mb.addElderFutharkRune(rc + Vec3{sx * 0.36f, 1.05f, 0.0f}, rgt, {0, 1, 0}, nrm, 0.28f, 1, runeCol, 5.0f);
+            mb.addElderFutharkRune(rc + Vec3{sx * 0.36f,-1.05f, 0.0f}, rgt, {0, 1, 0}, nrm, 0.28f, 2, runeCol, 5.0f);
+        }
+        // Lush Valheim moss cushions draped over mound & crown
+        mb.addSphere({ 0.95f, 1.25f,  0.85f}, 0.78f, 0.44f, 0.68f, 5, 8, mossC, 1.0f, 0.08f, 0.18f, 881u);
+        mb.addSphere({-0.90f, 1.10f, -0.70f}, 0.84f, 0.48f, 0.72f, 5, 8, mossC * 0.92f, 1.0f, 0.08f, 0.18f, 883u);
+        mb.addSphere({ 0.00f, 4.98f,  0.00f}, 0.56f, 0.28f, 0.54f, 5, 8, mossC * 1.08f, 1.0f, 0.08f, 0.16f, 887u);
         lib.meshes[MESH_ANCIENT_RELIC] = mb.finalize(arena);
+    }
+
+    // MESH_VIKING_MENHIR (150): Valheim Tall Crooked Standing Stone ("Bautasten")
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 3800, 14000);
+        const Vec3 granD{0.33f, 0.36f, 0.39f};
+        const Vec3 granM{0.43f, 0.46f, 0.47f};
+        const Vec3 slabC{0.26f, 0.29f, 0.33f};
+        const Vec3 mossC{0.18f, 0.39f, 0.14f};
+        const Vec3 runeCol{0.96f, 0.22f, 0.11f};
+
+        // 3 mossy base stones anchoring monolith cleanly into hillside terrain
+        mb.addCragRock({-0.58f, 0.02f,  0.32f}, 0.58f, 0.44f, 0.50f, granD, 907u, 0.35f);
+        mb.addCragRock({ 0.55f, 0.00f, -0.34f}, 0.54f, 0.40f, 0.48f, granD * 0.93f, 911u, 0.30f);
+        mb.addCragRock({ 0.04f,-0.04f, -0.62f}, 0.60f, 0.38f, 0.44f, granD * 0.95f, 919u, 0.28f);
+
+        // Tall (~5.5m) narrow, organically leaning/curved rough Nordic granite spire (sunk to y=-0.50)
+        mb.addCragRock({ 0.00f, 0.95f, 0.00f}, 0.88f, 1.55f, 0.58f, granD, 929u, 0.0f);
+        mb.addCragRock({ 0.08f, 2.75f, 0.14f}, 0.72f, 1.48f, 0.46f, granM, 937u, 0.0f);
+        mb.addCragRock({ 0.14f, 4.45f, 0.34f}, 0.44f, 1.18f, 0.32f, granM, 941u, 0.0f);
+
+        // Single chiseled stone rune face halfway up +Z bearing glowing crimson Elder Futhark rune (ᛊ)
+        mb.addBox({0.06f, 2.48f, 0.20f}, {0.32f, 0.62f, 0.38f}, slabC, 2.0f, 0.0f, 0.82f, 0.96f);
+        mb.addElderFutharkRune({0.06f, 2.48f, 0.585f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, 0.74f, 4, runeCol, 5.0f);
+
+        // Thick olive-emerald moss draped over sloping upper back & base
+        mb.addSphere({-0.06f, 3.85f, -0.06f}, 0.50f, 0.28f, 0.38f, 5, 8, mossC, 1.0f, 0.0f, 0.18f, 947u);
+        mb.addSphere({ 0.12f, 5.05f,  0.24f}, 0.32f, 0.22f, 0.26f, 5, 8, mossC * 1.08f, 1.0f, 0.0f, 0.18f, 953u);
+        mb.addSphere({-0.42f, 0.36f,  0.42f}, 0.44f, 0.24f, 0.34f, 5, 8, mossC * 0.92f, 1.0f, 0.0f, 0.18f, 967u);
+        lib.meshes[MESH_VIKING_MENHIR] = mb.finalize(arena);
     }
 
     // Lush Painterly Bush

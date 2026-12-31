@@ -13,7 +13,7 @@ static constexpr float CUT_WORLD_SPAN = 512.0f; // [-256, +256] dense playable c
 static constexpr float CUT_CELL_SIZE = CUT_WORLD_SPAN / CUT_GRID_RES; // 2.0m
 
 static constexpr int MAX_DISCOVERY_ZONES = 16;
-static constexpr int MAX_BUILDINGS = 230;
+static constexpr int MAX_BUILDINGS = 290;
 static constexpr int MAX_WELLS = 8;
 static constexpr int MAX_TREES = 560;
 static constexpr int MAX_ROCKS = 320;
@@ -78,7 +78,8 @@ enum BuildingKind : uint8_t {
     BLD_CAVE_TUNNEL,
     BLD_TROLL_COTTAGE,
     BLD_GLACIER_SPIRE,
-    BLD_FISHING_DOCK
+    BLD_FISHING_DOCK,
+    BLD_VIKING_MENHIR
 };
 
 enum TreeKind : uint8_t {
