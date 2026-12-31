@@ -166,27 +166,52 @@ float noise2(vec2 p) {
 }
 
 void samplePbr(float layer, vec3 p, vec3 n, float scale, out vec3 alb, out float rough, out vec3 nOff, out float pao) {
+    float pbrDist = length(uCamPos - vWorldPos);
+    if (pbrDist > 140.0) {
+        alb = vec3(0.62);
+        rough = 0.80;
+        nOff = vec3(0.0);
+        pao = 1.0;
+        return;
+    }
     vec3 w = pow(abs(n), vec3(4.0));
     w /= max(w.x + w.y + w.z, 0.0001);
-    vec2 ux = p.zy * scale;
-    vec2 uy = p.xz * scale;
-    vec2 uz = p.xy * scale;
-    vec4 ax = texture(uPbrAlbedo, vec3(ux, layer));
-    vec4 ay = texture(uPbrAlbedo, vec3(uy, layer));
-    vec4 az = texture(uPbrAlbedo, vec3(uz, layer));
-    vec4 a = ax * w.x + ay * w.y + az * w.z;
-    alb = a.rgb;
-    rough = a.a;
-    vec4 nx = texture(uPbrNormal, vec3(ux, layer));
-    vec4 ny = texture(uPbrNormal, vec3(uy, layer));
-    vec4 nz = texture(uPbrNormal, vec3(uz, layer));
-    vec2 tx = nx.xy * 2.0 - 1.0;
-    vec2 ty = ny.xy * 2.0 - 1.0;
-    vec2 tz = nz.xy * 2.0 - 1.0;
-    nOff = vec3(0.0, tx.y, tx.x) * w.x
-         + vec3(ty.x, 0.0, ty.y) * w.y
-         + vec3(tz.x, tz.y, 0.0) * w.z;
-    pao = nx.a * w.x + ny.a * w.y + nz.a * w.z;
+    vec4 a = vec4(0.0);
+    vec3 no = vec3(0.0);
+    float aoSum = 0.0;
+    float wSum = 0.0;
+    if (w.x > 0.05) {
+        vec2 ux = p.zy * scale;
+        a += texture(uPbrAlbedo, vec3(ux, layer)) * w.x;
+        vec4 nx = texture(uPbrNormal, vec3(ux, layer));
+        vec2 tx = nx.xy * 2.0 - 1.0;
+        no += vec3(0.0, tx.y, tx.x) * w.x;
+        aoSum += nx.a * w.x;
+        wSum += w.x;
+    }
+    if (w.y > 0.05) {
+        vec2 uy = p.xz * scale;
+        a += texture(uPbrAlbedo, vec3(uy, layer)) * w.y;
+        vec4 ny = texture(uPbrNormal, vec3(uy, layer));
+        vec2 ty = ny.xy * 2.0 - 1.0;
+        no += vec3(ty.x, 0.0, ty.y) * w.y;
+        aoSum += ny.a * w.y;
+        wSum += w.y;
+    }
+    if (w.z > 0.05) {
+        vec2 uz = p.xy * scale;
+        a += texture(uPbrAlbedo, vec3(uz, layer)) * w.z;
+        vec4 nz = texture(uPbrNormal, vec3(uz, layer));
+        vec2 tz = nz.xy * 2.0 - 1.0;
+        no += vec3(tz.x, tz.y, 0.0) * w.z;
+        aoSum += nz.a * w.z;
+        wSum += w.z;
+    }
+    float invW = 1.0 / max(wSum, 0.0001);
+    alb = a.rgb * invW;
+    rough = a.a * invW;
+    nOff = no * invW;
+    pao = aoSum * invW;
 }
 
 float sampleShadowTex(sampler2D sm, vec3 proj, float bias, float invRes) {
@@ -216,13 +241,15 @@ float sampleShadowCascade(vec4 spNear, vec4 spFar, float ndl) {
         float biasF = mix(0.0028, 0.0012, clamp(ndl, 0.0, 1.0));
         shFar = sampleShadowTex(uShadowMap, projF, biasF, 1.0 / 2048.0);
     }
-    vec3 projN = (spNear.xyz / max(spNear.w, 0.0001)) * 0.5 + 0.5;
-    if (projN.x > 0.01 && projN.x < 0.99 && projN.y > 0.01 && projN.y < 0.99 && projN.z <= 1.0) {
-        float biasN = mix(0.0014, 0.0005, clamp(ndl, 0.0, 1.0));
-        float shNear = sampleShadowTex(uShadowMapNear, projN, biasN, 1.0 / 1536.0);
-        float edge = max(abs(projN.x - 0.5), abs(projN.y - 0.5)) * 2.0;
-        float blend = smoothstep(0.84, 0.96, edge);
-        return mix(shNear, shFar, blend);
+    if (uQuality >= 0.5) {
+        vec3 projN = (spNear.xyz / max(spNear.w, 0.0001)) * 0.5 + 0.5;
+        if (projN.x > 0.01 && projN.x < 0.99 && projN.y > 0.01 && projN.y < 0.99 && projN.z <= 1.0) {
+            float biasN = mix(0.0014, 0.0005, clamp(ndl, 0.0, 1.0));
+            float shNear = sampleShadowTex(uShadowMapNear, projN, biasN, 1.0 / 1536.0);
+            float edge = max(abs(projN.x - 0.5), abs(projN.y - 0.5)) * 2.0;
+            float blend = smoothstep(0.84, 0.96, edge);
+            return mix(shNear, shFar, blend);
+        }
     }
     return shFar;
 }
@@ -287,10 +314,16 @@ void main() {
         float edgeNoise = (noise2(vWorldPos.xz * 0.24) - 0.5) * 0.24;
         float blend = smoothstep(0.10, 0.88, rockT + edgeNoise);
 
-        vec3 mAlb, mNOff, rAlb, rNOff;
-        float mRough, mPao, rRough, rPao;
+        vec3 mAlb, mNOff, rAlb, rNOff, rAlb2, rNOff2;
+        float mRough, mPao, rRough, rPao, rRough2, rPao2;
         samplePbr(2.0, vWorldPos, N, 0.18, mAlb, mRough, mNOff, mPao);
-        samplePbr(1.0, vWorldPos, N, 0.16, rAlb, rRough, rNOff, rPao);
+        samplePbr(1.0, vWorldPos, N, 0.11, rAlb, rRough, rNOff, rPao);
+        vec3 rotP = vec3(vWorldPos.x * 0.80 - vWorldPos.z * 0.60, vWorldPos.y * 1.12, vWorldPos.x * 0.60 + vWorldPos.z * 0.80) + vec3(13.7, 5.1, -9.3);
+        samplePbr(1.0, rotP, N, 0.27, rAlb2, rRough2, rNOff2, rPao2);
+        rAlb = mix(rAlb, rAlb2, 0.42);
+        rRough = mix(rRough, rRough2, 0.42);
+        rNOff = mix(rNOff, rNOff2, 0.45);
+        rPao = mix(rPao, rPao2, 0.42);
 
         // Meadow shading
         float stroke = noise2(vec2(vWorldPos.x * 0.28 + vWorldPos.z * 0.14, vWorldPos.z * 0.85));
@@ -368,10 +401,16 @@ void main() {
         pbrRough = mRough;
         pbrAo = mPao;
     } else if (mat > 1.5 && mat < 2.5) {
-        // Bold painterly cliff planes & granite bridges/boulders backed by triplanar PBR Layer 1!
-        vec3 rAlb, rNOff;
-        float rRough, rPao;
-        samplePbr(1.0, vWorldPos, N, 0.24, rAlb, rRough, rNOff, rPao);
+        // Bold painterly cliff planes & granite bridges/boulders backed by dual-scale triplanar PBR Layer 1!
+        vec3 rAlb, rNOff, rAlb2, rNOff2;
+        float rRough, rPao, rRough2, rPao2;
+        samplePbr(1.0, vWorldPos, N, 0.14, rAlb, rRough, rNOff, rPao);
+        vec3 rotP = vec3(vWorldPos.x * 0.80 - vWorldPos.z * 0.60, vWorldPos.y * 1.12, vWorldPos.x * 0.60 + vWorldPos.z * 0.80) + vec3(7.3, -4.1, 11.9);
+        samplePbr(1.0, rotP, N, 0.30, rAlb2, rRough2, rNOff2, rPao2);
+        rAlb = mix(rAlb, rAlb2, 0.42);
+        rRough = mix(rRough, rRough2, 0.42);
+        rNOff = mix(rNOff, rNOff2, 0.45);
+        rPao = mix(rPao, rPao2, 0.42);
         float strata = noise2(vec2(vWorldPos.y * 1.15, vWorldPos.x * 0.18 + vWorldPos.z * 0.18));
         float strata2 = noise2(vec2(vWorldPos.y * 2.8 + strata * 2.0, vWorldPos.x * 0.42 - vWorldPos.z * 0.35));
         float band = sin(vWorldPos.y * 2.0 + strata * 3.6) * 0.5 + 0.5;
@@ -873,7 +912,8 @@ void main() {
     vec3 n = aNorm;
     float wh = 0.0;
     if (aMeta.x < 1.5) {
-        float rapidMul = (aMeta.x > 0.5) ? 2.15 : 1.0;
+        float rapidT = clamp(aMeta.x, 0.0, 1.0);
+        float rapidMul = mix(1.0, 1.50, rapidT);
         vec3 tang = vec3(1.0, 0.0, 0.0);
         vec3 bitang = vec3(0.0, 0.0, 1.0);
         vec3 disp = vec3(0.0);
@@ -1001,18 +1041,22 @@ void main() {
             alpha = edgeFade * mix(0.65, 0.94, froth);
             if (alpha < 0.01) discard;
         } else {
-            float scroll1 = noise2(vec2(vMeta.y * 8.0 + vWorldPos.x * 0.08, vMeta.z * 16.0 - uTime * 4.4));
+            float scroll1 = noise2(vec2(vMeta.y * 8.0 + vWorldPos.x * 0.14, vMeta.z * 16.0 - uTime * 4.4));
             float scroll2 = noise2(vec2(vMeta.y * 18.0 + 3.0, vMeta.z * 28.0 - uTime * 7.1));
-            float streak = smoothstep(0.20, 0.82, scroll1 * 0.62 + scroll2 * 0.54);
-            float lipFoam = 1.0 - smoothstep(0.0, 0.16, vMeta.z);
-            float baseFoam = smoothstep(0.74, 1.0, vMeta.z);
-            float froth = clamp(max(streak, max(lipFoam * 0.92, baseFoam * 0.96)), 0.0, 1.0);
-            vec3 deepAqua = mix(vec3(0.14, 0.54, 0.72), vec3(0.74, 0.48, 0.22), uRealmBlend);
+            float streak = smoothstep(0.22, 0.80, scroll1 * 0.62 + scroll2 * 0.54);
+            float lipFoam = 1.0 - smoothstep(0.0, 0.18, vMeta.z);
+            float baseFoam = smoothstep(0.70, 1.0, vMeta.z);
+            float sideEdge = smoothstep(0.0, 0.14, vMeta.y) * smoothstep(1.0, 0.86, vMeta.y);
+            float froth = clamp(max(streak, max(lipFoam * 0.90, baseFoam * 0.95)), 0.0, 1.0);
+            vec3 deepAqua = mix(vec3(0.12, 0.50, 0.68), vec3(0.74, 0.48, 0.22), uRealmBlend);
             vec3 lightFoam = mix(vec3(0.92, 0.98, 1.0), vec3(1.0, 0.94, 0.80), uRealmBlend);
             float ndlW = clamp(dot(Nfall, L) * 0.55 + 0.45, 0.35, 1.0);
-            float backSun = pow(clamp(dot(V, -L), 0.0, 1.0), 3.0) * 0.38;
-            col = mix(deepAqua, lightFoam, froth) * (0.76 + 0.38 * ndlW) + vec3(0.95, 0.98, 1.0) * backSun;
-            alpha = clamp(mix(0.84, 0.99, froth), 0.84, 0.99);
+            vec3 Hfall = normalize(L + V);
+            float wetSpec = pow(max(dot(Nfall, Hfall), 0.0), 42.0) * 0.72;
+            float backSun = pow(clamp(dot(V, -L), 0.0, 1.0), 3.0) * 0.40;
+            col = mix(deepAqua, lightFoam, froth) * (0.76 + 0.38 * ndlW) + vec3(0.95, 0.98, 1.0) * (backSun + wetSpec);
+            alpha = clamp(mix(0.78, 0.97, froth) * mix(0.22, 1.0, sideEdge), 0.0, 0.98);
+            if (alpha < 0.02) discard;
         }
     } else {
         // Custom Realistic Water Engine:
@@ -1026,7 +1070,8 @@ void main() {
         vec2 flowDir = vColor.rg * 2.0 - 1.0;
         float flowLen = length(flowDir);
         vec2 fDir = (flowLen > 0.04) ? (flowDir / flowLen) : vec2(0.0, 1.0);
-        float flowSpd = max(vColor.b, 0.14) * ((vMeta.x > 0.5) ? 2.15 : 1.0);
+        float rapidT = clamp(vMeta.x, 0.0, 1.0);
+        float flowSpd = max(vColor.b, 0.14) * mix(1.0, 1.85, rapidT);
         float fAmp = (flowLen > 0.04) ? (1.15 * flowSpd) : 0.25;
         float ph0 = fract(uTime * 0.32 * flowSpd);
         float ph1 = fract(ph0 + 0.5);
@@ -1136,8 +1181,10 @@ void main() {
         float foamNoise = noise2(vWorldPos.xz * 2.8 - fDir * uTime * 0.65 * flowSpd);
         float shoreEdge = smoothstep(0.02, 0.08, optDepth) * (1.0 - smoothstep(0.04, 0.44, optDepth));
         float shoreFoam = shoreEdge * smoothstep(0.28, 0.78, foamNoise + (1.0 - smoothstep(0.02, 0.14, optDepth)) * 0.50);
-        float rapidFoam = (vMeta.x > 0.5) ? smoothstep(0.44, 0.82, h1 + h2 * 0.6) * 0.72 : 0.0;
-        float crestFoam = smoothstep(0.09, 0.18, vWaveH) * 0.35;
+        float wFoam1 = smoothstep(0.60, 0.86, h1 * 0.72 + h2 * 0.45);
+        float wFoam2 = smoothstep(0.66, 0.90, foamNoise * 0.70 + h3 * 0.48);
+        float rapidFoam = rapidT * (wFoam1 * 0.58 + wFoam2 * 0.42) * 0.44;
+        float crestFoam = smoothstep(0.09, 0.18, vWaveH) * 0.18;
         float foam = clamp(max(shoreFoam * 0.78, max(rapidFoam, max(bobFoam, crestFoam))), 0.0, 0.92);
         col = mix(col, vec3(0.92, 0.98, 1.0), foam);
 
@@ -1549,27 +1596,52 @@ float noise2(vec2 p) {
 }
 
 void samplePbr(float layer, vec3 p, vec3 n, float scale, out vec3 alb, out float rough, out vec3 nOff, out float pao) {
+    float pbrDist = length(uCamPos - vWorldPos);
+    if (pbrDist > 140.0) {
+        alb = vec3(0.62);
+        rough = 0.80;
+        nOff = vec3(0.0);
+        pao = 1.0;
+        return;
+    }
     vec3 w = pow(abs(n), vec3(4.0));
     w /= max(w.x + w.y + w.z, 0.0001);
-    vec2 ux = p.zy * scale;
-    vec2 uy = p.xz * scale;
-    vec2 uz = p.xy * scale;
-    vec4 ax = texture(uPbrAlbedo, vec3(ux, layer));
-    vec4 ay = texture(uPbrAlbedo, vec3(uy, layer));
-    vec4 az = texture(uPbrAlbedo, vec3(uz, layer));
-    vec4 a = ax * w.x + ay * w.y + az * w.z;
-    alb = a.rgb;
-    rough = a.a;
-    vec4 nx = texture(uPbrNormal, vec3(ux, layer));
-    vec4 ny = texture(uPbrNormal, vec3(uy, layer));
-    vec4 nz = texture(uPbrNormal, vec3(uz, layer));
-    vec2 tx = nx.xy * 2.0 - 1.0;
-    vec2 ty = ny.xy * 2.0 - 1.0;
-    vec2 tz = nz.xy * 2.0 - 1.0;
-    nOff = vec3(0.0, tx.y, tx.x) * w.x
-         + vec3(ty.x, 0.0, ty.y) * w.y
-         + vec3(tz.x, tz.y, 0.0) * w.z;
-    pao = nx.a * w.x + ny.a * w.y + nz.a * w.z;
+    vec4 a = vec4(0.0);
+    vec3 no = vec3(0.0);
+    float aoSum = 0.0;
+    float wSum = 0.0;
+    if (w.x > 0.05) {
+        vec2 ux = p.zy * scale;
+        a += texture(uPbrAlbedo, vec3(ux, layer)) * w.x;
+        vec4 nx = texture(uPbrNormal, vec3(ux, layer));
+        vec2 tx = nx.xy * 2.0 - 1.0;
+        no += vec3(0.0, tx.y, tx.x) * w.x;
+        aoSum += nx.a * w.x;
+        wSum += w.x;
+    }
+    if (w.y > 0.05) {
+        vec2 uy = p.xz * scale;
+        a += texture(uPbrAlbedo, vec3(uy, layer)) * w.y;
+        vec4 ny = texture(uPbrNormal, vec3(uy, layer));
+        vec2 ty = ny.xy * 2.0 - 1.0;
+        no += vec3(ty.x, 0.0, ty.y) * w.y;
+        aoSum += ny.a * w.y;
+        wSum += w.y;
+    }
+    if (w.z > 0.05) {
+        vec2 uz = p.xy * scale;
+        a += texture(uPbrAlbedo, vec3(uz, layer)) * w.z;
+        vec4 nz = texture(uPbrNormal, vec3(uz, layer));
+        vec2 tz = nz.xy * 2.0 - 1.0;
+        no += vec3(tz.x, tz.y, 0.0) * w.z;
+        aoSum += nz.a * w.z;
+        wSum += w.z;
+    }
+    float invW = 1.0 / max(wSum, 0.0001);
+    alb = a.rgb * invW;
+    rough = a.a * invW;
+    nOff = no * invW;
+    pao = aoSum * invW;
 }
 
 float bayer4(vec2 p) {
@@ -1620,13 +1692,15 @@ float sampleShadowCascade(vec4 spNear, vec4 spFar, float ndl) {
         float biasF = mix(0.0028, 0.0012, clamp(ndl, 0.0, 1.0));
         shFar = sampleShadowTex(uShadowMap, projF, biasF, 1.0 / 2048.0);
     }
-    vec3 projN = (spNear.xyz / max(spNear.w, 0.0001)) * 0.5 + 0.5;
-    if (projN.x > 0.01 && projN.x < 0.99 && projN.y > 0.01 && projN.y < 0.99 && projN.z <= 1.0) {
-        float biasN = mix(0.0014, 0.0005, clamp(ndl, 0.0, 1.0));
-        float shNear = sampleShadowTex(uShadowMapNear, projN, biasN, 1.0 / 1536.0);
-        float edge = max(abs(projN.x - 0.5), abs(projN.y - 0.5)) * 2.0;
-        float blend = smoothstep(0.84, 0.96, edge);
-        return mix(shNear, shFar, blend);
+    if (uQuality >= 0.5) {
+        vec3 projN = (spNear.xyz / max(spNear.w, 0.0001)) * 0.5 + 0.5;
+        if (projN.x > 0.01 && projN.x < 0.99 && projN.y > 0.01 && projN.y < 0.99 && projN.z <= 1.0) {
+            float biasN = mix(0.0014, 0.0005, clamp(ndl, 0.0, 1.0));
+            float shNear = sampleShadowTex(uShadowMapNear, projN, biasN, 1.0 / 1536.0);
+            float edge = max(abs(projN.x - 0.5), abs(projN.y - 0.5)) * 2.0;
+            float blend = smoothstep(0.84, 0.96, edge);
+            return mix(shNear, shFar, blend);
+        }
     }
     return shFar;
 }
@@ -1672,27 +1746,22 @@ void main() {
     float foliageBack = 0.0;
 
     if (mat > 1.5 && mat < 2.5) {
-        // Staggered fairytale cobblestone masonry with baked PBR Layer 1 + mortar crevices & creeping moss
+        // Organic irregular fairytale fieldstone masonry backed by PBR Layer 6 (no rectangular grid!)
         vec3 cAlb, cNOff;
         float cRough, cPao;
-        samplePbr(1.0, vWorldPos, N, 0.36, cAlb, cRough, cNOff, cPao);
-        vec2 p = rUv * 2.35 + seedOff;
-        float row = floor(p.y);
-        vec2 cell = vec2(fract(p.x + mod(row, 2.0) * 0.47 + (hash21(vec2(row, seed)) - 0.5) * 0.16), fract(p.y));
-        float id = hash21(vec2(floor(p.x + mod(row, 2.0) * 0.47), row) + seed * 3.1);
-        float mx = smoothstep(0.0, 0.11, cell.x) * (1.0 - smoothstep(0.89, 1.0, cell.x));
-        float my = smoothstep(0.0, 0.13, cell.y) * (1.0 - smoothstep(0.87, 1.0, cell.y));
-        float stoneMask = mx * my;
-        float micro = noise2(vLocalPos.xz * 7.5 + vLocalPos.y * 5.2 + seedOff);
-        vec3 stoneVar = mix(baseCol * 0.72, baseCol * vec3(1.18, 1.12, 1.02), id) * mix(vec3(1.0), cAlb * 1.55, 0.50) * (0.86 + 0.28 * micro);
-        vec3 mortarCol = vec3(0.14, 0.15, 0.13);
-        baseCol = mix(mortarCol, stoneVar, stoneMask);
+        samplePbr(6.0, vWorldPos, N, 0.46, cAlb, cRough, cNOff, cPao);
+        float micro = noise2(vLocalPos.xz * 6.5 + vLocalPos.y * 4.8 + seedOff);
+        float macro = noise2(vLocalPos.xz * 1.45 + vLocalPos.y * 1.15 - seedOff * 0.5);
+        float crevice = clamp(1.0 - smoothstep(0.32, 0.88, cPao), 0.0, 1.0);
+        vec3 stoneTint = mix(baseCol * 0.80, baseCol * vec3(1.16, 1.11, 1.00), macro);
+        baseCol = stoneTint * mix(vec3(1.0), cAlb * 1.62, 0.68) * (0.86 + 0.24 * micro);
         float damp = 1.0 - smoothstep(0.0, 1.05, vLocalPos.y);
         baseCol *= (1.0 - damp * 0.22);
-        float moss = smoothstep(0.32, 0.78, noise2(vLocalPos.xz * 1.9 + vLocalPos.y * 1.4 + seedOff)) * max(smoothstep(0.32, 0.75, N.y), (1.0 - stoneMask) * 0.55);
-        vec3 mossCol = mix(vec3(0.14, 0.34, 0.10), vec3(0.42, 0.24, 0.08), uRealmBlend);
-        baseCol = mix(baseCol, mossCol, moss * 0.62);
-        N = normalize(N + vec3((micro - 0.5) * 0.16, (stoneMask - 0.5) * 0.18, (id - 0.5) * 0.14) + cNOff * 0.52);
+        float mossMask = smoothstep(0.30, 0.78, noise2(vLocalPos.xz * 2.1 + vLocalPos.y * 1.5 + seedOff));
+        float moss = mossMask * max(smoothstep(0.30, 0.74, N.y), crevice * 0.85);
+        vec3 mossCol = mix(vec3(0.13, 0.34, 0.10), vec3(0.42, 0.24, 0.08), uRealmBlend);
+        baseCol = mix(baseCol, mossCol, clamp(moss * 0.68, 0.0, 0.75));
+        N = normalize(N + vec3((micro - 0.5) * 0.14, (macro - 0.5) * 0.12, (micro - 0.5) * 0.14) + cNOff * 0.62);
         pbrRough = mix(cRough, 0.38, damp * 0.55);
         pbrAo = cPao;
     } else if (mat > 10.5 && mat < 11.5) {
@@ -1761,6 +1830,13 @@ void main() {
     } else if (mat > 3.5 && mat < 4.5) {
         isPond = 1.0;
     }
+
+    // Subtle ground-contact forest loam & moss blend so cottages root organically into terrain
+    float baseLoam = (1.0 - smoothstep(-0.05, 0.95, vLocalPos.y)) * (1.0 - isSoftWin) * (1.0 - isPond);
+    float loamNoise = noise2(vWorldPos.xz * 1.65 + seedOff * 0.4);
+    vec3 loamCol = mix(vec3(0.14, 0.24, 0.11), vec3(0.32, 0.20, 0.10), uRealmBlend);
+    baseCol = mix(baseCol, loamCol, clamp(baseLoam * (0.28 + 0.36 * loamNoise), 0.0, 0.56));
+    ao *= mix(1.0, 0.72, baseLoam * 0.65);
 
     ao *= mix(1.0, pbrAo, 0.55);
 

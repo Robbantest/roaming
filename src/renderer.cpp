@@ -115,7 +115,7 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
     instanceCount = 0;
     batchCount = 0;
     terrainDrawCount = 0;
-    grassCount = 0;
+    nearTerrainDrawCount = 0;
 }
 
 void Renderer::submitInstance(uint16_t meshId, const Mat4& model, const Vec3& tint, float shimmer, bool castShadow) {
@@ -126,10 +126,14 @@ void Renderer::submitInstance(uint16_t meshId, const Mat4& model, const Vec3& ti
         if (d2 > 95.0f * 95.0f) return;
     } else if (meshId == MESH_SHORE_FERN) {
         if (d2 > 115.0f * 115.0f) return;
+        if (!frustum.testSphere(p, 2.2f)) return;
     } else if (meshId == MESH_RIVER_PEBBLE) {
         if (d2 > 140.0f * 140.0f) return;
     } else if (meshId == MESH_SEAWEED) {
         if (d2 > 120.0f * 120.0f) return;
+        if (!frustum.testSphere(p, 2.2f)) return;
+    } else if (meshId == MESH_FISH) {
+        if (!frustum.testSphere(p, 2.0f)) return;
     } else if (meshId == MESH_TREE_PINE || meshId == MESH_TREE_OAK || meshId == MESH_TREE_BIRCH || meshId == MESH_TREE_ANCIENT_PINE || meshId == MESH_STUMP) {
         if (d2 > 460.0f * 460.0f) return;
     } else if (meshId >= MESH_DINO_TRIC_BODY && meshId <= MESH_DINO_PARA_LEG) {
@@ -147,10 +151,17 @@ void Renderer::submitInstance(uint16_t meshId, const Mat4& model, const Vec3& ti
 
 void Renderer::cullTerrain(const MeshLibrary& lib) {
     terrainDrawCount = 0;
+    nearTerrainDrawCount = 0;
+    Vec3 playerFocus{uniforms.playerPos[0], uniforms.playerPos[1], uniforms.playerPos[2]};
     for (uint32_t i = 0; i < CHUNK_GRID * CHUNK_GRID; ++i) {
         const MeshData& m = lib.meshes[MESH_TERRAIN_START + i];
         if (frustum.testSphere(m.boundCenter, m.boundRadius + 4.0f)) {
             terrainDraws[terrainDrawCount++] = MESH_TERRAIN_START + i;
+        }
+        float nearR = m.boundRadius + 42.0f;
+        Vec3 d = m.boundCenter - playerFocus;
+        if (d.x * d.x + d.z * d.z <= nearR * nearR) {
+            nearTerrainDraws[nearTerrainDrawCount++] = MESH_TERRAIN_START + i;
         }
     }
 }
@@ -183,24 +194,54 @@ void Renderer::finalizeBatches() {
     instanceCount = cursor;
 }
 
-void Renderer::streamGrass(const WorldData& world, const Vec3& focusPos) {
-    grassCount = 0;
-    float innerR = (quality < 0.5f) ? 22.0f : (quality < 1.5f ? 30.0f : 36.0f);
-    float innerSp = (quality < 0.5f) ? 0.65f : (quality < 1.5f ? 0.52f : 0.44f);
-    float outerR = (quality < 0.5f) ? 54.0f : (quality < 1.5f ? 72.0f : 88.0f);
-    float outerSp = (quality < 0.5f) ? 1.40f : (quality < 1.5f ? 1.08f : 0.94f);
-    uint32_t cap = (quality < 0.5f) ? 7500u : (quality < 1.5f ? 19500u : MAX_GRASS_INSTANCES);
-
+void Renderer::streamGrass(const WorldData& world, const MeshLibrary& lib, const Vec3& focusPos, uint32_t cutVersion) {
     Vec2 camFwd2{camTarget.x - camPos.x, camTarget.z - camPos.z};
     float fl = camFwd2.len();
     if (fl > 1e-4f) { camFwd2.x /= fl; camFwd2.y /= fl; }
     else { camFwd2 = {0.0f, -1.0f}; }
 
-    auto emitRing = [&](float minRad, float maxRad, float spacing, float scaleMul, float backCutoff, bool isOuter) {
-        int minX = static_cast<int>(m_floorf((focusPos.x - maxRad) / spacing));
-        int maxX = static_cast<int>(m_ceilf((focusPos.x + maxRad) / spacing));
-        int minZ = static_cast<int>(m_floorf((focusPos.z - maxRad) / spacing));
-        int maxZ = static_cast<int>(m_ceilf((focusPos.z + maxRad) / spacing));
+    // Dirty-cache: skip rebuilding ~20k tufts when camera/player barely moved & cut/realm/quality unchanged!
+    Vec3 df = focusPos - lastGrassFocus;
+    Vec3 dc = camPos - lastGrassCamPos;
+    float fDot = camFwd2.x * lastGrassFwd.x + camFwd2.y * lastGrassFwd.y;
+    if (grassVersion > 0 &&
+        world.realm == lastGrassRealm &&
+        cutVersion == lastGrassCutVer &&
+        m_fabsf(quality - lastGrassQuality) < 0.01f &&
+        (df.x * df.x + df.z * df.z) < 0.16f * 0.16f &&
+        (dc.x * dc.x + dc.z * dc.z) < 0.16f * 0.16f &&
+        fDot > 0.99988f) { // cos(0.015 rad) ~= 0.99988
+        return;
+    }
+
+    lastGrassFocus = focusPos;
+    lastGrassCamPos = camPos;
+    lastGrassFwd = camFwd2;
+    lastGrassQuality = quality;
+    lastGrassCutVer = cutVersion;
+    lastGrassRealm = world.realm;
+    grassCount = 0;
+    ++grassVersion;
+
+    float camDistNow = m_sqrtf((focusPos.x - camPos.x) * (focusPos.x - camPos.x) +
+                               (focusPos.z - camPos.z) * (focusPos.z - camPos.z));
+    float zoomPad = m_maxf(0.0f, camDistNow - 7.0f);
+
+    float innerR = ((quality < 0.5f) ? 22.0f : (quality < 1.5f ? 30.0f : 36.0f)) + zoomPad * 0.95f;
+    float innerSp = (quality < 0.5f) ? 0.68f : (quality < 1.5f ? 0.54f : 0.46f);
+    float outerR = ((quality < 0.5f) ? 56.0f : (quality < 1.5f ? 74.0f : 90.0f)) + zoomPad * 1.45f;
+    float outerSp = (quality < 0.5f) ? 1.42f : (quality < 1.5f ? 1.10f : 0.95f);
+    uint32_t cap = (quality < 0.5f) ? 8500u : (quality < 1.5f ? 21000u : MAX_GRASS_INSTANCES);
+
+    // Anchor inner ring midway between camera and player so bottom-left & bottom-right corners are always lush!
+    Vec3 innerCenter = lerp(camPos, focusPos, 0.52f);
+    Vec3 outerCenter = focusPos + Vec3{camFwd2.x * (zoomPad * 0.6f), 0.0f, camFwd2.y * (zoomPad * 0.6f)};
+
+    auto emitRing = [&](const Vec3& center, float minRad, float maxRad, float spacing, float scaleMul, bool isOuter) {
+        int minX = static_cast<int>(m_floorf((center.x - maxRad) / spacing));
+        int maxX = static_cast<int>(m_ceilf((center.x + maxRad) / spacing));
+        int minZ = static_cast<int>(m_floorf((center.z - maxRad) / spacing));
+        int maxZ = static_cast<int>(m_ceilf((center.z + maxRad) / spacing));
         float minR2 = minRad * minRad;
         float maxR2 = maxRad * maxRad;
 
@@ -212,35 +253,42 @@ void Renderer::streamGrass(const WorldData& world, const Vec3& focusPos) {
                 float wx = gx * spacing + jx;
                 float wz = gz * spacing + jz;
 
-                float dx = wx - focusPos.x;
-                float dz = wz - focusPos.z;
+                float dx = wx - center.x;
+                float dz = wz - center.z;
                 float d2 = dx * dx + dz * dz;
                 if (d2 < minR2 || d2 > maxR2) continue;
 
-                if (d2 > 11.0f * 11.0f) {
-                    float dp = (dx * camFwd2.x + dz * camFwd2.y) / m_sqrtf(d2);
-                    if (dp < backCutoff) continue;
+                // Camera-relative generous +/-76 deg cone covers 16:9 & 21:9 foreground corners at any zoom!
+                float cdx = wx - camPos.x;
+                float cdz = wz - camPos.z;
+                float cd2 = cdx * cdx + cdz * cdz;
+                if (cd2 > 20.0f) {
+                    float cdp = (cdx * camFwd2.x + cdz * camFwd2.y) / m_sqrtf(cd2);
+                    if (cdp < 0.24f) continue;
                 }
 
-                float edge = grassDensityAt(wx, wz);
+                float wy = 0.0f, ny = 1.0f;
+                if (!sampleTerrainChunkFast(lib, wx, wz, wy, ny)) {
+                    wy = terrainHeight(wx, wz);
+                    ny = terrainNormal(wx, wz).y;
+                }
+
+                float edge = fastGrassDensityAt(wx, wz, wy, ny);
                 if (edge <= 0.06f) continue;
 
                 float density = static_cast<float>((h >> 16) & 0xFFu) / 255.0f;
-                // Smooth stochastic feathering along trail edges, slopes & outer horizon ring!
                 float dist = m_sqrtf(d2);
                 float ringAlpha = 1.0f;
                 if (!isOuter) {
                     ringAlpha = 1.0f - m_smoothstep(innerR * 0.72f, innerR, dist);
                 } else {
-                    ringAlpha = m_smoothstep(innerR * 0.76f, innerR * 1.04f, dist) * (1.0f - m_smoothstep(outerR * 0.54f, outerR, dist));
+                    ringAlpha = m_smoothstep(innerR * 0.72f, innerR * 1.04f, dist) * (1.0f - m_smoothstep(outerR * 0.54f, outerR, dist));
                 }
                 if (density > edge * m_maxf(0.18f, ringAlpha * 1.15f)) continue;
 
-                float wy = terrainHeight(wx, wz) - 0.04f;
                 float cut = getCutFactor(world, wx, wz);
                 float yaw = static_cast<float>((h >> 20) & 0x3FFu) * (TWO_PI / 1024.0f);
 
-                // Smooth height taper all the way down into distant terrain (no hard cutoff floor!)
                 float distFade = isOuter ? (1.0f - m_smoothstep(outerR * 0.50f, outerR, dist)) : 1.0f;
                 float edgeScale = m_lerp(0.28f, 1.0f, edge);
                 float regionH = grassHeightScaleAt(wx, wz);
@@ -250,14 +298,14 @@ void Renderer::streamGrass(const WorldData& world, const Vec3& focusPos) {
                 float fr = static_cast<float>((h >> 4) & 0xFFu) / 255.0f;
                 if (fr > 0.88f && edge > 0.55f) flower = 1.0f + static_cast<float>((h >> 12) & 3u);
 
-                grass[grassCount++] = {wx, wy, wz, yaw, scale, flower, cut, density};
+                grass[grassCount++] = {wx, wy - 0.04f, wz, yaw, scale, flower, cut, density};
             }
         }
     };
 
-    // Ring 1 & overlapping Ring 2 dissolve seamlessly into hillside terrain
-    emitRing(0.0f, innerR, innerSp, 1.04f, -0.32f, false);
-    emitRing(innerR * 0.76f, outerR, outerSp, 1.32f, -0.02f, true);
+    // Ring 1 (camera-anchored) & overlapping Ring 2 dissolve seamlessly into hillside terrain
+    emitRing(innerCenter, 0.0f, innerR, innerSp, 1.04f, false);
+    emitRing(outerCenter, innerR * 0.72f, outerR, outerSp, 1.32f, true);
 }
 
 void Renderer::spawnParticle(const Vec3& pos, const Vec3& vel, float size, float life, const Vec3& col, float alpha, float gravity, float growRate) {

@@ -23,7 +23,7 @@ static constexpr int MAX_ANIMALS = 148;
 static constexpr int MAX_NPCS = 28;
 static constexpr int MAX_DOCKS = 4;
 static constexpr int MAX_SEAWEED = 180;
-static constexpr int MAX_SHORE_PROPS = 520;
+static constexpr int MAX_SHORE_PROPS = 760;
 
 enum ItemKind : uint8_t {
     ITEM_NONE = 0,
@@ -317,6 +317,7 @@ struct WorldData {
 
     // Persistent sword-cut tall grass map (0=tall, 1=cut stubble)
     uint8_t cutGrid[CUT_GRID_RES * CUT_GRID_RES];
+    uint32_t cutGridVersion = 1;
 
     // Special landmark coords
     Vec3 spawnPos;
@@ -336,6 +337,8 @@ uint32_t getActiveRealm();
 float riverCenterX(float z);
 float riverHalfWidth(float z);
 float riverWaterHeight(float z);
+void  getRiverTerminalLake(uint32_t realm, int endIdx, float& outX, float& outZ, float& outRx, float& outRz, float& outWaterY);
+float evalTerminalLakeNormDist(float x, float z, float cx, float cz, float rx, float rz);
 bool  isInRiver(float x, float z, float& outWaterY, float& outBankDist);
 bool  isInUpperSpring(float x, float z, float& outWaterY);
 float mainTrailZ(uint32_t realm, float x);
@@ -352,6 +355,7 @@ float twinPeakVolcanoCenterX();
 float twinPeakEverestCenterX();
 float realm1ColorBand(float x, float z);
 float grassDensityAt(float x, float z);
+float fastGrassDensityAt(float x, float z, float h, float ny);
 float grassHeightScaleAt(float x, float z);
 bool  isGrassAllowed(float x, float z);
 float caveLocalZ(float lx);

@@ -186,6 +186,8 @@ GAME_EXPORT uint32_t get_point_light_count() { return g_game().renderer.pointLig
 GAME_EXPORT const float* get_bobber_ptr() { return g_game().renderer.waterBobber; }
 GAME_EXPORT const uint32_t* get_terrain_draws_ptr() { return g_game().renderer.terrainDraws; }
 GAME_EXPORT uint32_t get_terrain_draw_count() { return g_game().renderer.terrainDrawCount; }
+GAME_EXPORT const uint32_t* get_near_terrain_draws_ptr() { return g_game().renderer.nearTerrainDraws; }
+GAME_EXPORT uint32_t get_near_terrain_draw_count() { return g_game().renderer.nearTerrainDrawCount; }
 
 GAME_EXPORT const void* get_batches_ptr() { return g_game().renderer.batches; }
 GAME_EXPORT uint32_t get_batch_count() { return g_game().renderer.batchCount; }
@@ -194,6 +196,7 @@ GAME_EXPORT uint32_t get_instance_count() { return g_game().renderer.instanceCou
 
 GAME_EXPORT const void* get_grass_ptr() { return g_game().renderer.grass; }
 GAME_EXPORT uint32_t get_grass_count() { return g_game().renderer.grassCount; }
+GAME_EXPORT uint32_t get_grass_version() { return g_game().renderer.grassVersion; }
 
 GAME_EXPORT const void* get_particles_ptr() { return g_game().renderer.particleOut; }
 GAME_EXPORT uint32_t get_particle_count() { return g_game().renderer.particleOutCount; }

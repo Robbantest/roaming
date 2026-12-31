@@ -1566,7 +1566,7 @@ int main() {
 
     // 34. 4-Pillar Realism Upgrade: N=56 terrain, shore props, 2-cascade CSM, PBR/flow/SSR shaders & memory budget
     {
-        assert(ra::MESH_COUNT == 166);
+        assert(ra::MESH_COUNT == 167);
         assert(gs.meshes.meshes[ra::MESH_TERRAIN_START].vertCount == 57u * 57u);
 
         auto checkShoreProps = [&](uint32_t realm) {
@@ -1629,10 +1629,181 @@ int main() {
 
         assert(gs.permArena.offset < 32u * 1024u * 1024u);
         double permMB = static_cast<double>(gs.permArena.offset) / (1024.0 * 1024.0);
-        std::printf("[PASS] Realism upgrade: MESH_COUNT=166, N=56 (3249 verts/chunk), shoreProps R0=%u R1=%u, 2-cascade CSM, river flow-maps, PBR/SSR shaders, permArena=%.2f MB\n",
+        std::printf("[PASS] Realism upgrade: MESH_COUNT=167, N=56 (3249 verts/chunk), shoreProps R0=%u R1=%u, 2-cascade CSM, river flow-maps, PBR/SSR shaders, permArena=%.2f MB\n",
             r0Props, r1Props, permMB);
     }
 
-    std::printf("\nALL 34 TESTS PASSED!\n");
+    // 35. Water continuity, terminal lakes, organic waterfall hill, rock/fieldstone PBR, corner grass & optimizations
+    {
+        // a) Smooth river rapids (no hard binary block jump)
+        const ra::MeshData& river = gs.meshes.meshes[ra::MESH_WATER_RIVER];
+        assert(river.vertCount > 100u);
+        // Average rapid (metaX) per longitudinal z-row (vertices are emitted across width per row)
+        float prevZ = -1e9f;
+        float rowSum = 0.0f;
+        int rowCnt = 0;
+        float prevAvg = -1.0f;
+        float maxRapidStep = 0.0f;
+        for (uint32_t i = 0; i < river.vertCount; ++i) {
+            const ra::Vertex& v = river.verts[i];
+            if (rowCnt > 0 && std::fabs(v.pz - prevZ) > 0.25f) {
+                float avg = rowSum / static_cast<float>(rowCnt);
+                if (prevAvg >= 0.0f) {
+                    float step = std::fabs(avg - prevAvg);
+                    if (step > maxRapidStep) maxRapidStep = step;
+                }
+                prevAvg = avg;
+                rowSum = 0.0f;
+                rowCnt = 0;
+            }
+            prevZ = v.pz;
+            rowSum += v.matType;
+            rowCnt++;
+        }
+        if (rowCnt > 0 && prevAvg >= 0.0f) {
+            float avg = rowSum / static_cast<float>(rowCnt);
+            float step = std::fabs(avg - prevAvg);
+            if (step > maxRapidStep) maxRapidStep = step;
+        }
+        if (maxRapidStep >= 0.25f) {
+            std::printf("[FAIL] River rapids jump too sharply: maxRapidStep=%.3f\n", maxRapidStep);
+            assert(false);
+        }
+
+        // b) Both terminal lakes exist in R0 & R1, MESH_WATER_LAKES non-empty, 0 NPCs in water
+        for (uint32_t r = 0; r < 2; ++r) {
+            gs.switchRealm(r);
+            for (int e = 0; e < 2; ++e) {
+                float cx, cz, rx, rz, wy;
+                ra::getRiverTerminalLake(r, e, cx, cz, rx, rz, wy);
+                bool hasWater = false;
+                float qWy = ra::waterLevelAt(cx, cz, hasWater);
+                assert(hasWater);
+                assert(std::fabs(qWy - wy) < 0.25f);
+                float bed = ra::terrainHeight(cx, cz);
+                if (bed >= wy - 1.8f) {
+                    std::printf("[FAIL] Realm %u lake %d too shallow: bed=%.2f wy=%.2f\n", r, e, bed, wy);
+                    assert(false);
+                }
+            }
+            for (uint32_t i = 0; i < gs.world.npcCount; ++i) {
+                const ra::Npc& npc = gs.world.npcs[i];
+                bool hasWater = false;
+                float wy = ra::waterLevelAt(npc.pos.x, npc.pos.z, hasWater);
+                if (hasWater) {
+                    if (ra::dockDeckHeightAt(gs.world, npc.pos.x, npc.pos.z) > -1e8f ||
+                        ra::bridgeDeckHeightAt(gs.world, npc.pos.x, npc.pos.z, npc.pos.y) > -1e8f) {
+                        continue;
+                    }
+                    float gh = ra::terrainHeight(npc.pos.x, npc.pos.z);
+                    if (gh < wy - 0.12f) {
+                        std::printf("[FAIL] Realm %u NPC %u (%s) in water at (%.1f,%.1f) gh=%.2f wy=%.2f\n",
+                            r, i, npc.name, npc.pos.x, npc.pos.z, gh, wy);
+                        assert(false);
+                    }
+                }
+            }
+        }
+        gs.switchRealm(0u);
+        assert(gs.meshes.meshes[ra::MESH_WATER_LAKES].vertCount > 0u);
+        assert(gs.meshes.meshes[ra::MESH_WATER_LAKES].indexCount > 0u);
+
+        // c) Smooth waterfall hill (no hard discontinuity across dSp=9.5..10.5 or dLag=17.5..18.5) & sculpted 3D waterfall
+        auto sampleDiff = [&](float cx, float cz, float d0, float d1) {
+            float maxJump = 0.0f;
+            const int N = 16;
+            for (int a = 0; a < 8; ++a) {
+                float ang = a * (ra::TWO_PI / 8.0f);
+                float dx = std::cos(ang), dz = std::sin(ang);
+                float prev = ra::terrainHeight(cx + dx * d0, cz + dz * d0);
+                for (int s = 1; s <= N; ++s) {
+                    float d = d0 + (d1 - d0) * (static_cast<float>(s) / N);
+                    float cur = ra::terrainHeight(cx + dx * d, cz + dz * d);
+                    float j = std::fabs(cur - prev);
+                    if (j > maxJump) maxJump = j;
+                    prev = cur;
+                }
+            }
+            return maxJump;
+        };
+        float spJump = sampleDiff(-205.0f, -185.0f, 9.5f, 10.5f);
+        float lagJump = sampleDiff(-178.0f, -158.0f, 17.5f, 18.5f);
+        if (spJump > 1.2f || lagJump > 1.2f) {
+            std::printf("[FAIL] Waterfall hill jump too sharp: spJump=%.2f lagJump=%.2f\n", spJump, lagJump);
+            assert(false);
+        }
+        assert(gs.meshes.meshes[ra::MESH_WATERFALL].vertCount > 700u);
+
+        // d) Shader checks: triplanar axis-skip in kWorldFS & Layer 6 fieldstone in kCottageFS
+        const char* worldFS = get_shader(5);
+        const char* cotFS = get_shader(17);
+        assert(std::strstr(worldFS, "w.x > 0.05") != nullptr);
+        assert(std::strstr(cotFS, "samplePbr(6.0") != nullptr);
+
+        // e) Zoomed-out corner grass coverage (camDist = 14.5m)
+        float savedCamDist = gs.camDist;
+        gs.camDist = 14.5f;
+        gs.playerPos = {0.0f, ra::terrainHeight(0.0f, 0.0f), 0.0f};
+        gs.buildRenderFrame(16.0f / 9.0f);
+        ra::Vec3 camPos{gs.renderer.uniforms.camPos[0], gs.renderer.uniforms.camPos[1], gs.renderer.uniforms.camPos[2]};
+        ra::Vec3 fwd = ra::normalize(ra::Vec3{gs.playerPos.x - camPos.x, 0.0f, gs.playerPos.z - camPos.z});
+        ra::Vec3 right = ra::Vec3{-fwd.z, 0.0f, fwd.x};
+        int leftCorner = 0, rightCorner = 0;
+        for (uint32_t i = 0; i < gs.renderer.grassCount; ++i) {
+            const ra::GrassInstance& g = gs.renderer.grass[i];
+            float dx = g.x - camPos.x;
+            float dz = g.z - camPos.z;
+            float along = dx * fwd.x + dz * fwd.z;
+            float side = dx * right.x + dz * right.z;
+            if (along > 3.5f && along < 18.0f) {
+                if (side < -5.5f) leftCorner++;
+                if (side >  5.5f) rightCorner++;
+            }
+        }
+        gs.camDist = savedCamDist;
+        if (leftCorner == 0 || rightCorner == 0) {
+            std::printf("[FAIL] Missing zoomed-out corner grass: left=%d right=%d total=%u\n",
+                leftCorner, rightCorner, gs.renderer.grassCount);
+            assert(false);
+        }
+
+        // f) Optimizations: sampleTerrainChunkFast accuracy, grassVersion dirty-cache, nearTerrainDrawCount, permArena
+        float maxFastErr = 0.0f;
+        for (int gz = -220; gz <= 220; gz += 44) {
+            for (int gx = -220; gx <= 220; gx += 44) {
+                float fx = static_cast<float>(gx) + 7.3f;
+                float fz = static_cast<float>(gz) + 11.1f;
+                float hFast = 0.0f;
+                float nyFast = 1.0f;
+                assert(ra::sampleTerrainChunkFast(gs.meshes, fx, fz, hFast, nyFast));
+                float hRef = ra::terrainHeight(fx, fz);
+                float err = std::fabs(hFast - hRef);
+                if (err > maxFastErr) maxFastErr = err;
+            }
+        }
+        if (maxFastErr >= 0.55f) {
+            std::printf("[FAIL] sampleTerrainChunkFast error too large: %.3f m\n", maxFastErr);
+            assert(false);
+        }
+
+        uint32_t gVerBefore = gs.renderer.grassVersion;
+        gs.renderer.streamGrass(gs.world, gs.meshes, gs.playerPos, gs.world.cutGridVersion);
+        if (gs.renderer.grassVersion != gVerBefore) {
+            std::printf("[FAIL] grassVersion incremented on stationary cache hit: %u -> %u\n",
+                gVerBefore, gs.renderer.grassVersion);
+            assert(false);
+        }
+
+        assert(gs.renderer.nearTerrainDrawCount > 0u);
+        assert(gs.renderer.nearTerrainDrawCount <= 8u);
+        assert(gs.renderer.nearTerrainDrawCount < gs.renderer.terrainDrawCount);
+        assert(gs.permArena.offset < 32u * 1024u * 1024u);
+
+        std::printf("[PASS] Polish & Opt: maxRapidStep=%.3f, lakes+NPCs OK, wfVerts=%u (jumps %.2f/%.2f), cornerGrass L=%d R=%d, fastErr=%.2fm, nearTerrain=%u/%u, grassCache OK\n",
+            maxRapidStep, gs.meshes.meshes[ra::MESH_WATERFALL].vertCount, spJump, lagJump,
+            leftCorner, rightCorner, maxFastErr, gs.renderer.nearTerrainDrawCount, gs.renderer.terrainDrawCount);
+    }
+
+    std::printf("\nALL 35 TESTS PASSED!\n");
     return 0;
 }

@@ -3494,7 +3494,7 @@ void GameState::buildRenderFrame(float aspect) {
     renderer.cullTerrain(meshes);
     submitWorldVisuals();
     renderer.finalizeBatches();
-    renderer.streamGrass(world, playerPos);
+    renderer.streamGrass(world, meshes, playerPos, world.cutGridVersion);
     renderer.buildParticleOutput();
 }
 

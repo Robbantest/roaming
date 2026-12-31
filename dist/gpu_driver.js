@@ -22,6 +22,7 @@ export class GpuDriver {
     this.shadowSize = 2048;
     this.shadowSizeNear = 1536;
     this.quality = 1;
+    this.lastGrassVersion = 0;
     this.defaultMeshes = new Map();
 
     this._initShaders();
@@ -138,7 +139,7 @@ export class GpuDriver {
   _initPbrTextures() {
     const gl = this.gl;
     const S = 256;
-    const LAYERS = 6;
+    const LAYERS = 7;
     const albData = new Uint8Array(S * S * LAYERS * 4);
     const nrmData = new Uint8Array(S * S * LAYERS * 4);
     const height = new Float32Array(S * S);
@@ -167,10 +168,18 @@ export class GpuDriver {
     );
     const clamp8 = (x) => Math.max(0, Math.min(255, Math.round(x * 255)));
 
-    // Precompute tiled Voronoi stone cells for pebbles (Layer 3)
+    // Precompute tiled Voronoi site arrays (Layer 1 granite, Layer 3 pebbles, Layer 6 fieldstone)
+    const granitePts = [];
+    for (let i = 0; i < 28; ++i) {
+      granitePts.push([hash2(i, 3, 997, 107), hash2(i, 5, 997, 193), 0.78 + hash2(i, 7, 997, 257) * 0.44]);
+    }
     const pebblePts = [];
     for (let i = 0; i < 64; ++i) {
       pebblePts.push([hash2(i, 1, 997, 303), hash2(i, 2, 997, 409), 0.72 + hash2(i, 3, 997, 521) * 0.52]);
+    }
+    const fieldPts = [];
+    for (let i = 0; i < 40; ++i) {
+      fieldPts.push([hash2(i, 4, 997, 907), hash2(i, 6, 997, 941), 0.76 + hash2(i, 8, 997, 977) * 0.46]);
     }
 
     for (let layer = 0; layer < LAYERS; ++layer) {
@@ -203,28 +212,35 @@ export class GpuDriver {
             b = (0.18 + grain * 0.10) * tone * (0.34 + 0.66 * joint);
             rough = 0.64 + (1 - grain) * 0.18 + (1 - joint) * 0.12;
           } else if (layer === 1) {
-            // Mossy cobble / granite
-            const rows = 4, cols = 4;
-            const ry = v * rows;
-            const rIdx = Math.floor(ry);
-            const cx = u * cols + (rIdx % 2) * 0.5;
-            const cIdx = Math.floor(cx);
-            const fx = cx - cIdx, fy = ry - rIdx;
-            const id = hash2(cIdx, rIdx, 64, 71);
-            const warp = (fbm(u, v, 8, 41) - 0.5) * 0.12;
-            const mx = Math.min(fx + warp, 1 - fx - warp);
-            const my = Math.min(fy + warp * 0.8, 1 - fy - warp * 0.8);
-            const stone = Math.max(0, Math.min(1, Math.min(mx, my) / 0.11));
-            const speck = fbm(u, v, 16, 131);
-            const moss = Math.max(0, Math.min(1, (fbm(u, v, 6, 199) - 0.52) * 3.0)) * (1 - stone * 0.65);
-            h = stone * (0.55 + speck * 0.40) + 0.08 * (1 - stone);
-            const sr = (0.42 + id * 0.22) * (0.78 + speck * 0.40);
-            const sg = (0.41 + id * 0.20) * (0.78 + speck * 0.40);
-            const sb = (0.39 + id * 0.18) * (0.78 + speck * 0.38);
-            r = (0.20 * (1 - stone) + sr * stone) * (1 - moss) + 0.18 * moss;
-            g = (0.21 * (1 - stone) + sg * stone) * (1 - moss) + 0.36 * moss;
-            b = (0.18 * (1 - stone) + sb * stone) * (1 - moss) + 0.14 * moss;
-            rough = 0.62 + speck * 0.22 + moss * 0.14 + (1 - stone) * 0.10;
+            // Irregular fractured Voronoi granite & cliff rock (ZERO grid/checkered lines!)
+            const warpU = (fbm(u, v, 4, 41) - 0.5) * 0.14;
+            const warpV = (fbm(u, v, 4, 67) - 0.5) * 0.14;
+            const wu = ((u + warpU) % 1 + 1) % 1;
+            const wv = ((v + warpV) % 1 + 1) % 1;
+            let d1 = 9, d2 = 9, gid = 0;
+            for (let i = 0; i < granitePts.length; ++i) {
+              const p = granitePts[i];
+              let dx = Math.abs(wu - p[0]); if (dx > 0.5) dx = 1 - dx;
+              let dy = Math.abs(wv - p[1]); if (dy > 0.5) dy = 1 - dy;
+              const d = Math.hypot(dx, dy) / p[2];
+              if (d < d1) { d2 = d1; d1 = d; gid = i; }
+              else if (d < d2) d2 = d;
+            }
+            const crack = Math.max(0, Math.min(1, (d2 - d1) / 0.028));
+            const ridge = 1 - Math.abs(fbm(u, v, 10, 131) * 2 - 1);
+            const strata = Math.sin((v * 5 + u * 2 + fbm(u, v, 6, 157) * 1.45) * Math.PI * 2) * 0.5 + 0.5;
+            const grain = vnoise(u, v, 32, 173);
+            const idTone = hash2(gid, 11, 997, 223);
+            const lichen = Math.max(0, Math.min(1, (fbm(u, v, 8, 199) - 0.62) * 3.2)) * crack;
+            h = crack * (0.34 + 0.34 * ridge + 0.20 * strata + 0.12 * grain) + 0.05 * (1 - crack);
+            const warm = idTone * 0.08;
+            let rr = (0.36 + warm + strata * 0.12 + grain * 0.08 + ridge * 0.10) * (0.48 + 0.52 * crack);
+            let rg = (0.35 + warm * 0.5 + strata * 0.11 + grain * 0.08 + ridge * 0.09) * (0.48 + 0.52 * crack);
+            let rb = (0.34 - warm * 0.4 + strata * 0.10 + grain * 0.08 + ridge * 0.08) * (0.50 + 0.50 * crack);
+            r = rr * (1 - lichen * 0.45) + 0.34 * lichen * 0.45;
+            g = rg * (1 - lichen * 0.45) + 0.43 * lichen * 0.45;
+            b = rb * (1 - lichen * 0.45) + 0.29 * lichen * 0.45;
+            rough = 0.78 + (1 - ridge) * 0.10 + (1 - crack) * 0.08;
           } else if (layer === 2) {
             // Forest moss / meadow loam
             const f1 = fbm(u, v, 8, 211);
@@ -268,7 +284,7 @@ export class GpuDriver {
             g = (0.37 + strand * 0.18) * (0.72 + 0.28 * course);
             b = (0.22 + strand * 0.12) * (0.70 + 0.30 * course);
             rough = 0.78 + (1 - rib) * 0.16;
-          } else {
+          } else if (layer === 5) {
             // Hand-troweled lime plaster
             const t1 = fbm(u, v, 6, 809);
             const t2 = fbm(u, v, 18, 829);
@@ -278,6 +294,38 @@ export class GpuDriver {
             g = 0.70 + t1 * 0.14 + t2 * 0.05;
             b = 0.62 + t1 * 0.12 + t2 * 0.04;
             rough = 0.74 + (1 - trowel) * 0.16;
+          } else {
+            // Layer 6: Organic fairytale fieldstone masonry (40 warped Voronoi cobble stones + mossy mortar!)
+            const warpU = (fbm(u, v, 5, 853) - 0.5) * 0.065;
+            const warpV = (fbm(u, v, 5, 877) - 0.5) * 0.065;
+            const wu = ((u + warpU) % 1 + 1) % 1;
+            const wv = ((v + warpV) % 1 + 1) % 1;
+            let d1 = 9, d2 = 9, fid = 0;
+            for (let i = 0; i < fieldPts.length; ++i) {
+              const p = fieldPts[i];
+              let dx = Math.abs(wu - p[0]); if (dx > 0.5) dx = 1 - dx;
+              let dy = Math.abs(wv - p[1]); if (dy > 0.5) dy = 1 - dy;
+              const d = Math.hypot(dx, dy) / p[2];
+              if (d < d1) { d2 = d1; d1 = d; fid = i; }
+              else if (d < d2) d2 = d;
+            }
+            const stone = Math.max(0, Math.min(1, (d2 - d1) / 0.036));
+            const dome = Math.max(0, Math.min(1, 1 - d1 * 5.2));
+            const tone = hash2(fid, 13, 997, 991);
+            const warm = (hash2(fid, 17, 997, 953) - 0.5) * 0.10;
+            const speck = fbm(u, v, 16, 919);
+            const moss = Math.max(0, Math.min(1, (fbm(u, v, 6, 929) - 0.44) * 2.8)) * (1 - stone * 0.80);
+            h = stone * (0.42 + dome * 0.34 + speck * 0.24) + 0.04 * (1 - stone);
+            const sr = (0.40 + tone * 0.22 + warm) * (0.78 + speck * 0.36);
+            const sg = (0.39 + tone * 0.20 + warm * 0.4) * (0.78 + speck * 0.36);
+            const sb = (0.36 + tone * 0.18 - warm * 0.5) * (0.78 + speck * 0.34);
+            const mr = 0.15 * (1 - moss) + 0.16 * moss;
+            const mg = 0.16 * (1 - moss) + 0.34 * moss;
+            const mb = 0.13 * (1 - moss) + 0.12 * moss;
+            r = mr * (1 - stone) + sr * stone;
+            g = mg * (1 - stone) + sg * stone;
+            b = mb * (1 - stone) + sb * stone;
+            rough = 0.66 + speck * 0.16 + (1 - stone) * 0.22 + moss * 0.06;
           }
 
           height[idx] = h;
@@ -291,7 +339,7 @@ export class GpuDriver {
 
       // Wrapped 3x3 Sobel normal + cavity AO pass
       const hAt = (px, py) => height[(((py % S) + S) % S) * S + (((px % S) + S) % S)];
-      const strength = (layer === 3 || layer === 1) ? 3.2 : (layer === 0 || layer === 4 ? 2.6 : 1.7);
+      const strength = (layer === 6) ? 3.6 : (layer === 1 ? 3.4 : (layer === 3 ? 3.2 : (layer === 0 || layer === 4 ? 2.6 : 1.7)));
       for (let y = 0; y < S; ++y) {
         for (let x = 0; x < S; ++x) {
           const tl = hAt(x - 1, y - 1), tc = hAt(x, y - 1), tr = hAt(x + 1, y - 1);
@@ -427,7 +475,7 @@ export class GpuDriver {
 
       const vbo = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      const isDynamic = (id === this.capeMeshId || id < 68 || id === 116);
+      const isDynamic = (id === this.capeMeshId || id < 68 || id === 116 || id === 166);
       gl.bufferData(gl.ARRAY_BUFFER, verts, isDynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
 
       const ibo = gl.createBuffer();
@@ -442,7 +490,7 @@ export class GpuDriver {
 
       // Create instanced VAO sharing the same geometry VBO/IBO for non-terrain meshes
       let vaoInst = null;
-      if (id >= 64 && id !== 113 && id !== 114 && id !== 116) {
+      if (id >= 64 && id !== 113 && id !== 114 && id !== 116 && id !== 166) {
         vaoInst = gl.createVertexArray();
         gl.bindVertexArray(vaoInst);
         gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
@@ -592,6 +640,7 @@ export class GpuDriver {
       this.worldMeshVersion = wVer;
       for (let id = 0; id < 68; ++id) this._reuploadMeshVerts(id, mem);
       this._reuploadMeshVerts(116, mem);
+      this._reuploadMeshVerts(166, mem);
     }
 
     const uPtr = this.wasm.get_uniforms_ptr();
@@ -599,9 +648,6 @@ export class GpuDriver {
     const viewProj = uF.subarray(0, 16);
     const invViewProj = uF.subarray(16, 32);
     const lightVP = uF.subarray(32, 48);
-    const lightVPNear = this.wasm.get_light_vp_near_ptr
-      ? new Float32Array(mem, this.wasm.get_light_vp_near_ptr(), 16)
-      : lightVP;
     const camPos = uF.subarray(48, 51);
     const camRight = uF.subarray(52, 55);
     const camUp = uF.subarray(56, 59);
@@ -615,6 +661,10 @@ export class GpuDriver {
     const caveFactor = uF[77];
     const volcanoGlow = uF[78];
     const snowStorm = uF[79];
+    const useNearCsm = (quality >= 0.5);
+    const lightVPNear = (useNearCsm && this.wasm.get_light_vp_near_ptr)
+      ? new Float32Array(mem, this.wasm.get_light_vp_near_ptr(), 16)
+      : lightVP;
 
     const ptCount = this.wasm.get_point_light_count ? this.wasm.get_point_light_count() : 0;
     const ptData = this.wasm.get_point_lights_ptr
@@ -626,6 +676,10 @@ export class GpuDriver {
 
     const terrainCount = this.wasm.get_terrain_draw_count();
     const terrainDraws = new Uint32Array(mem, this.wasm.get_terrain_draws_ptr(), terrainCount);
+    const nearTerrainCount = this.wasm.get_near_terrain_draw_count ? this.wasm.get_near_terrain_draw_count() : terrainCount;
+    const nearTerrainDraws = this.wasm.get_near_terrain_draws_ptr
+      ? new Uint32Array(mem, this.wasm.get_near_terrain_draws_ptr(), nearTerrainCount)
+      : terrainDraws;
 
     const batchCount = this.wasm.get_batch_count();
     const batches = new Uint32Array(mem, this.wasm.get_batches_ptr(), batchCount * 4);
@@ -633,26 +687,28 @@ export class GpuDriver {
     const instData = new Float32Array(mem, this.wasm.get_instances_ptr(), instCount * 20);
 
     const grassCount = this.wasm.get_grass_count();
-    const grassData = new Float32Array(mem, this.wasm.get_grass_ptr(), grassCount * 8);
+    const grassVer = this.wasm.get_grass_version ? this.wasm.get_grass_version() : -1;
 
     const partCount = this.wasm.get_particle_count();
     const partData = new Float32Array(mem, this.wasm.get_particles_ptr(), partCount * 8);
 
-    // Upload dynamic per-frame streams
+    // Upload dynamic per-frame streams (skip grassVbo upload when dirty version is unchanged!)
     if (instCount > 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData);
     }
-    if (grassCount > 0) {
+    if (grassCount > 0 && (grassVer < 0 || grassVer !== this.lastGrassVersion)) {
+      const grassData = new Float32Array(mem, this.wasm.get_grass_ptr(), grassCount * 8);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.grassVbo);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, grassData);
+      this.lastGrassVersion = grassVer;
     }
     if (partCount > 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.particleVbo);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, partData);
     }
 
-    const renderShadowCascade = (fbo, size, matVP) => {
+    const renderShadowCascade = (fbo, size, matVP, tDraws, tCount) => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.viewport(0, 0, size, size);
       gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -664,8 +720,8 @@ export class GpuDriver {
 
       gl.useProgram(this.progShadowStatic);
       gl.uniformMatrix4fv(this.uShadowStatic.uLightVP, false, matVP);
-      for (let i = 0; i < terrainCount; ++i) {
-        const m = this.meshes[terrainDraws[i]];
+      for (let i = 0; i < tCount; ++i) {
+        const m = this.meshes[tDraws[i]];
         if (!m) continue;
         gl.bindVertexArray(m.vao);
         gl.drawElements(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0);
@@ -690,9 +746,11 @@ export class GpuDriver {
       }
     };
 
-    // 1. 2-Cascade Shadow Maps (Far 2048px wide + Near 1536px razor-sharp 28m!)
-    renderShadowCascade(this.shadowFbo, this.shadowSize, lightVP);
-    renderShadowCascade(this.shadowFboNear, this.shadowSizeNear, lightVPNear);
+    // 1. 2-Cascade Shadow Maps (Far 2048px wide + optional Near 1536px culled to nearTerrainDraws!)
+    renderShadowCascade(this.shadowFbo, this.shadowSize, lightVP, terrainDraws, terrainCount);
+    if (useNearCsm) {
+      renderShadowCascade(this.shadowFboNear, this.shadowSizeNear, lightVPNear, nearTerrainDraws, nearTerrainCount);
+    }
 
     // 2. Main Scene Pass
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
@@ -725,7 +783,7 @@ export class GpuDriver {
     gl.activeTexture(gl.TEXTURE4);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pbrNormalTex);
     gl.activeTexture(gl.TEXTURE5);
-    gl.bindTexture(gl.TEXTURE_2D, this.shadowTexNear);
+    gl.bindTexture(gl.TEXTURE_2D, useNearCsm ? this.shadowTexNear : this.shadowTex);
     gl.activeTexture(gl.TEXTURE0);
 
     gl.useProgram(this.progWorldStatic);
@@ -857,7 +915,7 @@ export class GpuDriver {
     gl.uniform1f(this.uWater.uCaveFactor, caveFactor);
     gl.uniform1f(this.uWater.uVolcanoGlow, volcanoGlow);
     gl.uniform1f(this.uWater.uSnowStorm, snowStorm);
-    for (const wid of [64, 65, 66, 67, 116]) {
+    for (const wid of [64, 65, 66, 67, 116, 166]) {
       const wm = this.meshes[wid];
       if (!wm) continue;
       gl.bindVertexArray(wm.vao);

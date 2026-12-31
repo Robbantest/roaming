@@ -141,8 +141,9 @@ enum MeshId : uint16_t {
     MESH_DINO_PARA_LEG = 163,
     MESH_SHORE_FERN = 164,
     MESH_RIVER_PEBBLE = 165,
+    MESH_WATER_LAKES = 166,
 
-    MESH_COUNT = 166
+    MESH_COUNT = 167
 };
 
 struct MeshData {
@@ -162,5 +163,6 @@ struct MeshLibrary {
 
 void buildAllMeshes(MeshLibrary& lib, Arena& arena, const WorldData* world = nullptr);
 void rebuildRealmTerrainAndWater(MeshLibrary& lib, uint32_t realm, const WorldData* world = nullptr);
+bool sampleTerrainChunkFast(const MeshLibrary& lib, float x, float z, float& outY, float& outNy);
 
 } // namespace ra

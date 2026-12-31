@@ -75,6 +75,8 @@ struct Renderer {
 
     uint32_t terrainDraws[MAX_TERRAIN_DRAWS];
     uint32_t terrainDrawCount = 0;
+    uint32_t nearTerrainDraws[MAX_TERRAIN_DRAWS];
+    uint32_t nearTerrainDrawCount = 0;
 
     InstanceBatch batches[MESH_COUNT];
     uint32_t batchCount = 0;
@@ -84,6 +86,13 @@ struct Renderer {
 
     GrassInstance* grass = nullptr;
     uint32_t grassCount = 0;
+    uint32_t grassVersion = 0;
+    Vec3 lastGrassFocus{1e9f, 0, 1e9f};
+    Vec3 lastGrassCamPos{1e9f, 0, 1e9f};
+    Vec2 lastGrassFwd{0, 0};
+    float lastGrassQuality = -1.0f;
+    uint32_t lastGrassCutVer = 0;
+    uint32_t lastGrassRealm = 999u;
 
     ParticleInstance* particleOut = nullptr;
     uint32_t particleOutCount = 0;
@@ -123,7 +132,7 @@ struct Renderer {
     void submitInstance(uint16_t meshId, const Mat4& model, const Vec3& tint = {1, 1, 1}, float shimmer = 0.0f, bool castShadow = true);
     void cullTerrain(const MeshLibrary& lib);
     void finalizeBatches();
-    void streamGrass(const WorldData& world, const Vec3& focusPos);
+    void streamGrass(const WorldData& world, const MeshLibrary& lib, const Vec3& focusPos, uint32_t cutVersion);
 
     void spawnParticle(const Vec3& pos, const Vec3& vel, float size, float life, const Vec3& col, float alpha, float gravity = 0.0f, float growRate = 0.0f);
     void updateParticles(float dt, const WorldData& world);
