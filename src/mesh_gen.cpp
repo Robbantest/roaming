@@ -525,7 +525,7 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
             Vec3 col{};
             float mat = 0.0f;
             if (realm == 1u) {
-                // Glöddalen: rich golden-amber & burnt-crimson highland world
+                // Glöddalen: rich golden-amber & burnt-crimson highland world + mirrored Twin Peaks (Everest & Volcano)
                 Vec3 meadowCol = lerp({0.62f, 0.36f, 0.10f}, {0.82f, 0.58f, 0.16f}, fbm2(x * 0.025f, z * 0.025f, 3));
                 float crimsonPatch = m_smoothstep(0.52f, 0.78f, fbm2(x * 0.018f - 4.0f, z * 0.018f + 9.0f, 3));
                 meadowCol = lerp(meadowCol, {0.68f, 0.20f, 0.12f}, crimsonPatch * 0.55f);
@@ -533,6 +533,9 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
                 Vec3 marshCol{0.52f, 0.28f, 0.11f};
                 Vec3 sandCol{0.78f, 0.54f, 0.28f};
                 Vec3 rockCol = lerp({0.48f, 0.18f, 0.12f}, {0.78f, 0.42f, 0.18f}, fbm2(x * 0.032f, z * 0.032f, 3));
+                Vec3 snowCol{0.92f, 0.95f, 0.99f};
+                Vec3 iceCol{0.46f, 0.78f, 0.97f};
+                Vec3 basaltCol = lerp({0.12f, 0.10f, 0.11f}, {0.26f, 0.17f, 0.14f}, fbm2(x * 0.045f, z * 0.045f, 3));
 
                 col = meadowCol;
                 col = lerp(col, forestCol, bs.forest * 0.72f);
@@ -542,8 +545,10 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
                 float turfBand = m_smoothstep(0.10f, 0.45f, bs.rock) * (1.0f - m_smoothstep(0.48f, 0.86f, bs.rock));
                 col = lerp(col, ochreTurf, turfBand * 0.65f);
                 col = lerp(col, rockCol, m_smoothstep(0.25f, 0.86f, bs.rock));
-                col = lerp(col, {0.82f, 0.60f, 0.30f}, tm * (1.0f - bs.rock * 0.5f));
-                mat = 9.0f + m_clampf(bs.rock, 0.0f, 1.0f);
+                col = lerp(col, snowCol, bs.snow);
+                col = lerp(col, iceCol, bs.ice * 0.88f);
+                col = lerp(col, basaltCol, bs.volcano);
+                col = lerp(col, {0.82f, 0.60f, 0.30f}, tm * (1.0f - m_maxf(bs.rock * 0.5f, bs.snow * 0.75f)));
             } else {
                 // Gröna dalen: emerald hills, mossy alpine turf, ochre trails, icy Everest, dark caldera Volcano + glowing magma channels!
                 Vec3 meadowCol = lerp({0.14f, 0.36f, 0.09f}, {0.30f, 0.54f, 0.13f}, fbm2(x * 0.025f, z * 0.025f, 3));
@@ -568,29 +573,30 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
                 col = lerp(col, basaltCol, bs.volcano);
                 Vec3 trailCol = lerp({0.60f, 0.50f, 0.34f}, {0.42f, 0.43f, 0.46f}, m_smoothstep(26.0f, 48.0f, y));
                 col = lerp(col, trailCol, tm * (1.0f - m_maxf(bs.rock * 0.62f, bs.snow * 0.78f)));
+            }
 
-                if (bs.volcano > 0.25f) {
-                    mat = 8.0f;
-                    float dxV = x + 312.0f;
-                    float dzV = z + 52.0f;
-                    float dv = m_sqrtf(dxV * dxV + dzV * dzV);
-                    float lavaPool = 1.0f - m_smoothstep(5.5f, 11.8f, dv);
-                    float ang = m_atan2f(dzV, dxV);
-                    float flowMask = m_smoothstep(8.0f, 16.0f, dv) * (1.0f - m_smoothstep(34.0f, 46.0f, dv));
-                    float wobble = m_sinf(dv * 0.28f) * 0.16f;
-                    float s1 = 1.0f - m_smoothstep(0.06f, 0.17f, m_fabsf(ang - (0.22f + wobble)));
-                    float s2 = 1.0f - m_smoothstep(0.05f, 0.15f, m_fabsf(ang - (-0.32f - wobble)));
-                    float s3 = 1.0f - m_smoothstep(0.05f, 0.14f, m_fabsf(ang - (0.76f + wobble * 0.8f)));
-                    float lava = m_maxf(lavaPool, m_maxf(s1, m_maxf(s2, s3)) * flowMask);
-                    if (lava > 0.35f) {
-                        col = lerp({0.98f, 0.32f, 0.04f}, {1.0f, 0.68f, 0.14f}, m_clampf((lava - 0.35f) * 1.6f, 0.0f, 1.0f));
-                        mat = 5.0f;
-                    }
-                } else if (bs.snow > 0.45f || bs.ice > 0.30f) {
-                    mat = 7.0f;
-                } else {
-                    mat = 9.0f + m_clampf(bs.rock, 0.0f, 1.0f);
+            if (bs.volcano > 0.25f) {
+                mat = 8.0f;
+                float dxV = x - twinPeakVolcanoCenterX();
+                float dzV = z + 52.0f;
+                float dv = m_sqrtf(dxV * dxV + dzV * dzV);
+                float lavaPool = 1.0f - m_smoothstep(5.5f, 11.8f, dv);
+                float ang = m_atan2f(dzV, dxV);
+                if (realm == 1u) ang = m_atan2f(dzV, -dxV); // mirror flows into Glöddalen valley
+                float flowMask = m_smoothstep(8.0f, 16.0f, dv) * (1.0f - m_smoothstep(34.0f, 46.0f, dv));
+                float wobble = m_sinf(dv * 0.28f) * 0.16f;
+                float s1 = 1.0f - m_smoothstep(0.06f, 0.17f, m_fabsf(ang - (0.22f + wobble)));
+                float s2 = 1.0f - m_smoothstep(0.05f, 0.15f, m_fabsf(ang - (-0.32f - wobble)));
+                float s3 = 1.0f - m_smoothstep(0.05f, 0.14f, m_fabsf(ang - (0.76f + wobble * 0.8f)));
+                float lava = m_maxf(lavaPool, m_maxf(s1, m_maxf(s2, s3)) * flowMask);
+                if (lava > 0.35f) {
+                    col = lerp({0.98f, 0.32f, 0.04f}, {1.0f, 0.68f, 0.14f}, m_clampf((lava - 0.35f) * 1.6f, 0.0f, 1.0f));
+                    mat = 5.0f;
                 }
+            } else if (bs.snow > 0.45f || bs.ice > 0.30f) {
+                mat = 7.0f;
+            } else {
+                mat = 9.0f + m_clampf(bs.rock, 0.0f, 1.0f);
             }
 
             float baseAo = m_clampf(0.84f + n.y * 0.20f - bs.waterDepth * 0.12f - tm * 0.06f, 0.55f, 1.05f);
@@ -632,21 +638,25 @@ static void fillWaterAndUpdraftVerts(MeshLibrary& lib, uint32_t realm) {
     Vec3 fallCol  = (realm == 1u) ? Vec3{0.92f, 0.78f, 0.52f} : Vec3{0.62f, 0.88f, 0.96f};
     Vec3 updCol   = (realm == 1u) ? Vec3{1.0f, 0.82f, 0.46f}  : Vec3{0.90f, 0.96f, 1.0f};
 
-    // River ribbon (mesh 64)
+    // River ribbon (mesh 64) — subdivided cross-stream for realistic Gerstner waves & ripples!
     {
         MeshData& m = lib.meshes[MESH_WATER_RIVER];
-        constexpr int SEGS = 120;
-        if (m.verts && m.vertCount == (SEGS + 1) * 2) {
+        constexpr int COLS = 8;
+        constexpr int SEGS = 140;
+        if (m.verts && m.vertCount == (SEGS + 1) * (COLS + 1)) {
             float zStart = -265.0f, zEnd = 235.0f;
             for (int i = 0; i <= SEGS; ++i) {
                 float t = static_cast<float>(i) / SEGS;
                 float z = m_lerp(zStart, zEnd, t);
                 float cx = riverCenterX(z);
-                float hw = riverHalfWidth(z) + 1.4f;
+                float hw = riverHalfWidth(z) + 1.8f;
                 float y = riverWaterHeight(z);
                 float rapid = (z > 45.0f && z < 98.0f) ? 1.0f : 0.0f;
-                m.verts[i * 2 + 0] = {cx - hw, y, z, 0, 1, 0, riverCol.x, riverCol.y, riverCol.z, rapid, 0.0f, t};
-                m.verts[i * 2 + 1] = {cx + hw, y, z, 0, 1, 0, riverCol.x, riverCol.y, riverCol.z, rapid, 1.0f, t};
+                for (int c = 0; c <= COLS; ++c) {
+                    float u = static_cast<float>(c) / COLS;
+                    float x = m_lerp(cx - hw, cx + hw, u);
+                    m.verts[i * (COLS + 1) + c] = {x, y, z, 0, 1, 0, riverCol.x, riverCol.y, riverCol.z, rapid, u, t};
+                }
             }
         }
     }
@@ -700,16 +710,21 @@ void buildWaterMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 400, 1200);
-        constexpr int SEGS = 120;
+        constexpr int COLS = 8;
+        constexpr int SEGS = 140;
+        mb.init(scratch, (SEGS + 1) * (COLS + 1) + 8, SEGS * COLS * 6 + 8);
         for (int i = 0; i <= SEGS; ++i) {
             float t = static_cast<float>(i) / SEGS;
-            mb.addV({0, 0, 0}, {0, 1, 0}, {0.10f, 0.52f, 0.68f}, 0.0f, 0.0f, t);
-            mb.addV({0, 0, 0}, {0, 1, 0}, {0.10f, 0.52f, 0.68f}, 0.0f, 1.0f, t);
+            for (int c = 0; c <= COLS; ++c) {
+                float u = static_cast<float>(c) / COLS;
+                mb.addV({0, 0, 0}, {0, 1, 0}, {0.10f, 0.52f, 0.68f}, 0.0f, u, t);
+            }
         }
         for (int i = 0; i < SEGS; ++i) {
-            uint32_t a = i * 2;
-            mb.addQuad(a, a + 2, a + 3, a + 1);
+            for (int c = 0; c < COLS; ++c) {
+                uint32_t a = i * (COLS + 1) + c;
+                mb.addQuad(a, a + COLS + 1, a + COLS + 2, a + 1);
+            }
         }
         lib.meshes[MESH_WATER_RIVER] = mb.finalize(arena);
     }
@@ -717,19 +732,31 @@ void buildWaterMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
     auto buildDisc = [&](MeshId id, const Vec3& center, float rx, float rz, const Vec3& col) {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 80, 200);
+        constexpr int RINGS = 6;
+        constexpr int SEGS = 36;
+        mb.init(scratch, RINGS * (SEGS + 1) + 8, RINGS * SEGS * 6 + 8);
         uint32_t c = mb.addV(center, {0, 1, 0}, col, 0.0f, 0.5f, 0.5f);
-        constexpr int SEGS = 32;
-        for (int i = 0; i <= SEGS; ++i) {
-            float a = static_cast<float>(i) / SEGS * TWO_PI;
-            float sa, ca; m_sincosf(a, sa, ca);
-            mb.addV({center.x + ca * rx, center.y, center.z + sa * rz}, {0, 1, 0}, col, 0.0f, ca * 0.5f + 0.5f, sa * 0.5f + 0.5f);
+        for (int r = 1; r <= RINGS; ++r) {
+            float frac = static_cast<float>(r) / RINGS;
+            for (int i = 0; i <= SEGS; ++i) {
+                float a = static_cast<float>(i) / SEGS * TWO_PI;
+                float sa, ca; m_sincosf(a, sa, ca);
+                mb.addV({center.x + ca * rx * frac, center.y, center.z + sa * rz * frac}, {0, 1, 0}, col, 0.0f, ca * 0.5f * frac + 0.5f, sa * 0.5f * frac + 0.5f);
+            }
         }
         for (int i = 0; i < SEGS; ++i) mb.addTri(c, c + 1 + i + 1, c + 1 + i);
+        int stride = SEGS + 1;
+        for (int r = 0; r < RINGS - 1; ++r) {
+            uint32_t r0 = c + 1 + r * stride;
+            uint32_t r1 = r0 + stride;
+            for (int i = 0; i < SEGS; ++i) {
+                mb.addQuad(r0 + i, r0 + i + 1, r1 + i + 1, r1 + i);
+            }
+        }
         lib.meshes[id] = mb.finalize(arena);
     };
-    buildDisc(MESH_WATER_MARSH,  {-132.0f, 5.25f, 122.0f}, 21.5f, 20.5f, {0.14f, 0.44f, 0.42f});
-    buildDisc(MESH_WATER_LAGOON, {-178.0f, 10.6f, -158.0f}, 16.5f, 15.5f, {0.10f, 0.60f, 0.76f});
+    buildDisc(MESH_WATER_MARSH,  {-132.0f, 5.25f, 122.0f}, 24.0f, 22.0f, {0.14f, 0.44f, 0.42f});
+    buildDisc(MESH_WATER_LAGOON, {-178.0f, 10.6f, -158.0f}, 24.5f, 21.5f, {0.10f, 0.60f, 0.76f});
 
     // Multi-ribbon natural cascade waterfall + foaming plunge disc at lagoon surface!
     {
@@ -767,7 +794,7 @@ void buildWaterMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
             }
         }
         // Foaming plunge pool disc sitting cleanly on lagoon surface (vMeta.z >= 0.92 triggers heavy churning froth!)
-        Vec3 pc{-179.0f, 10.70f, -159.0f};
+        Vec3 pc{-179.0f, 10.68f, -159.0f};
         uint32_t pCenter = mb.addV(pc, {0, 1, 0}, {0.92f, 0.98f, 1.0f}, 2.0f, 0.5f, 0.98f);
         constexpr int PSEGS = 20;
         for (int i = 0; i <= PSEGS; ++i) {
@@ -927,6 +954,65 @@ void buildTreeMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
     };
     buildOak(MESH_TREE_OAK,      3.1f, 2.35f, {0.15f, 0.38f, 0.13f}, {0.36f, 0.64f, 0.17f}, 17u);
     buildOak(MESH_TREE_HERO_OAK, 3.8f, 3.05f, {0.16f, 0.41f, 0.13f}, {0.42f, 0.68f, 0.18f}, 43u);
+
+    // Graceful Nordic Silver Birch (MESH_TREE_BIRCH = 144): slender white bark w/ dark knots & airy golden-green crown
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 2600, 7600);
+        Vec2 bProf[6] = { {0.28f, 0.0f}, {0.19f, 0.8f}, {0.15f, 2.4f}, {0.12f, 4.2f}, {0.09f, 5.8f}, {0.05f, 7.1f} };
+        mb.addLathe(bProf, 6, 9, {0,0,0}, {0.82f, 0.80f, 0.76f}, {0.94f, 0.92f, 0.88f}, 3.0f, 0.0f, 0.06f);
+        // Subtle dark birch bark bands
+        for (int k = 0; k < 5; ++k) {
+            float ky = 0.75f + k * 1.15f;
+            float kr = m_lerp(0.19f, 0.095f, static_cast<float>(k) / 4.0f) + 0.008f;
+            mb.addCapsule({-kr * 0.6f, ky, 0.0f}, {kr * 0.6f, ky + 0.04f, kr * 0.4f}, 0.055f, 0.040f, 5, 2, {0.18f, 0.16f, 0.15f}, {0.26f, 0.22f, 0.20f}, 3.0f);
+        }
+        Vec3 bDark{0.34f, 0.50f, 0.14f};
+        Vec3 bLit{0.66f, 0.76f, 0.24f};
+        Vec3 bTips[4] = {
+            { 1.15f, 5.55f,  0.55f},
+            {-1.05f, 5.95f, -0.45f},
+            { 0.35f, 6.45f, -1.05f},
+            {-0.42f, 6.85f,  0.88f},
+        };
+        for (int i = 0; i < 4; ++i) {
+            Vec3 bStart{0.0f, 3.8f + i * 0.48f, 0.0f};
+            mb.addCapsule(bStart, bTips[i], 0.075f, 0.032f, 6, 3, {0.82f, 0.80f, 0.75f}, {0.90f, 0.88f, 0.84f}, 3.0f, 0.03f, 0.12f);
+            mb.addFoliageCloud(bTips[i] + Vec3{0, 0.28f, 0}, 1.25f, 1.02f, 1.18f, bDark, bLit, 0.58f, 89u + i * 19u);
+        }
+        mb.addFoliageCloud({0.0f, 7.65f, 0.0f}, 1.52f, 1.38f, 1.44f, bDark, bLit, 0.56f, 131u);
+        lib.meshes[MESH_TREE_BIRCH] = mb.finalize(arena);
+    }
+
+    // Towering Ancient Nordic Pine (MESH_TREE_ANCIENT_PINE = 145): tall reddish trunk, bare lower boughs & asymmetrical wide crown
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 3400, 9800);
+        Vec2 aProf[7] = { {0.58f, 0.0f}, {0.42f, 0.9f}, {0.34f, 3.2f}, {0.28f, 6.0f}, {0.22f, 8.8f}, {0.14f, 11.4f}, {0.06f, 13.0f} };
+        mb.addLathe(aProf, 7, 10, {0,0,0}, {0.28f, 0.16f, 0.10f}, {0.46f, 0.27f, 0.15f}, 3.0f, 0.0f, 0.05f);
+        Vec3 nDark{0.05f, 0.16f, 0.11f};
+        Vec3 nLit{0.14f, 0.34f, 0.18f};
+        // Gnarled high spreading branches holding layered ancient pine pads
+        Vec3 padPos[6] = {
+            { 2.15f,  7.4f,  0.65f},
+            {-1.95f,  8.1f, -0.85f},
+            { 0.55f,  9.2f, -2.05f},
+            {-1.25f,  9.8f,  1.65f},
+            { 1.45f, 10.9f, -0.55f},
+            { 0.05f, 12.6f,  0.15f},
+        };
+        float padR[6] = { 1.75f, 1.65f, 1.55f, 1.52f, 1.38f, 1.72f };
+        for (int i = 0; i < 6; ++i) {
+            if (i < 5) {
+                Vec3 attach{0.0f, padPos[i].y - 0.85f, 0.0f};
+                mb.addCapsule(attach, padPos[i], 0.14f, 0.055f, 6, 3, {0.32f, 0.18f, 0.11f}, {0.44f, 0.26f, 0.15f}, 3.0f, 0.04f, 0.18f);
+            }
+            mb.addFoliageCloud(padPos[i] + Vec3{0, 0.22f, 0}, padR[i], padR[i] * 0.42f, padR[i] * 0.90f, nDark, nLit, 0.62f, 191u + i * 31u);
+        }
+        lib.meshes[MESH_TREE_ANCIENT_PINE] = mb.finalize(arena);
+    }
 
     // Rounded organic Tree Stump
     {
@@ -1247,13 +1333,13 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
             float rockJOuter = (fbm2(x * 0.14f + sa * 2.3f, ca * 2.5f + 5.7f, 3) - 0.45f) * 3.2f;
             float rockJInner = (fbm2(x * 0.28f + sa * 3.4f, ca * 3.1f + 2.1f, 3) - 0.50f) * 1.25f;
 
-            // Outer overburden swells into a full 22-25m mountain ridge seamlessly arching over the cave!
-            float w = outer ? (8.2f + swell * 12.5f + rockJOuter) : m_clampf(4.25f + rockJInner, 3.65f, 4.95f);
-            float h = outer ? (7.8f + swell * 16.5f + rockJOuter * 0.85f) : m_clampf(4.65f + rockJInner * 0.85f, 4.05f, 5.45f);
+            // Outer overburden swells into a full 22-25m mountain ridge seamlessly arching over the cave & hugging both portals!
+            float w = outer ? (10.5f + swell * 13.0f + rockJOuter) : m_clampf(4.25f + rockJInner, 3.65f, 4.95f);
+            float h = outer ? (8.6f + swell * 17.5f + rockJOuter * 0.85f) : m_clampf(4.65f + rockJInner * 0.85f, 4.05f, 5.45f);
             float cy = outer ? (3.2f + swell * 4.5f) : 2.55f;
             float y = cy + sa * h;
             float z = cz + ca * w;
-            float floorY = outer ? -2.2f : -0.25f;
+            float floorY = outer ? -3.8f : -0.25f;
             if (y < floorY) y = floorY;
             outP = {x, y, z};
             outN = outer ? normalize({0.0f, sa, ca}) : normalize({0.0f, -sa, -ca});
@@ -2022,40 +2108,52 @@ void buildAnimalsAndNpcs(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         lib.meshes[MESH_FISH] = mb.finalize(arena);
     }
 
-    // Realistic Layered-Fur Wolf (MESH_WOLF_BODY, MESH_WOLF_HEAD = 137, MESH_WOLF_LEG)
+    // Realistic Layered-Fur Articulated Wolf (BODY, HEAD=137, upper LEG, LOWER_LEG=146, TAIL=147)
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 2200, 6800);
+        mb.init(scratch, 2400, 7200);
         const Vec3 dorsal{0.34f, 0.35f, 0.38f};
         const Vec3 flank{0.58f, 0.57f, 0.55f};
         const Vec3 belly{0.84f, 0.82f, 0.78f};
         const MeshBuilder::LoftRing body[12] = {
-            {{0.0f, 0.86f, -0.62f}, 0.11f, 0.12f, 0.10f, dorsal, flank, 0.0f},
-            {{0.0f, 0.88f, -0.48f}, 0.19f, 0.21f, 0.19f, dorsal, belly, 0.0f},
-            {{0.0f, 0.87f, -0.32f}, 0.21f, 0.23f, 0.19f, dorsal, belly, 0.0f},
-            {{0.0f, 0.85f, -0.16f}, 0.18f, 0.22f, 0.16f, dorsal, belly, 0.0f}, // tucked athletic waist
-            {{0.0f, 0.84f,  0.00f}, 0.21f, 0.24f, 0.22f, dorsal, belly, 0.0f},
-            {{0.0f, 0.84f,  0.16f}, 0.24f, 0.26f, 0.27f, dorsal, belly, 0.0f}, // deep muscular ribcage
-            {{0.0f, 0.86f,  0.30f}, 0.26f, 0.28f, 0.28f, dorsal, belly, 0.0f},
-            {{0.0f, 0.89f,  0.42f}, 0.27f, 0.29f, 0.26f, dorsal * 0.9f, flank, 0.0f}, // shaggy shoulder fur ruff
-            {{0.0f, 0.94f,  0.52f}, 0.25f, 0.27f, 0.24f, flank, belly, 0.02f}, // thick neck ruff
-            {{0.0f, 0.98f,  0.60f}, 0.20f, 0.21f, 0.19f, dorsal, belly, 0.03f},
-            {{0.0f, 1.01f,  0.66f}, 0.16f, 0.17f, 0.16f, dorsal, flank, 0.04f},
-            {{0.0f, 1.02f,  0.70f}, 0.13f, 0.13f, 0.13f, dorsal, flank, 0.04f},
+            {{0.0f, 0.86f, -0.62f}, 0.12f, 0.13f, 0.11f, dorsal, flank, 0.0f},
+            {{0.0f, 0.88f, -0.48f}, 0.21f, 0.23f, 0.20f, dorsal, belly, 0.0f},
+            {{0.0f, 0.87f, -0.32f}, 0.22f, 0.24f, 0.20f, dorsal, belly, 0.0f},
+            {{0.0f, 0.85f, -0.16f}, 0.19f, 0.23f, 0.17f, dorsal, belly, 0.0f}, // tucked athletic waist
+            {{0.0f, 0.84f,  0.00f}, 0.22f, 0.25f, 0.24f, dorsal, belly, 0.0f},
+            {{0.0f, 0.84f,  0.16f}, 0.26f, 0.28f, 0.29f, dorsal, belly, 0.0f}, // deep muscular ribcage
+            {{0.0f, 0.86f,  0.30f}, 0.29f, 0.31f, 0.30f, dorsal, belly, 0.0f},
+            {{0.0f, 0.89f,  0.42f}, 0.31f, 0.33f, 0.29f, dorsal * 0.9f, flank, 0.0f}, // fuller shaggy shoulder ruff
+            {{0.0f, 0.94f,  0.52f}, 0.29f, 0.31f, 0.27f, flank, belly, 0.0f}, // thick neck ruff
+            {{0.0f, 0.98f,  0.60f}, 0.22f, 0.23f, 0.21f, dorsal, belly, 0.0f},
+            {{0.0f, 1.01f,  0.66f}, 0.17f, 0.18f, 0.17f, dorsal, flank, 0.0f},
+            {{0.0f, 1.02f,  0.70f}, 0.13f, 0.13f, 0.13f, dorsal, flank, 0.0f},
         };
-        mb.addLoft(body, 12, 14, 6.0f, 0.12f, 0.08f, false);
-        // Low-carried bushy plumed wolf tail (wind-swayed)
-        const MeshBuilder::LoftRing tail[6] = {
-            {{0.0f, 0.87f, -0.58f}, 0.075f, 0.075f, 0.075f, dorsal, flank, 0.06f},
-            {{0.0f, 0.83f, -0.74f}, 0.105f, 0.115f, 0.100f, dorsal, flank, 0.16f},
-            {{0.0f, 0.74f, -0.92f}, 0.125f, 0.135f, 0.115f, dorsal, belly, 0.28f},
-            {{0.0f, 0.64f, -1.08f}, 0.115f, 0.120f, 0.105f, dorsal * 0.85f, flank, 0.42f},
-            {{0.0f, 0.56f, -1.22f}, 0.082f, 0.086f, 0.076f, dorsal * 0.65f, dorsal * 0.75f, 0.54f},
-            {{0.0f, 0.52f, -1.31f}, 0.036f, 0.038f, 0.034f, dorsal * 0.48f, dorsal * 0.48f, 0.62f},
-        };
-        mb.addLoft(tail, 6, 10, 6.0f, 0.05f, 0.06f, false);
+        mb.addLoft(body, 12, 14, 6.0f, 0.13f, 0.09f, false);
+        // Sculpted cheek/chest hackles & spine crest for 3D fur silhouette
+        mb.addSphere({0.0f, 0.86f, 0.44f}, 0.27f, 0.24f, 0.22f, 5, 9, flank, 6.0f);
+        mb.addCapsule({0.0f, 1.12f, 0.12f}, {0.0f, 1.18f, 0.44f}, 0.09f, 0.07f, 6, 3, dorsal * 0.82f, dorsal * 0.95f, 6.0f);
         lib.meshes[MESH_WOLF_BODY] = mb.finalize(arena);
+    }
+    // MESH_WOLF_TAIL (147): articulated bushy plumed tail pivoted at rump {0,0,0}
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 420, 1200);
+        const Vec3 dorsal{0.34f, 0.35f, 0.38f};
+        const Vec3 flank{0.58f, 0.57f, 0.55f};
+        const Vec3 belly{0.84f, 0.82f, 0.78f};
+        const MeshBuilder::LoftRing tail[6] = {
+            {{0.0f,  0.00f,  0.00f}, 0.082f, 0.082f, 0.082f, dorsal, flank, 0.0f},
+            {{0.0f, -0.05f, -0.18f}, 0.120f, 0.130f, 0.115f, dorsal, flank, 0.0f},
+            {{0.0f, -0.14f, -0.36f}, 0.142f, 0.152f, 0.130f, dorsal, belly, 0.0f},
+            {{0.0f, -0.24f, -0.54f}, 0.128f, 0.135f, 0.118f, dorsal * 0.85f, flank, 0.0f},
+            {{0.0f, -0.32f, -0.68f}, 0.090f, 0.095f, 0.084f, dorsal * 0.65f, dorsal * 0.75f, 0.0f},
+            {{0.0f, -0.36f, -0.78f}, 0.038f, 0.040f, 0.036f, dorsal * 0.48f, dorsal * 0.48f, 0.0f},
+        };
+        mb.addLoft(tail, 6, 10, 6.0f, 0.06f, 0.04f, false);
+        lib.meshes[MESH_WOLF_TAIL] = mb.finalize(arena);
     }
     // MESH_WOLF_HEAD (137): pivot at neck junction {0,0,0}
     {
@@ -2066,76 +2164,88 @@ void buildAnimalsAndNpcs(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         const Vec3 flank{0.62f, 0.61f, 0.58f};
         const Vec3 belly{0.86f, 0.84f, 0.80f};
         const MeshBuilder::LoftRing head[8] = {
-            {{0.0f,  0.00f, -0.06f}, 0.16f, 0.16f, 0.15f, dorsal, flank, 0.0f},
-            {{0.0f,  0.02f,  0.04f}, 0.20f, 0.17f, 0.16f, dorsal, belly, 0.0f}, // broad cheek ruffs
-            {{0.0f,  0.01f,  0.14f}, 0.17f, 0.15f, 0.14f, dorsal, belly, 0.0f},
-            {{0.0f, -0.02f,  0.22f}, 0.11f, 0.10f, 0.10f, flank, belly, 0.0f},
-            {{0.0f, -0.04f,  0.30f}, 0.088f, 0.080f, 0.075f, flank, belly, 0.0f},
-            {{0.0f, -0.05f,  0.38f}, 0.072f, 0.065f, 0.060f, dorsal, flank, 0.0f},
-            {{0.0f, -0.05f,  0.44f}, 0.054f, 0.048f, 0.046f, {0.10f, 0.10f, 0.12f}, {0.12f, 0.12f, 0.14f}, 0.0f},
+            {{0.0f,  0.00f, -0.06f}, 0.17f, 0.17f, 0.16f, dorsal, flank, 0.0f},
+            {{0.0f,  0.02f,  0.04f}, 0.23f, 0.19f, 0.18f, dorsal, belly, 0.0f}, // broader furry cheek ruffs
+            {{0.0f,  0.01f,  0.14f}, 0.18f, 0.16f, 0.15f, dorsal, belly, 0.0f},
+            {{0.0f, -0.02f,  0.22f}, 0.115f, 0.105f, 0.10f, flank, belly, 0.0f},
+            {{0.0f, -0.04f,  0.30f}, 0.090f, 0.082f, 0.076f, flank, belly, 0.0f},
+            {{0.0f, -0.05f,  0.38f}, 0.074f, 0.067f, 0.062f, dorsal, flank, 0.0f},
+            {{0.0f, -0.05f,  0.44f}, 0.055f, 0.049f, 0.047f, {0.10f, 0.10f, 0.12f}, {0.12f, 0.12f, 0.14f}, 0.0f},
             {{0.0f, -0.05f,  0.47f}, 0.032f, 0.028f, 0.028f, {0.08f, 0.08f, 0.10f}, {0.08f, 0.08f, 0.10f}, 0.0f},
         };
         mb.addLoft(head, 8, 12, 6.0f, 0.08f, 0.03f, false);
-        // Alert glowing amber eyes
-        mb.addSphere({-0.095f, 0.055f, 0.18f}, 0.022f, 0.020f, 0.022f, 4, 7, {0.96f, 0.72f, 0.22f}, 5.0f);
-        mb.addSphere({ 0.095f, 0.055f, 0.18f}, 0.022f, 0.020f, 0.022f, 4, 7, {0.96f, 0.72f, 0.22f}, 5.0f);
-        // Upright pointed furry ears
+        mb.addSphere({-0.098f, 0.058f, 0.18f}, 0.022f, 0.020f, 0.022f, 4, 7, {0.96f, 0.72f, 0.22f}, 5.0f);
+        mb.addSphere({ 0.098f, 0.058f, 0.18f}, 0.022f, 0.020f, 0.022f, 4, 7, {0.96f, 0.72f, 0.22f}, 5.0f);
         for (int s = -1; s <= 1; s += 2) {
             float sx = static_cast<float>(s);
             const MeshBuilder::LoftRing ear[4] = {
-                {{sx * 0.10f, 0.12f, 0.03f}, 0.055f, 0.042f, 0.036f, dorsal, flank, 0.0f},
-                {{sx * 0.12f, 0.20f, 0.05f}, 0.046f, 0.034f, 0.028f, dorsal, belly, 0.0f},
-                {{sx * 0.13f, 0.27f, 0.06f}, 0.026f, 0.020f, 0.016f, dorsal * 0.8f, flank, 0.0f},
-                {{sx * 0.13f, 0.31f, 0.07f}, 0.010f, 0.008f, 0.008f, dorsal * 0.6f, dorsal * 0.6f, 0.0f},
+                {{sx * 0.105f, 0.12f, 0.03f}, 0.058f, 0.044f, 0.038f, dorsal, flank, 0.0f},
+                {{sx * 0.125f, 0.21f, 0.05f}, 0.048f, 0.036f, 0.030f, dorsal, belly, 0.0f},
+                {{sx * 0.135f, 0.28f, 0.06f}, 0.028f, 0.021f, 0.017f, dorsal * 0.8f, flank, 0.0f},
+                {{sx * 0.135f, 0.32f, 0.07f}, 0.010f, 0.008f, 0.008f, dorsal * 0.6f, dorsal * 0.6f, 0.0f},
             };
             mb.addLoft(ear, 4, 8, 6.0f, 0.02f, 0.02f, false);
         }
         lib.meshes[MESH_WOLF_HEAD] = mb.finalize(arena);
     }
+    // MESH_WOLF_LEG (upper thigh/shoulder pivot {0,0,0} -> knee {0,-0.32,0})
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 420, 1200);
+        mb.init(scratch, 340, 960);
         const Vec3 top{0.46f, 0.46f, 0.48f};
-        const Vec3 paw{0.76f, 0.74f, 0.70f};
-        const MeshBuilder::LoftRing leg[6] = {
-            {{0.0f,  0.04f,  0.00f}, 0.105f, 0.125f, 0.120f, top, top, 0.0f},
-            {{0.0f, -0.14f,  0.00f}, 0.082f, 0.095f, 0.092f, top, top, 0.0f},
-            {{0.0f, -0.32f, -0.02f}, 0.064f, 0.072f, 0.070f, top, paw, 0.0f},
-            {{0.0f, -0.48f, -0.01f}, 0.056f, 0.062f, 0.060f, paw, paw, 0.0f},
-            {{0.0f, -0.60f,  0.03f}, 0.062f, 0.056f, 0.050f, paw, paw, 0.0f},
-            {{0.0f, -0.64f,  0.07f}, 0.068f, 0.038f, 0.032f, paw * 0.8f, paw * 0.8f, 0.0f},
+        const Vec3 mid{0.58f, 0.57f, 0.55f};
+        const MeshBuilder::LoftRing leg[4] = {
+            {{0.0f,  0.04f,  0.00f}, 0.112f, 0.134f, 0.128f, top, top, 0.0f},
+            {{0.0f, -0.10f,  0.01f}, 0.095f, 0.112f, 0.108f, top, mid, 0.0f},
+            {{0.0f, -0.22f, -0.01f}, 0.076f, 0.088f, 0.086f, top, mid, 0.0f},
+            {{0.0f, -0.32f, -0.01f}, 0.068f, 0.074f, 0.072f, mid, mid, 0.0f},
         };
-        mb.addLoft(leg, 6, 10, 6.0f, 0.05f, 0.03f, false);
+        mb.addLoft(leg, 4, 10, 6.0f, 0.05f, 0.03f, false);
         lib.meshes[MESH_WOLF_LEG] = mb.finalize(arena);
     }
-
-    // Realistic Heavy Ursine Bear (MESH_BEAR_BODY, MESH_BEAR_HEAD = 138, MESH_BEAR_LEG)
+    // MESH_WOLF_LOWER_LEG (146): knee pivot {0,0,0} -> paw {0,-0.34,0.08}
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 2200, 6800);
+        mb.init(scratch, 340, 960);
+        const Vec3 mid{0.58f, 0.57f, 0.55f};
+        const Vec3 paw{0.78f, 0.76f, 0.72f};
+        const MeshBuilder::LoftRing leg[4] = {
+            {{0.0f,  0.02f,  0.00f}, 0.068f, 0.072f, 0.070f, mid, paw, 0.0f},
+            {{0.0f, -0.16f, -0.01f}, 0.056f, 0.062f, 0.060f, paw, paw, 0.0f},
+            {{0.0f, -0.28f,  0.04f}, 0.064f, 0.058f, 0.052f, paw, paw, 0.0f},
+            {{0.0f, -0.33f,  0.08f}, 0.072f, 0.040f, 0.034f, paw * 0.8f, paw * 0.8f, 0.0f},
+        };
+        mb.addLoft(leg, 4, 10, 6.0f, 0.04f, 0.02f, false);
+        lib.meshes[MESH_WOLF_LOWER_LEG] = mb.finalize(arena);
+    }
+
+    // Realistic Heavy Articulated Bear (BODY, HEAD=138, upper LEG, LOWER_LEG=148)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 2400, 7200);
         const Vec3 coatD{0.34f, 0.24f, 0.16f};
         const Vec3 coatM{0.48f, 0.34f, 0.22f};
         const Vec3 coatL{0.58f, 0.44f, 0.30f};
-        // Continuous 12-ring ursine loft featuring pronounced grizzly shoulder hump & heavy belly!
         const MeshBuilder::LoftRing body[12] = {
-            {{0.0f, 1.10f, -0.82f}, 0.28f, 0.28f, 0.26f, coatD, coatM, 0.0f},
-            {{0.0f, 1.16f, -0.64f}, 0.46f, 0.44f, 0.42f, coatD, coatM, 0.0f},
-            {{0.0f, 1.20f, -0.44f}, 0.54f, 0.50f, 0.49f, coatM, coatL, 0.0f},
-            {{0.0f, 1.18f, -0.22f}, 0.56f, 0.49f, 0.56f, coatM, coatL, 0.0f},
-            {{0.0f, 1.18f,  0.00f}, 0.58f, 0.52f, 0.58f, coatM, coatL, 0.0f},
-            {{0.0f, 1.24f,  0.22f}, 0.60f, 0.60f, 0.56f, coatD, coatM, 0.0f}, // rising shoulder hump!
-            {{0.0f, 1.32f,  0.40f}, 0.62f, 0.64f, 0.54f, coatD, coatM, 0.0f}, // peak grizzly hump!
-            {{0.0f, 1.30f,  0.56f}, 0.56f, 0.56f, 0.48f, coatD, coatM, 0.0f},
-            {{0.0f, 1.28f,  0.70f}, 0.46f, 0.46f, 0.40f, coatD, coatM, 0.0f},
-            {{0.0f, 1.29f,  0.80f}, 0.36f, 0.36f, 0.32f, coatD, coatM, 0.0f},
-            {{0.0f, 1.30f,  0.87f}, 0.30f, 0.30f, 0.28f, coatD, coatM, 0.0f},
-            {{0.0f, 1.30f,  0.92f}, 0.26f, 0.26f, 0.24f, coatD, coatM, 0.0f},
+            {{0.0f, 1.10f, -0.82f}, 0.30f, 0.30f, 0.28f, coatD, coatM, 0.0f},
+            {{0.0f, 1.16f, -0.64f}, 0.48f, 0.46f, 0.44f, coatD, coatM, 0.0f},
+            {{0.0f, 1.20f, -0.44f}, 0.56f, 0.52f, 0.51f, coatM, coatL, 0.0f},
+            {{0.0f, 1.18f, -0.22f}, 0.58f, 0.51f, 0.58f, coatM, coatL, 0.0f},
+            {{0.0f, 1.18f,  0.00f}, 0.60f, 0.55f, 0.60f, coatM, coatL, 0.0f},
+            {{0.0f, 1.24f,  0.22f}, 0.63f, 0.62f, 0.59f, coatD, coatM, 0.0f}, // thicker shoulder hump
+            {{0.0f, 1.29f,  0.40f}, 0.65f, 0.65f, 0.58f, coatD, coatM, 0.0f}, // peak grizzly hump!
+            {{0.0f, 1.30f,  0.56f}, 0.58f, 0.59f, 0.51f, coatD, coatM, 0.0f},
+            {{0.0f, 1.30f,  0.70f}, 0.48f, 0.48f, 0.42f, coatD, coatM, 0.0f},
+            {{0.0f, 1.30f,  0.80f}, 0.38f, 0.38f, 0.34f, coatD, coatM, 0.0f},
+            {{0.0f, 1.30f,  0.87f}, 0.31f, 0.31f, 0.29f, coatD, coatM, 0.0f},
+            {{0.0f, 1.30f,  0.92f}, 0.27f, 0.27f, 0.25f, coatD, coatM, 0.0f},
         };
-        mb.addLoft(body, 12, 14, 6.0f, 0.14f, 0.10f, false);
-        // Stubby rounded bear tail
-        mb.addSphere({0.0f, 1.14f, -0.92f}, 0.14f, 0.13f, 0.16f, 5, 8, coatD, 6.0f);
+        mb.addLoft(body, 12, 14, 6.0f, 0.15f, 0.11f, false);
+        mb.addSphere({0.0f, 1.48f, 0.40f}, 0.36f, 0.26f, 0.32f, 5, 10, coatD, 6.0f); // fur ruff crown
+        mb.addSphere({0.0f, 1.14f, -0.92f}, 0.15f, 0.14f, 0.17f, 5, 8, coatD, 6.0f);
         lib.meshes[MESH_BEAR_BODY] = mb.finalize(arena);
     }
     // MESH_BEAR_HEAD (138): pivot at neck {0,0,0}
@@ -2147,10 +2257,10 @@ void buildAnimalsAndNpcs(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         const Vec3 coatM{0.48f, 0.34f, 0.22f};
         const Vec3 muzzle{0.68f, 0.52f, 0.36f};
         const MeshBuilder::LoftRing head[7] = {
-            {{0.0f,  0.00f, -0.06f}, 0.30f, 0.28f, 0.28f, coatD, coatM, 0.0f},
-            {{0.0f,  0.02f,  0.08f}, 0.36f, 0.32f, 0.32f, coatM, coatM, 0.0f},
-            {{0.0f,  0.00f,  0.22f}, 0.31f, 0.26f, 0.26f, coatM, muzzle, 0.0f},
-            {{0.0f, -0.04f,  0.34f}, 0.21f, 0.18f, 0.17f, muzzle, muzzle, 0.0f},
+            {{0.0f,  0.00f, -0.06f}, 0.32f, 0.30f, 0.30f, coatD, coatM, 0.0f},
+            {{0.0f,  0.02f,  0.08f}, 0.38f, 0.34f, 0.34f, coatM, coatM, 0.0f},
+            {{0.0f,  0.00f,  0.22f}, 0.32f, 0.27f, 0.27f, coatM, muzzle, 0.0f},
+            {{0.0f, -0.04f,  0.34f}, 0.22f, 0.19f, 0.18f, muzzle, muzzle, 0.0f},
             {{0.0f, -0.06f,  0.46f}, 0.16f, 0.14f, 0.13f, muzzle, muzzle * 0.85f, 0.0f},
             {{0.0f, -0.07f,  0.54f}, 0.12f, 0.10f, 0.095f, {0.10f, 0.08f, 0.07f}, {0.12f, 0.10f, 0.09f}, 0.0f},
             {{0.0f, -0.08f,  0.58f}, 0.07f, 0.06f, 0.06f, {0.08f, 0.07f, 0.06f}, {0.08f, 0.07f, 0.06f}, 0.0f},
@@ -2158,89 +2268,113 @@ void buildAnimalsAndNpcs(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         mb.addLoft(head, 7, 12, 6.0f, 0.10f, 0.04f, false);
         mb.addSphere({-0.19f, 0.10f, 0.24f}, 0.036f, 0.036f, 0.036f, 4, 7, {0.06f, 0.05f, 0.05f}, 4.0f);
         mb.addSphere({ 0.19f, 0.10f, 0.24f}, 0.036f, 0.036f, 0.036f, 4, 7, {0.06f, 0.05f, 0.05f}, 4.0f);
-        mb.addSphere({-0.25f, 0.28f, 0.08f}, 0.11f, 0.11f, 0.085f, 5, 8, coatD, 6.0f);
-        mb.addSphere({ 0.25f, 0.28f, 0.08f}, 0.11f, 0.11f, 0.085f, 5, 8, coatD, 6.0f);
+        mb.addSphere({-0.26f, 0.29f, 0.08f}, 0.12f, 0.12f, 0.090f, 5, 8, coatD, 6.0f);
+        mb.addSphere({ 0.26f, 0.29f, 0.08f}, 0.12f, 0.12f, 0.090f, 5, 8, coatD, 6.0f);
         lib.meshes[MESH_BEAR_HEAD] = mb.finalize(arena);
     }
+    // MESH_BEAR_LEG (upper heavy leg pivot {0,0,0} -> elbow/knee {0,-0.40,0})
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 480, 1400);
+        mb.init(scratch, 360, 1020);
         const Vec3 coatD{0.34f, 0.24f, 0.16f};
         const Vec3 coatM{0.44f, 0.31f, 0.20f};
-        const Vec3 claw{0.16f, 0.14f, 0.12f};
-        const MeshBuilder::LoftRing leg[6] = {
-            {{0.0f,  0.06f, 0.00f}, 0.22f, 0.24f, 0.24f, coatM, coatM, 0.0f},
-            {{0.0f, -0.18f, 0.00f}, 0.20f, 0.21f, 0.21f, coatM, coatD, 0.0f},
-            {{0.0f, -0.44f, 0.00f}, 0.17f, 0.18f, 0.18f, coatD, coatD, 0.0f},
-            {{0.0f, -0.66f, 0.02f}, 0.16f, 0.17f, 0.17f, coatD, coatD, 0.0f},
-            {{0.0f, -0.74f, 0.08f}, 0.18f, 0.12f, 0.10f, coatD * 0.85f, coatD * 0.85f, 0.0f},
-            {{0.0f, -0.77f, 0.16f}, 0.19f, 0.08f, 0.06f, claw, claw, 0.0f},
+        const MeshBuilder::LoftRing leg[4] = {
+            {{0.0f,  0.06f, 0.00f}, 0.24f, 0.26f, 0.26f, coatM, coatM, 0.0f},
+            {{0.0f, -0.10f, 0.01f}, 0.22f, 0.23f, 0.23f, coatM, coatD, 0.0f},
+            {{0.0f, -0.26f, 0.00f}, 0.19f, 0.20f, 0.20f, coatD, coatD, 0.0f},
+            {{0.0f, -0.40f, 0.00f}, 0.18f, 0.19f, 0.19f, coatD, coatD, 0.0f},
         };
-        mb.addLoft(leg, 6, 10, 6.0f, 0.08f, 0.05f, false);
+        mb.addLoft(leg, 4, 10, 6.0f, 0.08f, 0.05f, false);
         lib.meshes[MESH_BEAR_LEG] = mb.finalize(arena);
     }
-
-    // Authentic Crouched Frog (sloping back, pale belly, bulging eyes, Z-folded hind legs & front arms)
+    // MESH_BEAR_LOWER_LEG (148): elbow/knee pivot {0,0,0} -> broad clawed paw {0,-0.38,0.16}
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 900, 2600);
+        mb.init(scratch, 360, 1020);
+        const Vec3 coatD{0.34f, 0.24f, 0.16f};
+        const Vec3 claw{0.16f, 0.14f, 0.12f};
+        const MeshBuilder::LoftRing leg[4] = {
+            {{0.0f,  0.03f, 0.00f}, 0.18f, 0.19f, 0.19f, coatD, coatD, 0.0f},
+            {{0.0f, -0.24f, 0.02f}, 0.17f, 0.18f, 0.18f, coatD, coatD, 0.0f},
+            {{0.0f, -0.34f, 0.09f}, 0.19f, 0.13f, 0.11f, coatD * 0.85f, coatD * 0.85f, 0.0f},
+            {{0.0f, -0.38f, 0.17f}, 0.21f, 0.09f, 0.07f, claw, claw, 0.0f},
+        };
+        mb.addLoft(leg, 4, 10, 6.0f, 0.06f, 0.03f, false);
+        lib.meshes[MESH_BEAR_LOWER_LEG] = mb.finalize(arena);
+    }
+
+    // Authentic Crouched Frog body (hind legs moved to MESH_FROG_LEG = 149 so they kick back during hops!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 760, 2200);
         const Vec3 back{0.20f, 0.56f, 0.20f};
         const Vec3 spot{0.12f, 0.36f, 0.14f};
         const Vec3 belly{0.82f, 0.86f, 0.62f};
         const MeshBuilder::LoftRing body[6] = {
-            {{0.0f, 0.11f, -0.22f}, 0.11f, 0.08f, 0.07f, spot, belly, 0.0f},
-            {{0.0f, 0.16f, -0.10f}, 0.19f, 0.12f, 0.10f, back, belly, 0.0f},
-            {{0.0f, 0.21f,  0.04f}, 0.20f, 0.12f, 0.11f, back, belly, 0.0f},
-            {{0.0f, 0.24f,  0.16f}, 0.16f, 0.10f, 0.09f, back, belly, 0.0f},
+            {{0.0f, 0.11f, -0.22f}, 0.12f, 0.09f, 0.08f, spot, belly, 0.0f},
+            {{0.0f, 0.16f, -0.10f}, 0.20f, 0.13f, 0.11f, back, belly, 0.0f},
+            {{0.0f, 0.21f,  0.04f}, 0.21f, 0.13f, 0.12f, back, belly, 0.0f},
+            {{0.0f, 0.24f,  0.16f}, 0.17f, 0.11f, 0.10f, back, belly, 0.0f},
             {{0.0f, 0.24f,  0.24f}, 0.11f, 0.07f, 0.06f, back, belly, 0.0f},
             {{0.0f, 0.23f,  0.28f}, 0.06f, 0.04f, 0.04f, spot, belly, 0.0f},
         };
         mb.addLoft(body, 6, 12, 6.0f, 0.04f, 0.03f, false);
-        mb.addSphere({-0.11f, 0.33f, 0.17f}, 0.062f, 0.062f, 0.062f, 5, 8, {0.96f, 0.88f, 0.24f}, 5.0f);
-        mb.addSphere({ 0.11f, 0.33f, 0.17f}, 0.062f, 0.062f, 0.062f, 5, 8, {0.96f, 0.88f, 0.24f}, 5.0f);
+        mb.addSphere({-0.115f, 0.335f, 0.17f}, 0.064f, 0.064f, 0.064f, 5, 8, {0.96f, 0.88f, 0.24f}, 5.0f);
+        mb.addSphere({ 0.115f, 0.335f, 0.17f}, 0.064f, 0.064f, 0.064f, 5, 8, {0.96f, 0.88f, 0.24f}, 5.0f);
         for (int s = -1; s <= 1; s += 2) {
             float sx = static_cast<float>(s);
-            // Z-folded powerful crouched hind thigh + calf + webbed foot
-            mb.addCapsule({sx * 0.14f, 0.14f, -0.06f}, {sx * 0.26f, 0.13f, -0.22f}, 0.078f, 0.068f, 7, 3, back, spot, 6.0f);
-            mb.addCapsule({sx * 0.26f, 0.13f, -0.22f}, {sx * 0.24f, 0.05f, -0.02f}, 0.058f, 0.042f, 7, 3, back, belly, 6.0f);
-            mb.addCapsule({sx * 0.24f, 0.04f, -0.02f}, {sx * 0.30f, 0.03f,  0.08f}, 0.038f, 0.022f, 6, 3, spot, spot, 6.0f);
-            // Tucked front leg
-            mb.addCapsule({sx * 0.15f, 0.16f, 0.12f}, {sx * 0.18f, 0.04f, 0.20f}, 0.036f, 0.024f, 6, 3, back, belly, 6.0f);
+            mb.addCapsule({sx * 0.15f, 0.16f, 0.12f}, {sx * 0.18f, 0.04f, 0.20f}, 0.038f, 0.025f, 6, 3, back, belly, 6.0f);
         }
         lib.meshes[MESH_FROG] = mb.finalize(arena);
     }
+    // MESH_FROG_LEG (149): single hind Z-folded kicking leg pivoted at hip {0,0,0}
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 260, 760);
+        const Vec3 back{0.20f, 0.56f, 0.20f};
+        const Vec3 spot{0.12f, 0.36f, 0.14f};
+        const Vec3 belly{0.82f, 0.86f, 0.62f};
+        mb.addCapsule({0.0f, 0.00f, 0.00f}, {0.0f, -0.02f, -0.18f}, 0.080f, 0.068f, 7, 3, back, spot, 6.0f);
+        mb.addCapsule({0.0f, -0.02f, -0.18f}, {0.0f, -0.10f, 0.02f}, 0.058f, 0.042f, 7, 3, back, belly, 6.0f);
+        mb.addCapsule({0.0f, -0.10f, 0.02f}, {0.0f, -0.12f, 0.13f}, 0.038f, 0.022f, 6, 3, spot, spot, 6.0f);
+        lib.meshes[MESH_FROG_LEG] = mb.finalize(arena);
+    }
 
-    // Butterfly (body + richer multi-tone scalloped patterned double wings)
+    // Butterfly (body + arched scalloped patterned veined wings)
     {
         scratch.reset();
         MeshBuilder mb;
         mb.init(scratch, 120, 260);
-        mb.addCapsule({0, 0, -0.12f}, {0, 0, 0.12f}, 0.024f, 0.028f, 6, 3, {0.14f, 0.11f, 0.09f}, {0.14f, 0.11f, 0.09f}, 6.0f);
+        mb.addCapsule({0, 0, -0.12f}, {0, 0, 0.12f}, 0.026f, 0.030f, 6, 3, {0.14f, 0.11f, 0.09f}, {0.14f, 0.11f, 0.09f}, 6.0f);
         lib.meshes[MESH_BUTTERFLY_BODY] = mb.finalize(arena);
     }
     auto buildWing = [&](MeshId id, float sign) {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 64, 128);
-        // Inner vibrant wing panel + darker scalloped outer margin for crisp Monarch/Morpho/Brimstone look
+        mb.init(scratch, 96, 192);
+        // Arched forewing panel with subtle vein ridges & scalloped dark margin
         uint32_t a = mb.addV({0, 0, 0.02f}, {0, 1, 0}, {0.95f, 0.85f, 0.45f}, 5.0f);
-        uint32_t b = mb.addV({sign * 0.19f, 0.02f, 0.16f}, {0, 1, 0}, {1.0f, 0.96f, 0.72f}, 5.0f);
-        uint32_t c = mb.addV({sign * 0.25f, 0.025f, 0.03f}, {0, 1, 0}, {1.0f, 0.90f, 0.50f}, 5.0f);
-        uint32_t d = mb.addV({sign * 0.13f, 0.01f, -0.03f}, {0, 1, 0}, {0.92f, 0.78f, 0.36f}, 5.0f);
+        uint32_t b = mb.addV({sign * 0.20f, 0.045f, 0.17f}, {0, 1, 0}, {1.0f, 0.96f, 0.72f}, 5.0f);
+        uint32_t c = mb.addV({sign * 0.26f, 0.052f, 0.03f}, {0, 1, 0}, {1.0f, 0.90f, 0.50f}, 5.0f);
+        uint32_t d = mb.addV({sign * 0.14f, 0.025f, -0.03f}, {0, 1, 0}, {0.92f, 0.78f, 0.36f}, 5.0f);
         mb.addQuad(a, b, c, d);
         mb.addQuad(d, c, b, a);
-        // Outer dark margin band with bright edge tips
-        uint32_t b2 = mb.addV({sign * 0.27f, 0.03f, 0.20f}, {0, 1, 0}, {0.26f, 0.22f, 0.20f}, 5.0f);
-        uint32_t c2 = mb.addV({sign * 0.33f, 0.035f, 0.02f}, {0, 1, 0}, {0.30f, 0.26f, 0.24f}, 5.0f);
+        uint32_t b2 = mb.addV({sign * 0.29f, 0.032f, 0.21f}, {0, 1, 0}, {0.20f, 0.18f, 0.18f}, 5.0f);
+        uint32_t c2 = mb.addV({sign * 0.35f, 0.036f, 0.02f}, {0, 1, 0}, {0.24f, 0.22f, 0.22f}, 5.0f);
         mb.addQuad(b, b2, c2, c);
         mb.addQuad(c, c2, b2, b);
+        // Fine raised wing veins
+        mb.addCapsule({0, 0.01f, 0.02f}, {sign * 0.23f, 0.045f, 0.12f}, 0.008f, 0.004f, 4, 2, {0.16f, 0.14f, 0.14f}, {0.16f, 0.14f, 0.14f}, 4.0f);
+        mb.addCapsule({0, 0.01f, 0.01f}, {sign * 0.24f, 0.042f, 0.02f}, 0.007f, 0.004f, 4, 2, {0.16f, 0.14f, 0.14f}, {0.16f, 0.14f, 0.14f}, 4.0f);
         // Rounded scalloped hindwing
         uint32_t e = mb.addV({0, 0, -0.02f}, {0, 1, 0}, {0.96f, 0.82f, 0.38f}, 5.0f);
-        uint32_t f = mb.addV({sign * 0.20f, 0.01f, -0.06f}, {0, 1, 0}, {1.0f, 0.92f, 0.56f}, 5.0f);
-        uint32_t g = mb.addV({sign * 0.15f, 0.00f, -0.22f}, {0, 1, 0}, {0.34f, 0.28f, 0.26f}, 5.0f);
-        uint32_t h = mb.addV({0, 0, -0.14f}, {0, 1, 0}, {0.92f, 0.80f, 0.36f}, 5.0f);
+        uint32_t f = mb.addV({sign * 0.21f, 0.030f, -0.06f}, {0, 1, 0}, {1.0f, 0.92f, 0.56f}, 5.0f);
+        uint32_t g = mb.addV({sign * 0.16f, 0.015f, -0.23f}, {0, 1, 0}, {0.26f, 0.22f, 0.22f}, 5.0f);
+        uint32_t h = mb.addV({0, 0, -0.15f}, {0, 1, 0}, {0.92f, 0.80f, 0.36f}, 5.0f);
         mb.addQuad(e, f, g, h);
         mb.addQuad(h, g, f, e);
         lib.meshes[id] = mb.finalize(arena);
@@ -2471,6 +2605,132 @@ void buildGrassAndQuad(MeshLibrary& lib, Arena& arena, Arena& scratch) {
     }
 }
 
+void buildFishingAndSeaweedMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
+    // MESH_SEAWEED (139): swaying multi-ribbon underwater kelp / seagrass cluster
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 360, 720);
+        const Vec3 baseCol{0.05f, 0.24f, 0.14f};
+        const Vec3 tipCol{0.18f, 0.52f, 0.26f};
+        constexpr int BLADES = 7;
+        constexpr int SEGS = 4;
+        for (int b = 0; b < BLADES; ++b) {
+            float ang = static_cast<float>(b) / BLADES * TWO_PI + 0.3f;
+            float sa, ca; m_sincosf(ang, sa, ca);
+            float rad = (b == 0) ? 0.0f : 0.16f + (b % 3) * 0.08f;
+            float bx = ca * rad;
+            float bz = sa * rad;
+            float bh = 1.05f + (b % 4) * 0.28f;
+            float hw0 = 0.085f;
+            Vec3 side{-sa, 0.0f, ca};
+            uint32_t start = mb.verts.count;
+            for (int s = 0; s <= SEGS; ++s) {
+                float t = static_cast<float>(s) / SEGS;
+                float curve = m_sinf(t * 2.4f + b * 1.1f) * 0.18f * t;
+                Vec3 c{bx + ca * curve, t * bh, bz + sa * curve};
+                float hw = hw0 * (1.0f - t * 0.72f);
+                Vec3 col = lerp(baseCol, tipCol, t);
+                Vec3 n = normalize({ca * 0.35f, 0.85f, sa * 0.35f});
+                float ww = t * 0.85f;
+                float ao = m_lerp(0.62f, 1.0f, t);
+                mb.addV(c - side * hw, n, col, 1.0f, ww, ao);
+                mb.addV(c + side * hw, n, col, 1.0f, ww, ao);
+            }
+            for (int s = 0; s < SEGS; ++s) {
+                uint32_t i0 = start + s * 2;
+                mb.addQuad(i0, i0 + 1, i0 + 3, i0 + 2);
+                mb.addQuad(i0, i0 + 2, i0 + 3, i0 + 1);
+            }
+        }
+        lib.meshes[MESH_SEAWEED] = mb.finalize(arena);
+    }
+
+    // MESH_FISHING_DOCK (140): rustic wooden pier along +X [-0.6 .. 6.6], deck top y = 0.52
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1800, 5200);
+        const Vec3 plankA{0.38f, 0.25f, 0.14f};
+        const Vec3 plankB{0.31f, 0.20f, 0.11f};
+        const Vec3 beam{0.24f, 0.16f, 0.09f};
+        const Vec3 postCol{0.26f, 0.17f, 0.10f};
+        const Vec3 ropeCol{0.62f, 0.52f, 0.34f};
+        // Cross stringer beams underneath planks
+        mb.addBox({3.0f, 0.36f, -1.05f}, {3.65f, 0.10f, 0.12f}, beam, 3.0f);
+        mb.addBox({3.0f, 0.36f,  1.05f}, {3.65f, 0.10f, 0.12f}, beam, 3.0f);
+        // Individual weathered deck planks
+        for (int i = 0; i < 18; ++i) {
+            float px = -0.45f + i * 0.40f;
+            Vec3 pCol = (i & 1) ? plankA : plankB;
+            float wJitter = (i % 3 == 0) ? 0.02f : 0.0f;
+            mb.addBox({px, 0.48f, 0.0f}, {0.175f, 0.04f, 1.32f + wJitter}, pCol, 3.0f);
+        }
+        // Deep sturdy timber pilings reaching riverbed/lakebed (y = -4.2) + rope cleats
+        const float pxPos[4] = {0.2f, 2.3f, 4.4f, 6.35f};
+        for (int i = 0; i < 4; ++i) {
+            float topY = (i == 0 || i == 3) ? 1.48f : 1.24f;
+            for (int s = -1; s <= 1; s += 2) {
+                float pz = s * 1.18f;
+                mb.addCylinder({pxPos[i], -4.2f, pz}, 0.14f, 0.115f, topY + 4.2f, 8, postCol, postCol, 3.0f);
+                // Rope collar wrap near top of post
+                mb.addCylinder({pxPos[i], topY - 0.24f, pz}, 0.135f, 0.135f, 0.12f, 8, ropeCol, ropeCol, 3.0f);
+            }
+        }
+        // Gentle sagging dockside rope rail on one side (+Z) leaving +X end completely clear
+        for (int i = 0; i < 3; ++i) {
+            Vec3 p0{pxPos[i], (i == 0 ? 1.24f : 1.00f), 1.18f};
+            Vec3 p1{pxPos[i + 1], (i == 2 ? 1.24f : 1.00f), 1.18f};
+            Vec3 pm = (p0 + p1) * 0.5f + Vec3{0, -0.14f, 0};
+            mb.addCapsule(p0, pm, 0.032f, 0.032f, 6, 2, ropeCol, ropeCol, 3.0f);
+            mb.addCapsule(pm, p1, 0.032f, 0.032f, 6, 2, ropeCol, ropeCol, 3.0f);
+        }
+        // Small resting wood rod-fork holder at end of pier
+        mb.addCylinder({5.75f, 0.52f, -0.58f}, 0.045f, 0.035f, 0.52f, 6, beam, beam, 3.0f);
+        lib.meshes[MESH_FISHING_DOCK] = mb.finalize(arena);
+    }
+
+    // MESH_FISHING_ROD (141): wooden handle, brass reel, tapering flexible shaft along +Z
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 420, 1200);
+        const Vec3 cork{0.66f, 0.48f, 0.28f};
+        const Vec3 rodDark{0.30f, 0.19f, 0.11f};
+        const Vec3 rodTip{0.62f, 0.44f, 0.22f};
+        const Vec3 brass{0.84f, 0.68f, 0.26f};
+        // Handle & cork grip
+        mb.addCapsule({0.0f, 0.0f, -0.22f}, {0.0f, 0.04f, 0.34f}, 0.032f, 0.028f, 7, 2, cork, cork, 3.0f);
+        // Spinning reel housing & spool
+        mb.addSphere({0.0f, -0.045f, 0.26f}, 0.055f, 0.055f, 0.068f, 5, 8, brass, 4.0f);
+        // Tapering curved blank extending forward (+Z)
+        mb.addCapsule({0.0f, 0.04f, 0.34f}, {0.0f, 0.16f, 1.15f}, 0.024f, 0.017f, 6, 3, rodDark, rodDark, 3.0f);
+        mb.addCapsule({0.0f, 0.16f, 1.15f}, {0.0f, 0.28f, 2.02f}, 0.017f, 0.011f, 6, 3, rodDark, rodTip, 3.0f);
+        mb.addCapsule({0.0f, 0.28f, 2.02f}, {0.0f, 0.36f, 2.86f}, 0.011f, 0.005f, 5, 3, rodTip, rodTip, 3.0f);
+        lib.meshes[MESH_FISHING_ROD] = mb.finalize(arena);
+    }
+
+    // MESH_FISHING_JIG (142): gleaming red-gold fishing jig lure + feathered tail & bobber collar
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 240, 680);
+        mb.addSphere({0.0f, 0.04f, 0.0f}, 0.095f, 0.105f, 0.095f, 6, 10, {0.96f, 0.22f, 0.14f}, 5.0f);
+        mb.addSphere({0.0f, -0.05f, 0.0f}, 0.075f, 0.065f, 0.075f, 5, 8, {0.98f, 0.94f, 0.88f}, 5.0f);
+        mb.addCapsule({0.0f, -0.08f, 0.0f}, {0.0f, -0.26f, -0.06f}, 0.032f, 0.012f, 6, 3, {0.98f, 0.78f, 0.22f}, {0.98f, 0.78f, 0.22f}, 5.0f);
+        lib.meshes[MESH_FISHING_JIG] = mb.finalize(arena);
+    }
+
+    // MESH_FISHING_LINE (143): thin solid unit segment along +Z [0 .. 1]
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 36, 60);
+        mb.addBox({0.0f, 0.0f, 0.5f}, {0.014f, 0.014f, 0.5f}, {0.92f, 0.95f, 0.98f}, 5.0f);
+        lib.meshes[MESH_FISHING_LINE] = mb.finalize(arena);
+    }
+}
+
 } // namespace
 
 void buildAllMeshes(MeshLibrary& lib, Arena& arena) {
@@ -2490,6 +2750,7 @@ void buildAllMeshes(MeshLibrary& lib, Arena& arena) {
     buildChestsAndKnight(lib, arena, scratch);
     buildAnimalsAndNpcs(lib, arena, scratch);
     buildGrassAndQuad(lib, arena, scratch);
+    buildFishingAndSeaweedMeshes(lib, arena, scratch);
     fillWaterAndUpdraftVerts(lib, getActiveRealm());
 }
 

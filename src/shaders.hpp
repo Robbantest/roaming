@@ -120,6 +120,9 @@ uniform float uQuality;
 uniform float uRealmBlend;
 uniform float uCaveFactor;
 uniform float uVolcanoGlow;
+uniform float uSnowStorm;
+uniform vec4 uPointLights[8];
+uniform int uPointLightCount;
 
 out vec4 fragColor;
 
@@ -271,6 +274,13 @@ void main() {
     } else if (mat > 3.5 && mat < 4.5) {
         float grain = noise2(vec2(vWorldPos.x * 14.0, vWorldPos.y * 14.0 + vWorldPos.z * 14.0));
         baseCol *= (0.94 + 0.12 * grain);
+    } else if (mat > 5.5 && mat < 6.5) {
+        // Anisotropic micro-stroke fur/skin sheen so wolves, bears, horses & frogs look soft and 3D!
+        float fur1 = noise2(vec2(vWorldPos.x * 24.0 + vWorldPos.z * 18.0, vWorldPos.y * 9.0));
+        float fur2 = noise2(vec2(vWorldPos.x * 42.0 - vWorldPos.z * 32.0, vWorldPos.y * 16.0));
+        float strand = smoothstep(0.22, 0.85, fur1 * 0.65 + fur2 * 0.45);
+        baseCol *= (0.82 + 0.34 * strand);
+        N = normalize(N + vec3((fur1 - 0.5) * 0.24, (fur2 - 0.5) * 0.14, (fur1 - 0.5) * 0.22));
     } else if (mat > 6.5 && mat < 7.5) {
         // Everest crisp snow & glacial cyan ice facets!
         float iceStrata = noise2(vec2(vWorldPos.x * 0.25 + vWorldPos.z * 0.22, vWorldPos.y * 0.85));
@@ -301,15 +311,52 @@ void main() {
     float cloud = noise2(vWorldPos.xz * 0.0072 + vec2(uTime * 0.011, -uTime * 0.007));
     float cloudBand = smoothstep(0.32, 0.68, cloud);
     sunAmt *= mix(0.28, 1.18, cloudBand);
+    // Ominous volcano gloom & Everest overcast dimming
+    sunAmt *= mix(1.0, 0.36, uVolcanoGlow);
+    sunAmt *= mix(1.0, 0.52, uSnowStorm);
 
     float outdoor = 1.0 - uCaveFactor * 0.96;
     vec3 sunCol = mix(vec3(1.44, 1.12, 0.64), vec3(1.52, 0.86, 0.42), uRealmBlend);
+    sunCol = mix(sunCol, vec3(0.95, 0.36, 0.22), uVolcanoGlow * 0.62);
+    sunCol = mix(sunCol, vec3(0.84, 0.90, 0.98), uSnowStorm * 0.65);
+
     vec3 skyShadow = mix(vec3(0.08, 0.18, 0.36), vec3(0.26, 0.12, 0.18), uRealmBlend);
+    skyShadow = mix(skyShadow, vec3(0.14, 0.06, 0.07), uVolcanoGlow * 0.72);
     vec3 skyTop = mix(vec3(0.36, 0.66, 0.88), vec3(0.86, 0.48, 0.24), uRealmBlend);
+    skyTop = mix(skyTop, vec3(0.22, 0.10, 0.10), uVolcanoGlow * 0.68);
+    skyTop = mix(skyTop, vec3(0.76, 0.85, 0.95), uSnowStorm * 0.72);
     vec3 bounceCol = mix(vec3(0.16, 0.28, 0.12), vec3(0.34, 0.16, 0.06), uRealmBlend);
     vec3 hemi = mix(bounceCol, mix(skyShadow, skyTop, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)), 0.80);
 
     vec3 lit = baseCol * (hemi * 0.44 * ao * mix(1.0, 0.16, uCaveFactor) + sunCol * sunAmt * 1.08 * outdoor);
+
+    // Subtle animated sunlit water caustics projected across shallow/deep riverbed & lakebeds!
+    if ((mat > 8.5 || mat < 0.5) && vWorldPos.y < 10.62 && vNormal.y > 0.35) {
+        vec2 cp = vWorldPos.xz * 0.68;
+        float ca1 = sin(cp.x * 2.1 + uTime * 1.8 + sin(cp.y * 1.7 - uTime * 1.2));
+        float ca2 = sin(cp.y * 2.4 - uTime * 1.5 + cos(cp.x * 1.9 + uTime * 1.4));
+        float caust = pow(clamp((ca1 * ca2) * 0.5 + 0.5, 0.0, 1.0), 4.0);
+        float subMask = smoothstep(10.62, 9.8, vWorldPos.y) * smoothstep(2.4, 3.6, vWorldPos.y + 0.5);
+        lit += mix(vec3(0.30, 0.62, 0.60), vec3(0.60, 0.48, 0.24), uRealmBlend) * caust * subMask * 0.55 * outdoor;
+    }
+
+    // Dynamic cozy flickering golden-amber point lights from lanterns, cottages & troll dwellings!
+    for (int i = 0; i < 8; ++i) {
+        if (i >= uPointLightCount) break;
+        vec3 lp = uPointLights[i].xyz;
+        float lr = max(uPointLights[i].w, 1.0);
+        vec3 toL = lp - vWorldPos;
+        float d = length(toL);
+        if (d < lr) {
+            float att = 1.0 - d / lr;
+            att = att * att;
+            float flk = 0.88 + 0.12 * sin(uTime * 5.2 + float(i) * 2.7 + lp.x * 0.3);
+            float ndlPt = clamp(dot(N, toL / max(d, 0.01)) * 0.65 + 0.35, 0.0, 1.0);
+            vec3 ptCol = (lr > 30.0) ? vec3(1.65, 0.42, 0.10) : vec3(1.55, 0.94, 0.38);
+            lit += baseCol * ptCol * att * ndlPt * flk * 1.35;
+        }
+    }
+
     // Moody dim mystical glow inside winding Tvillinggrottan cavern
     if (uCaveFactor > 0.05) {
         lit += baseCol * vec3(0.16, 0.14, 0.18) * uCaveFactor * (0.55 + 0.30 * sin(vWorldPos.x * 0.52 + uTime * 2.1));
@@ -320,6 +367,12 @@ void main() {
     float sunRim = smoothstep(-0.15, 0.65, dot(-V, L)) * 0.60 + 0.40;
     if (rimScale > 0.001) {
         lit += mix(skyTop, sunCol, 0.66) * rim * sunRim * 0.40 * ao * outdoor * rimScale;
+    }
+
+    // Soft velvet backlit sheen on animal fur (wolves, bears, horses, frogs)
+    if (mat > 5.5 && mat < 6.5) {
+        float velvet = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+        lit += mix(baseCol, sunCol, 0.45) * velvet * 0.42 * outdoor;
     }
 
     // Foliage backlit golden translucency
@@ -349,9 +402,9 @@ void main() {
         lit += vec3(0.84, 0.94, 1.00) * (iceSpec + fres * 0.36) * outdoor;
     }
 
-    // Emissive warm windows, lanterns, crystals, volcano lava & cave torches (bright even in cave!)
+    // Emissive warm windows, lanterns, crystals, volcano lava & cave torches (boosted cozy glow!)
     if (mat > 4.5 && mat < 5.5) {
-        lit = baseCol * (1.58 + 0.22 * sin(uTime * 2.8 + vWorldPos.x * 0.4 + vWorldPos.z * 0.3));
+        lit = baseCol * (2.25 + 0.30 * sin(uTime * 3.1 + vWorldPos.x * 0.4 + vWorldPos.z * 0.3));
     }
     if (shimmer > 0.01) {
         float pulse = 0.5 + 0.5 * sin(uTime * 4.5);
@@ -361,10 +414,10 @@ void main() {
     // Growing crimson atmospheric bounce light when approaching the volcano
     if (uVolcanoGlow > 0.01) {
         float vPulse = 0.78 + 0.22 * sin(uTime * 2.4 + vWorldPos.x * 0.04);
-        lit += baseCol * vec3(0.48, 0.11, 0.03) * uVolcanoGlow * vPulse * 0.44;
+        lit += baseCol * vec3(0.56, 0.12, 0.03) * uVolcanoGlow * vPulse * 0.52;
     }
 
-    // Atmospheric perspective tinted to Gröna dalen (cerulean-gold), Glöddalen (amber-crimson), or volcano heat
+    // Atmospheric perspective tinted to Gröna dalen (cerulean-gold), Glöddalen (amber-crimson), volcano gloom, or blizzard
     float fogDist = smoothstep(105.0, 490.0, dist);
     fogDist = pow(fogDist, 1.25);
     float heightMist = exp(-max(0.0, vWorldPos.y - 7.0) * 0.075) * smoothstep(75.0, 260.0, dist);
@@ -374,7 +427,13 @@ void main() {
     vec3 mistCool = mix(vec3(0.36, 0.66, 0.86), vec3(0.76, 0.38, 0.24), uRealmBlend);
     vec3 mistWarm = mix(vec3(1.12, 0.86, 0.56), vec3(1.18, 0.64, 0.28), uRealmBlend);
     vec3 fogCol = mix(mistCool, mistWarm, pow(sunView, 2.0) * 0.65);
-    fogCol = mix(fogCol, vec3(0.82, 0.22, 0.10), uVolcanoGlow * 0.46);
+    fogCol = mix(fogCol, vec3(0.24, 0.06, 0.04), uVolcanoGlow * 0.72);
+    fog = clamp(fog + uVolcanoGlow * smoothstep(28.0, 190.0, dist) * 0.46, 0.0, 0.85);
+    if (uSnowStorm > 0.01) {
+        float bliz = smoothstep(16.0, 145.0, dist) * uSnowStorm * 0.85;
+        fogCol = mix(fogCol, vec3(0.84, 0.91, 0.98), clamp(bliz * 1.35 + uSnowStorm * 0.45, 0.0, 1.0));
+        fog = max(fog, bliz);
+    }
     lit = mix(lit, fogCol, fog);
 
     fragColor = vec4(lit, 1.0);
@@ -490,6 +549,10 @@ uniform vec3 uSunDir;
 uniform float uTime;
 uniform float uRealmBlend;
 uniform float uCaveFactor;
+uniform float uVolcanoGlow;
+uniform float uSnowStorm;
+uniform vec4 uPointLights[8];
+uniform int uPointLightCount;
 
 out vec4 fragColor;
 
@@ -515,6 +578,7 @@ void main() {
 
     float cloud = noise2(vWorldPos.xz * 0.0072 + vec2(uTime * 0.011, -uTime * 0.007));
     float cloudLight = mix(0.28, 1.15, smoothstep(0.32, 0.68, cloud));
+    cloudLight *= mix(1.0, 0.38, uVolcanoGlow) * mix(1.0, 0.55, uSnowStorm);
     float dist = length(uCamPos - vWorldPos);
 
     // Match distant meadow terrain color exactly so grass roots AND far horizon dissolve invisibly!
@@ -533,8 +597,25 @@ void main() {
     float rootAo = mix(0.64, 1.12, smoothstep(0.0, 0.80, vWind)) * clamp(vAo, 0.56, 1.16);
     float outdoor = 1.0 - uCaveFactor * 0.84;
     vec3 sunCol = mix(vec3(1.42, 1.12, 0.64), vec3(1.50, 0.86, 0.42), uRealmBlend);
+    sunCol = mix(sunCol, vec3(0.95, 0.36, 0.22), uVolcanoGlow * 0.62);
     vec3 shadeCol = mix(vec3(0.14, 0.32, 0.44), vec3(0.30, 0.14, 0.18), uRealmBlend);
+    shadeCol = mix(shadeCol, vec3(0.14, 0.06, 0.07), uVolcanoGlow * 0.70);
     vec3 lit = blendedAlbedo * rootAo * (shadeCol * 0.56 + sunCol * sh * cloudLight * 0.92 * outdoor);
+
+    // Warm golden point lights illuminate tall grass around lanterns & cozy cottages!
+    for (int i = 0; i < 8; ++i) {
+        if (i >= uPointLightCount) break;
+        vec3 lp = uPointLights[i].xyz;
+        float lr = max(uPointLights[i].w, 1.0);
+        float d = length(lp - vWorldPos);
+        if (d < lr) {
+            float att = 1.0 - d / lr;
+            att = att * att;
+            float flk = 0.88 + 0.12 * sin(uTime * 5.2 + float(i) * 2.7 + lp.x * 0.3);
+            vec3 ptCol = (lr > 30.0) ? vec3(1.50, 0.38, 0.10) : vec3(1.45, 0.88, 0.36);
+            lit += blendedAlbedo * ptCol * att * flk * 1.15;
+        }
+    }
 
     if (vIsFlower < 0.5) {
         float crest = smoothstep(0.60, 1.15, vWave) * vWind * sh * cloudLight * outdoor;
@@ -549,6 +630,13 @@ void main() {
     vec3 mistCool = mix(vec3(0.36, 0.66, 0.86), vec3(0.76, 0.38, 0.24), uRealmBlend);
     vec3 mistWarm = mix(vec3(1.12, 0.86, 0.56), vec3(1.18, 0.64, 0.28), uRealmBlend);
     vec3 fogCol = mix(mistCool, mistWarm, pow(sunView, 2.0) * 0.65);
+    fogCol = mix(fogCol, vec3(0.24, 0.06, 0.04), uVolcanoGlow * 0.72);
+    fog = clamp(fog + uVolcanoGlow * smoothstep(28.0, 180.0, dist) * 0.44, 0.0, 0.84);
+    if (uSnowStorm > 0.01) {
+        float bliz = smoothstep(16.0, 140.0, dist) * uSnowStorm * 0.85;
+        fogCol = mix(fogCol, vec3(0.84, 0.91, 0.98), clamp(bliz * 1.35 + uSnowStorm * 0.45, 0.0, 1.0));
+        fog = max(fog, bliz);
+    }
     lit = mix(lit, fogCol, fog);
 
     fragColor = vec4(lit, 1.0);
@@ -560,20 +648,61 @@ precision highp float;
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNorm;
 layout(location=2) in vec3 aCol;
-layout(location=3) in vec3 aMeta; // kind: 0=calm, 1=rapids, 2=waterfall
+layout(location=3) in vec3 aMeta; // kind: 0=calm, 1=rapids, 2=waterfall, 3=updraft
 
 uniform mat4 uViewProj;
 uniform float uTime;
+uniform vec3 uPlayerPos;
+uniform vec4 uBobberPos; // xyz pos, w active/ripple strength
 
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec3 vColor;
 out vec3 vMeta;
+out float vWaveH;
+
+vec3 gerstnerWave(vec2 xz, vec2 dir, float amp, float freq, float speed, float steep, inout vec3 tang, inout vec3 bitang) {
+    vec2 d = normalize(dir);
+    float f = dot(xz, d) * freq + uTime * speed;
+    float s = sin(f);
+    float c = cos(f);
+    float qa = steep * amp;
+    tang   += vec3(-d.x * d.x * qa * freq * s,  d.x * amp * freq * c, -d.x * d.y * qa * freq * s);
+    bitang += vec3(-d.x * d.y * qa * freq * s,  d.y * amp * freq * c, -d.y * d.y * qa * freq * s);
+    return vec3(d.x * qa * c, amp * s, d.y * qa * c);
+}
 
 void main() {
     vec3 p = aPos;
+    vec3 n = aNorm;
+    float wh = 0.0;
     if (aMeta.x < 1.5) {
-        p.y += sin(p.x * 0.45 + uTime * 2.1) * 0.05 + cos(p.z * 0.38 + uTime * 1.8) * 0.04;
+        float rapidMul = (aMeta.x > 0.5) ? 2.15 : 1.0;
+        vec3 tang = vec3(1.0, 0.0, 0.0);
+        vec3 bitang = vec3(0.0, 0.0, 1.0);
+        vec3 disp = vec3(0.0);
+        disp += gerstnerWave(p.xz, vec2( 0.82,  0.57), 0.055 * rapidMul, 0.36, 1.55 * rapidMul, 0.38, tang, bitang);
+        disp += gerstnerWave(p.xz, vec2(-0.34,  0.94), 0.038 * rapidMul, 0.62, 2.05 * rapidMul, 0.35, tang, bitang);
+        disp += gerstnerWave(p.xz, vec2( 0.45, -0.89), 0.024 * rapidMul, 1.05, 2.65 * rapidMul, 0.30, tang, bitang);
+        disp += gerstnerWave(p.xz, vec2(-0.92, -0.39), 0.014 * rapidMul, 1.65, 3.25 * rapidMul, 0.25, tang, bitang);
+        p += disp;
+        wh = disp.y;
+
+        // Concentric interactive wading ripples around knight
+        float dp = length(p.xz - uPlayerPos.xz);
+        if (abs(uPlayerPos.y - aPos.y) < 2.2 && dp < 5.5) {
+            float mask = smoothstep(5.5, 0.5, dp);
+            p.y += sin(dp * 6.2 - uTime * 7.2) * 0.038 * mask;
+        }
+        // Interactive bobber/jig rings when fishing!
+        if (uBobberPos.w > 0.01) {
+            float db = length(p.xz - uBobberPos.xz);
+            if (db < 6.0) {
+                float bmask = smoothstep(6.0, 0.2, db) * uBobberPos.w;
+                p.y += sin(db * 8.5 - uTime * 8.5) * 0.042 * bmask;
+            }
+        }
+        n = normalize(cross(bitang, tang));
     } else if (aMeta.x > 2.5) {
         float sway = sin(uTime * 0.55 + aMeta.z * 5.0) * 0.65 * aMeta.z;
         float swayZ = cos(uTime * 0.42 + aMeta.z * 4.2) * 0.52 * aMeta.z;
@@ -581,9 +710,10 @@ void main() {
         p.z += swayZ;
     }
     vWorldPos = p;
-    vNormal = aNorm;
+    vNormal = n;
     vColor = aCol;
     vMeta = aMeta;
+    vWaveH = wh;
     gl_Position = uViewProj * vec4(p, 1.0);
 }
 )GLSL";
@@ -595,33 +725,57 @@ in vec3 vWorldPos;
 in vec3 vNormal;
 in vec3 vColor;
 in vec3 vMeta;
+in float vWaveH;
 
+uniform sampler2D uSceneColor;
+uniform sampler2D uSceneDepth;
+uniform vec2 uResolution;
 uniform vec3 uCamPos;
 uniform vec3 uSunDir;
 uniform float uTime;
 uniform float uRealmBlend;
 uniform float uCaveFactor;
+uniform float uVolcanoGlow;
+uniform float uSnowStorm;
+uniform vec4 uBobberPos;
 
 out vec4 fragColor;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 41.3);
+    return fract(p.x * p.y);
+}
 
 float noise2(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
-    float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
-    float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
-    float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    return noise2(p) * 0.55 + noise2(p * 2.13 + vec2(3.7, -1.9)) * 0.30 + noise2(p * 4.31 - vec2(2.4, 5.1)) * 0.15;
+}
+
+float linearDepth(float d) {
+    float n = 0.25;
+    float f = 760.0;
+    return (n * f) / max(0.0001, f - d * (f - n));
 }
 
 void main() {
     vec3 V = normalize(uCamPos - vWorldPos);
     vec3 L = normalize(uSunDir);
     vec3 col;
-    float alpha = 0.80;
+    float alpha = 1.0;
 
     if (vMeta.x > 2.5) {
+        // Glittering wind updraft ribbons
         float across = sin(vMeta.y * 3.14159265);
         float vFade = smoothstep(0.0, 0.08, vMeta.z) * (1.0 - smoothstep(0.65, 1.0, vMeta.z));
         float wisp1 = noise2(vec2(vMeta.y * 3.5, vMeta.z * 10.0 - uTime * 0.36));
@@ -635,35 +789,121 @@ void main() {
         alpha = across * vFade * (0.09 + 0.24 * wisp + 0.26 * clamp(glitter, 0.0, 1.0));
         if (alpha < 0.01) discard;
     } else if (vMeta.x > 1.5) {
+        // Cascading frothy waterfall + plunge disc
         float scroll1 = noise2(vec2(vMeta.y * 8.0, vMeta.z * 14.0 - uTime * 3.8));
         float scroll2 = noise2(vec2(vMeta.y * 16.0 + 3.0, vMeta.z * 26.0 - uTime * 6.2));
         float streak = smoothstep(0.24, 0.82, scroll1 * 0.65 + scroll2 * 0.55);
         float lipFoam = 1.0 - smoothstep(0.0, 0.14, vMeta.z);
         float baseFoam = smoothstep(0.76, 1.0, vMeta.z);
         float froth = clamp(max(streak, max(lipFoam * 0.90, baseFoam * 0.96)), 0.0, 1.0);
-        vec3 baseWater = mix(vec3(0.26, 0.70, 0.86), vec3(0.86, 0.64, 0.34), uRealmBlend);
+        vec3 baseWater = mix(vec3(0.24, 0.68, 0.84), vec3(0.86, 0.64, 0.34), uRealmBlend);
         col = mix(baseWater, vec3(0.95, 0.99, 1.0), froth);
-        alpha = clamp(mix(0.74, 0.98, froth) + baseFoam * 0.08, 0.0, 0.99);
+        alpha = clamp(mix(0.72, 0.96, froth) + baseFoam * 0.08, 0.0, 0.98);
     } else {
-        float flow = vMeta.x > 0.5 ? 2.4 : 0.75;
-        float r1 = noise2(vWorldPos.xz * 0.42 + vec2(0.0, -uTime * flow));
-        float r2 = noise2(vWorldPos.xz * 0.85 + vec2(uTime * 0.35, -uTime * flow * 1.3));
-        vec3 N = normalize(vNormal + vec3((r1 - 0.5) * 0.25, 0.0, (r2 - 0.5) * 0.25));
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-        vec3 skyRef = mix(vec3(0.66, 0.90, 0.94), vec3(1.0, 0.72, 0.42), uRealmBlend);
-        vec3 H = normalize(L + V);
-        float spec = pow(max(dot(N, H), 0.0), 64.0);
-        col = mix(vColor, skyRef, fresnel * 0.65) + vec3(1.25, 1.12, 0.85) * spec * 1.1;
+        // Custom Realistic Water Engine:
+        // Screen-space depth + refraction + caustics + Beer-Lambert absorption + Schlick Fresnel + contact foam!
+        vec2 screenUv = clamp(gl_FragCoord.xy / max(uResolution, vec2(1.0)), vec2(0.001), vec2(0.999));
+        float waterZ = linearDepth(gl_FragCoord.z);
+        float bgZ = linearDepth(texture(uSceneDepth, screenUv).r);
+        float waterDepth = max(0.0, bgZ - waterZ);
 
-        float edge = 1.0 - smoothstep(0.0, 0.14, min(vMeta.y, 1.0 - vMeta.y));
-        float foam = (vMeta.x > 0.5 ? smoothstep(0.45, 0.85, r1 + r2 * 0.5) * 0.85 : edge * 0.45);
-        col = mix(col, vec3(0.92, 0.98, 1.0), clamp(foam, 0.0, 0.9));
-        alpha = 0.78 + fresnel * 0.18 + foam * 0.12;
+        float flow = (vMeta.x > 0.5) ? 2.15 : 0.42;
+        vec2 uv1 = vWorldPos.xz * 0.55 + vec2(uTime * 0.12, -uTime * flow * 0.55);
+        vec2 uv2 = vWorldPos.xz * 1.15 + vec2(-uTime * 0.18, -uTime * flow * 0.88);
+        vec2 uv3 = vWorldPos.xz * 2.45 + vec2(uTime * 0.25, uTime * 0.19);
+        float h1 = fbm(uv1);
+        float h2 = fbm(uv2);
+        float h3 = noise2(uv3);
+        float nx = (h1 - 0.5) * 0.20 + (h2 - 0.5) * 0.16 + (h3 - 0.5) * 0.08;
+        float nz = (h2 - 0.5) * 0.20 + (h1 - 0.5) * 0.16 + (h3 - 0.5) * 0.08;
+
+        // Concentric bobber ripple normal perturbation
+        float bobFoam = 0.0;
+        if (uBobberPos.w > 0.01) {
+            vec2 bd = vWorldPos.xz - uBobberPos.xz;
+            float db = length(bd);
+            if (db < 5.5 && db > 0.02) {
+                float rMask = smoothstep(5.5, 0.2, db) * uBobberPos.w;
+                float ring = cos(db * 8.5 - uTime * 8.5);
+                nx += (bd.x / db) * ring * 0.22 * rMask;
+                nz += (bd.y / db) * ring * 0.22 * rMask;
+                bobFoam = smoothstep(0.68, 0.98, ring) * rMask * smoothstep(3.0, 0.1, db) * 0.72;
+            }
+        }
+        vec3 N = normalize(vNormal + vec3(nx, 0.0, nz));
+
+        // Refracted seabed lookup (shows real seabed, swaying seaweed & cruising fish beneath!)
+        vec2 refrOff = N.xz * min(0.028, 0.004 + waterDepth * 0.010);
+        vec2 refrUv = clamp(screenUv + refrOff, vec2(0.002), vec2(0.998));
+        float refrZ = linearDepth(texture(uSceneDepth, refrUv).r);
+        if (refrZ < waterZ - 0.04) {
+            refrUv = screenUv;
+            refrZ = bgZ;
+        }
+        float optDepth = max(0.0, refrZ - waterZ);
+        vec3 bedCol = texture(uSceneColor, refrUv).rgb;
+
+        // Animated underwater caustics shimmering across visible seabed
+        vec2 cp = vWorldPos.xz * 0.95 + N.xz * 1.4;
+        float cA = sin(cp.x * 2.3 + uTime * 2.0 + sin(cp.y * 1.8 - uTime * 1.3));
+        float cB = sin(cp.y * 2.6 - uTime * 1.7 + cos(cp.x * 2.1 + uTime * 1.5));
+        float caust = pow(clamp((cA * cB) * 0.5 + 0.5, 0.0, 1.0), 4.5);
+        float cMask = smoothstep(0.05, 0.35, optDepth) * (1.0 - smoothstep(3.8, 7.5, optDepth));
+        bedCol += mix(vec3(0.45, 0.85, 0.80), vec3(0.90, 0.70, 0.38), uRealmBlend) * caust * cMask * 0.48 * (1.0 - uCaveFactor);
+
+        // Beer-Lambert optical color absorption (crystal clear in shallows & 1-3m fishing depth!)
+        vec3 absorb = mix(vec3(0.46, 0.14, 0.12), vec3(0.24, 0.28, 0.42), uRealmBlend);
+        vec3 transmittance = exp(-optDepth * absorb * 0.78);
+        vec3 deepScatter = mix(vec3(0.02, 0.18, 0.26), vec3(0.14, 0.20, 0.18), uRealmBlend);
+        vec3 refracted = mix(deepScatter, bedCol, transmittance);
+        // Subtle aquamarine depth tint for crystal-clear river/lagoon look
+        vec3 tintCol = mix(vec3(0.06, 0.46, 0.56), vec3(0.32, 0.44, 0.38), uRealmBlend);
+        refracted = mix(refracted, tintCol, clamp(optDepth * 0.09, 0.0, 0.36));
+
+        // Sky & horizon Fresnel reflection
+        vec3 R = reflect(-V, N);
+        float skyElev = clamp(R.y, 0.0, 1.0);
+        vec3 skyZen = mix(vec3(0.12, 0.46, 0.84), vec3(0.50, 0.18, 0.18), uRealmBlend);
+        vec3 skyHor = mix(vec3(0.84, 0.90, 0.88), vec3(1.00, 0.68, 0.36), uRealmBlend);
+        vec3 reflCol = mix(skyHor, skyZen, smoothstep(0.0, 0.58, skyElev));
+        reflCol = mix(reflCol, vec3(0.22, 0.08, 0.06), uVolcanoGlow * 0.68);
+        reflCol = mix(reflCol, vec3(0.80, 0.88, 0.96), uSnowStorm * 0.72);
+
+        // Schlick Fresnel (F0 = 0.02 for clear water)
+        float ndv = max(dot(N, V), 0.0);
+        float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 4.6);
+        fresnel = clamp(fresnel * 0.82, 0.04, 0.78);
+
+        col = mix(refracted, reflCol, fresnel);
+
+        // Dual-lobe sparkling sun specular
+        vec3 H = normalize(L + V);
+        float ndh = max(dot(N, H), 0.0);
+        vec3 sunSpecCol = mix(vec3(1.45, 1.24, 0.88), vec3(1.48, 0.94, 0.48), uRealmBlend) * mix(1.0, 0.35, uVolcanoGlow);
+        col += sunSpecCol * (pow(ndh, 190.0) * 1.9 + pow(ndh, 28.0) * 0.24) * (1.0 - uSnowStorm * 0.65);
+
+        // Shoreline & obstacle contact foam + rapids churning whitewater
+        float foamNoise = noise2(vWorldPos.xz * 2.8 + vec2(uTime * 0.35, -uTime * 0.65));
+        float shoreFoam = (1.0 - smoothstep(0.02, 0.46, optDepth)) * smoothstep(0.28, 0.78, foamNoise + (1.0 - smoothstep(0.0, 0.14, optDepth)) * 0.55);
+        float rapidFoam = (vMeta.x > 0.5) ? smoothstep(0.44, 0.82, h1 + h2 * 0.6) * 0.72 : 0.0;
+        float crestFoam = smoothstep(0.09, 0.18, vWaveH) * 0.35;
+        float foam = clamp(max(shoreFoam * 0.82, max(rapidFoam, max(bobFoam, crestFoam))), 0.0, 0.92);
+        col = mix(col, vec3(0.92, 0.98, 1.0), foam);
+
+        // Soft shoreline feathering so water kisses sand seamlessly
+        alpha = smoothstep(0.0, 0.08, waterDepth);
     }
 
     float dist = length(uCamPos - vWorldPos);
-    float fog = clamp(1.0 - exp(-dist * 0.0013), 0.0, 0.62);
-    col = mix(col, mix(vec3(0.42, 0.72, 0.86), vec3(0.84, 0.48, 0.28), uRealmBlend), fog);
+    float fog = clamp(1.0 - exp(-dist * 0.0014), 0.0, 0.64);
+    vec3 fogCol = mix(vec3(0.42, 0.72, 0.86), vec3(0.84, 0.48, 0.28), uRealmBlend);
+    fogCol = mix(fogCol, vec3(0.24, 0.06, 0.04), uVolcanoGlow * 0.72);
+    if (uSnowStorm > 0.01) {
+        float bliz = smoothstep(16.0, 145.0, dist) * uSnowStorm * 0.85;
+        fogCol = mix(fogCol, vec3(0.84, 0.91, 0.98), clamp(bliz * 1.35 + uSnowStorm * 0.45, 0.0, 1.0));
+        fog = max(fog, bliz);
+    }
+    col = mix(col, fogCol, fog);
     col *= mix(1.0, 0.25, uCaveFactor);
     fragColor = vec4(col, alpha);
 }
@@ -689,6 +929,7 @@ uniform float uTime;
 uniform float uRealmBlend;
 uniform float uCaveFactor;
 uniform float uVolcanoGlow;
+uniform float uSnowStorm;
 
 out vec4 fragColor;
 
@@ -725,21 +966,25 @@ void main() {
     vec3 dir = normalize(wp.xyz / max(wp.w, 0.0001) - uCamPos);
     vec3 L = normalize(uSunDir);
 
+    // Dynamic BotW-style warmth shift as the sun drifts gently between crisp daylight & golden hour
+    float goldenShift = clamp(1.0 - smoothstep(0.32, 0.56, L.y), 0.0, 1.0);
     float elev = clamp(dir.y, 0.0, 1.0);
     vec3 zenith  = mix(vec3(0.08, 0.38, 0.78), vec3(0.46, 0.14, 0.16), uRealmBlend);
     vec3 midSky  = mix(vec3(0.34, 0.74, 0.92), vec3(0.88, 0.42, 0.18), uRealmBlend);
     vec3 horizon = mix(vec3(1.02, 0.88, 0.70), vec3(1.18, 0.74, 0.34), uRealmBlend);
+    horizon = mix(horizon, vec3(1.22, 0.78, 0.46), goldenShift * 0.45);
+    midSky  = mix(midSky, vec3(0.58, 0.72, 0.86), goldenShift * 0.25);
 
     vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.26, elev));
     col = mix(col, zenith, smoothstep(0.20, 0.82, elev));
 
     float sd = max(dot(dir, L), 0.0);
-    col += mix(vec3(1.18, 0.90, 0.56), vec3(1.26, 0.68, 0.28), uRealmBlend) * pow(sd, 4.5) * 0.72;
-    col += vec3(1.52, 1.24, 0.82) * pow(sd, 44.0) * 0.92;
-    col += vec3(2.4, 2.2, 1.75) * smoothstep(0.9962, 0.9992, sd);
+    col += mix(vec3(1.18, 0.90, 0.56), vec3(1.26, 0.68, 0.28), uRealmBlend) * pow(sd, 4.5) * 0.72 * (1.0 - uSnowStorm * 0.80);
+    col += vec3(1.52, 1.24, 0.82) * pow(sd, 44.0) * 0.92 * (1.0 - uVolcanoGlow * 0.65) * (1.0 - uSnowStorm * 0.85);
+    col += vec3(2.4, 2.2, 1.75) * smoothstep(0.9962, 0.9992, sd) * (1.0 - uVolcanoGlow * 0.80) * (1.0 - uSnowStorm * 0.92);
 
     float beam = sin(dir.y * 12.0 + dir.z * 9.0 + dir.x * 4.0) * 0.5 + 0.5;
-    col += mix(vec3(1.0, 0.88, 0.58), vec3(1.18, 0.68, 0.30), uRealmBlend) * pow(sd, 2.2) * pow(beam, 3.0) * smoothstep(0.0, 0.35, elev) * 0.18;
+    col += mix(vec3(1.0, 0.88, 0.58), vec3(1.18, 0.68, 0.30), uRealmBlend) * pow(sd, 2.2) * pow(beam, 3.0) * smoothstep(0.0, 0.35, elev) * 0.18 * (1.0 - uVolcanoGlow * 0.75) * (1.0 - uSnowStorm * 0.85);
 
     if (dir.y > 0.01) {
         vec2 cp = dir.xz / (dir.y + 0.16) * 0.95 + vec2(uTime * 0.010, -uTime * 0.006);
@@ -750,11 +995,17 @@ void main() {
         vec3 cloudBelly = mix(vec3(0.34, 0.44, 0.62), vec3(0.46, 0.20, 0.18), uRealmBlend);
         vec3 cloudWarm = mix(vec3(1.08, 0.90, 0.80), vec3(1.24, 0.78, 0.42), uRealmBlend);
         vec3 cloudCol = mix(cloudBelly, cloudWarm, shade * 0.82 + pow(sd, 1.6) * 0.25);
+        cloudCol = mix(cloudCol, vec3(0.18, 0.07, 0.07), uVolcanoGlow * 0.78);
         col = mix(col, cloudCol, mask * 0.86);
     }
 
     if (uVolcanoGlow > 0.01) {
-        col += vec3(0.92, 0.22, 0.08) * uVolcanoGlow * (1.0 - elev * 0.65) * 0.42;
+        // Dark brooding volcanic ash storm sky with ominous glowing crimson horizon!
+        col = mix(col, vec3(0.14, 0.04, 0.04), uVolcanoGlow * 0.72);
+        col += vec3(0.85, 0.18, 0.06) * uVolcanoGlow * (1.0 - smoothstep(0.0, 0.42, elev)) * 0.48;
+    }
+    if (uSnowStorm > 0.01) {
+        col = mix(col, vec3(0.80, 0.88, 0.96), uSnowStorm * 0.82);
     }
 
     col *= mix(1.0, 0.05, uCaveFactor);
@@ -820,6 +1071,7 @@ uniform vec4 uSunScreen;
 uniform float uRealmBlend;
 uniform float uCaveFactor;
 uniform float uVolcanoGlow;
+uniform float uSnowStorm;
 uniform float uTime;
 
 out vec4 fragColor;
@@ -923,17 +1175,25 @@ void main() {
     float luma = dot(col, vec3(0.299, 0.587, 0.114));
     col = mix(vec3(luma), col, 1.24);
 
-    // Growing red atmospheric shimmer & pulsing warm vignette near the volcano
+    // Growing eerie darkness & crimson ember vignette near the volcano
     vec2 q = vUv - 0.5;
     if (uVolcanoGlow > 0.01) {
         float shimmerWave = 0.5 + 0.5 * sin(vUv.y * 22.0 - uTime * 3.2);
-        float edgeGlow = clamp(dot(q, q) * 2.2, 0.0, 1.0);
-        col += vec3(0.32, 0.07, 0.02) * uVolcanoGlow * (0.28 + 0.34 * shimmerWave + 0.55 * edgeGlow);
+        float edgeGlow = clamp(dot(q, q) * 2.4, 0.0, 1.0);
+        col *= mix(1.0, 0.62, uVolcanoGlow);
+        col += vec3(0.36, 0.07, 0.02) * uVolcanoGlow * (0.20 + 0.28 * shimmerWave + 0.65 * edgeGlow);
     }
 
-    // Subtle cozy vignette framing sunbeams, darker and moodier inside cave
-    float vig = 1.0 - dot(q, q) * mix(0.36, 0.78, uCaveFactor);
-    col *= clamp(vig, mix(0.64, 0.28, uCaveFactor), 1.0);
+    // Frosty icy haze & drifting wind screen tint during progressive Everest snowstorm
+    if (uSnowStorm > 0.01) {
+        float swirl = 0.5 + 0.5 * sin(vUv.x * 10.0 + vUv.y * 6.0 - uTime * 6.5);
+        col = mix(col, vec3(0.84, 0.91, 0.98), uSnowStorm * (0.14 + 0.08 * swirl));
+    }
+
+    // Subtle cozy vignette framing sunbeams, darker and moodier inside cave or near volcano
+    float darkVig = clamp(max(uCaveFactor, uVolcanoGlow * 0.72), 0.0, 1.0);
+    float vig = 1.0 - dot(q, q) * mix(0.36, 0.82, darkVig);
+    col *= clamp(vig, mix(0.64, 0.26, darkVig), 1.0);
 
     // Morning wake-up / realm transition fade
     col *= clamp(uWakeFade, 0.0, 1.0);

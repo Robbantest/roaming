@@ -24,13 +24,19 @@ void Renderer::init(Arena& arena) {
     sunDir = normalize({-0.66f, 0.42f, 0.62f});
 }
 
-void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_, float realmBlend_, float caveFactor_, float volcanoGlow_) {
+void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_, float realmBlend_, float caveFactor_, float volcanoGlow_, float snowStorm_) {
     camPos = camPos_;
     camTarget = camTarget_;
     aspect = aspect_ > 0.1f ? aspect_ : 16.0f / 9.0f;
     time = time_;
     quality = quality_;
     wakeFade = wakeFade_;
+
+    // Subtle dynamic BotW-style sun drift cycling smoothly between crisp daylight & warm golden-hour
+    float sunAngle = 0.16f * m_sinf(time * 0.018f);
+    float cs = m_cosf(sunAngle), sn = m_sinf(sunAngle);
+    Vec3 baseSun{-0.66f, 0.42f + 0.09f * m_sinf(time * 0.013f + 0.7f), 0.62f};
+    sunDir = normalize({baseSun.x * cs - baseSun.z * sn, m_clampf(baseSun.y, 0.30f, 0.56f), baseSun.x * sn + baseSun.z * cs});
 
     Vec3 fwd = normalize(camTarget - camPos);
     camRight = normalize(cross(fwd, {0, 1, 0}));
@@ -89,7 +95,7 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
     uniforms.realmBlend = m_clampf(realmBlend_, 0.0f, 1.0f);
     uniforms.caveFactor = m_clampf(caveFactor_, 0.0f, 1.0f);
     uniforms.volcanoGlow = m_clampf(volcanoGlow_, 0.0f, 1.0f);
-    uniforms.pad1 = 0.0f;
+    uniforms.snowStorm = m_clampf(snowStorm_, 0.0f, 1.0f);
 
     pendingCount = 0;
     instanceCount = 0;
@@ -102,9 +108,11 @@ void Renderer::submitInstance(uint16_t meshId, const Mat4& model, const Vec3& ti
     if (meshId >= MESH_COUNT || pendingCount >= MAX_INSTANCE_DATA) return;
     Vec3 p{model.m[12], model.m[13], model.m[14]};
     float d2 = (p - camPos).lenSq();
-    if (meshId == MESH_FROG || meshId == MESH_BUTTERFLY_BODY || meshId == MESH_BUTTERFLY_WING_L || meshId == MESH_BUTTERFLY_WING_R) {
+    if (meshId == MESH_FROG || meshId == MESH_FROG_LEG || meshId == MESH_BUTTERFLY_BODY || meshId == MESH_BUTTERFLY_WING_L || meshId == MESH_BUTTERFLY_WING_R) {
         if (d2 > 95.0f * 95.0f) return;
-    } else if (meshId == MESH_TREE_PINE || meshId == MESH_TREE_OAK || meshId == MESH_STUMP) {
+    } else if (meshId == MESH_SEAWEED) {
+        if (d2 > 120.0f * 120.0f) return;
+    } else if (meshId == MESH_TREE_PINE || meshId == MESH_TREE_OAK || meshId == MESH_TREE_BIRCH || meshId == MESH_TREE_ANCIENT_PINE || meshId == MESH_STUMP) {
         if (d2 > 380.0f * 380.0f) return;
     }
     PendingInstance& pi = pending[pendingCount++];
@@ -265,22 +273,21 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
         }
     }
 
-    // Volcano charcoal smoke plume, gentle periodic lava spurts & red air shimmer
-    if (world.realm == 0 && world.volcanoPos.y > 0.0f && activeParticleCount < MAX_PARTICLES - 120) {
+    // Volcano charcoal smoke plume & gentle periodic lava spurts (BOTH realms!)
+    if (world.volcanoPos.y > 0.0f && activeParticleCount < MAX_PARTICLES - 140) {
         float vd2 = (world.volcanoPos - camPos).lenSq();
         if (vd2 < 480.0f * 480.0f) {
             if (pRng.next01() < dt * 14.0f) {
                 Vec3 vp = world.volcanoPos + Vec3{pRng.range(-6.0f, 6.0f), pRng.range(10.0f, 15.0f), pRng.range(-6.0f, 6.0f)};
-                float shade = pRng.range(0.16f, 0.28f);
+                float shade = pRng.range(0.14f, 0.24f);
                 spawnParticle(vp, {pRng.range(1.2f, 2.8f), pRng.range(5.5f, 8.5f), pRng.range(-1.4f, 1.0f)},
-                    pRng.range(5.5f, 11.0f), pRng.range(7.5f, 11.5f), {shade, shade * 1.02f, shade * 1.08f}, 0.34f, -0.15f, 0.95f);
+                    pRng.range(5.5f, 11.0f), pRng.range(7.5f, 11.5f), {shade, shade * 1.02f, shade * 1.08f}, 0.38f, -0.15f, 0.95f);
             }
-            if (pRng.next01() < dt * 12.0f) {
+            if (pRng.next01() < dt * 14.0f) {
                 Vec3 ep = world.volcanoPos + Vec3{pRng.range(-8.0f, 8.0f), pRng.range(6.0f, 11.0f), pRng.range(-8.0f, 8.0f)};
                 spawnParticle(ep, {pRng.range(-3.5f, 4.5f), pRng.range(6.0f, 12.0f), pRng.range(-3.5f, 3.5f)},
                     pRng.range(0.8f, 1.7f), pRng.range(2.0f, 4.0f), {1.0f, pRng.range(0.32f, 0.65f), 0.08f}, 0.95f, 3.2f, -0.05f);
             }
-            // Mild periodic lava spurt arcing from the crater
             float spurtPhase = m_smoothstep(0.65f, 0.95f, m_sinf(time * 1.15f) * 0.5f + 0.5f);
             if (spurtPhase > 0.02f && pRng.next01() < dt * (20.0f * spurtPhase)) {
                 Vec3 lp = world.volcanoPos + Vec3{pRng.range(-3.5f, 3.5f), pRng.range(4.0f, 7.0f), pRng.range(-3.5f, 3.5f)};
@@ -290,25 +297,71 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
         }
     }
 
-    // Growing crimson shimmer motes/embers around camera when approaching volcano
-    if (uniforms.volcanoGlow > 0.05f && activeParticleCount < MAX_PARTICLES - 90) {
-        float rate = 8.0f + uniforms.volcanoGlow * 28.0f;
-        if (pRng.next01() < dt * rate) {
-            Vec3 mp = camPos + Vec3{pRng.range(-20.0f, 20.0f), pRng.range(-2.0f, 9.0f), pRng.range(-20.0f, 20.0f)};
-            spawnParticle(mp, {pRng.range(-0.6f, 1.4f), pRng.range(0.8f, 2.4f), pRng.range(-0.6f, 1.0f)},
-                pRng.range(0.18f, 0.42f), pRng.range(1.6f, 3.4f), {1.0f, pRng.range(0.18f, 0.46f), 0.08f},
-                0.35f + uniforms.volcanoGlow * 0.52f, -0.10f, 0.04f);
+    // Sharply intensifying floating volcano sparks & ash flakes as player approaches volcano!
+    if (uniforms.volcanoGlow > 0.02f && activeParticleCount < MAX_PARTICLES - 120) {
+        float g = uniforms.volcanoGlow;
+        float rate = 6.0f + g * g * 85.0f;
+        int spawns = static_cast<int>(rate * dt);
+        float rem = rate * dt - static_cast<float>(spawns);
+        if (pRng.next01() < rem) ++spawns;
+        spawns = m_clampi(spawns, 0, 8);
+        for (int s = 0; s < spawns && activeParticleCount < MAX_PARTICLES - 90; ++s) {
+            Vec3 mp = camPos + Vec3{pRng.range(-22.0f, 22.0f), pRng.range(-2.5f, 9.5f), pRng.range(-22.0f, 22.0f)};
+            if (pRng.next01() < 0.72f) {
+                spawnParticle(mp, {pRng.range(-1.2f, 1.8f), pRng.range(1.4f, 4.2f), pRng.range(-1.2f, 1.4f)},
+                    pRng.range(0.14f, 0.34f + g * 0.22f), pRng.range(1.3f, 2.9f), {1.0f, pRng.range(0.22f, 0.58f), 0.08f},
+                    0.45f + g * 0.52f, -0.25f, 0.02f);
+            } else {
+                float ash = pRng.range(0.10f, 0.20f);
+                spawnParticle(mp, {pRng.range(-1.8f, 2.2f), pRng.range(0.4f, 1.5f), pRng.range(-1.6f, 1.6f)},
+                    pRng.range(0.22f, 0.45f), pRng.range(2.2f, 4.0f), {ash, ash, ash * 1.05f},
+                    0.35f + g * 0.42f, 0.0f, 0.06f);
+            }
         }
     }
 
-    // Everest summit glacier snow-crystal spindrift
-    if (world.realm == 0 && world.everestSummit.y > 0.0f && activeParticleCount < MAX_PARTICLES - 90) {
+    // Progressive Everest snowstorm (scales smoothly from light flurries to howling dense whiteout!)
+    if (uniforms.snowStorm > 0.02f && activeParticleCount < MAX_PARTICLES - 110) {
+        float ss = uniforms.snowStorm;
+        float rate = 14.0f + ss * 91.0f; // 14/s -> 105/s
+        int spawns = static_cast<int>(rate * dt);
+        float rem = rate * dt - static_cast<float>(spawns);
+        if (pRng.next01() < rem) ++spawns;
+        spawns = m_clampi(spawns, 0, 10);
+        for (int s = 0; s < spawns && activeParticleCount < MAX_PARTICLES - 60; ++s) {
+            Vec3 sp = camPos + Vec3{pRng.range(-24.0f, 18.0f), pRng.range(-3.0f, 12.0f), pRng.range(-22.0f, 22.0f)};
+            float spd = 9.0f + ss * 7.0f;
+            Vec3 sc = (pRng.next01() < 0.75f) ? Vec3{0.96f, 0.98f, 1.0f} : Vec3{0.80f, 0.92f, 1.0f};
+            spawnParticle(sp, {spd + pRng.range(-1.8f, 2.2f), pRng.range(-2.6f, -0.4f), pRng.range(-3.2f, 3.2f)},
+                pRng.range(0.16f, 0.36f + ss * 0.20f), pRng.range(1.1f, 2.3f), sc,
+                0.55f + ss * 0.38f, 0.4f, 0.03f);
+        }
+    }
+
+    // Everest summit glacier snow-crystal spindrift (BOTH realms!)
+    if (world.everestSummit.y > 0.0f && activeParticleCount < MAX_PARTICLES - 90) {
         float ed2 = (world.everestSummit - camPos).lenSq();
-        if (ed2 < 130.0f * 130.0f && pRng.next01() < dt * 28.0f) {
+        if (ed2 < 140.0f * 140.0f && pRng.next01() < dt * 28.0f) {
             Vec3 sp = world.everestSummit + Vec3{pRng.range(-26.0f, 26.0f), pRng.range(-3.0f, 10.0f), pRng.range(-26.0f, 26.0f)};
             Vec3 sc = (pRng.next01() < 0.65f) ? Vec3{0.94f, 0.98f, 1.0f} : Vec3{0.76f, 0.92f, 1.0f};
-            spawnParticle(sp, {pRng.range(3.2f, 5.8f), pRng.range(-0.3f, 0.8f), pRng.range(-1.8f, 1.8f)},
-                pRng.range(0.16f, 0.34f), pRng.range(1.6f, 3.0f), sc, 0.78f, 0.15f, 0.0f);
+            spawnParticle(sp, {pRng.range(4.2f, 7.8f), pRng.range(-0.6f, 0.6f), pRng.range(-2.2f, 2.2f)},
+                pRng.range(0.18f, 0.38f), pRng.range(1.5f, 2.8f), sc, 0.80f, 0.15f, 0.0f);
+        }
+    }
+
+    // Cozy warm golden halo motes around nearby lantern posts & cottage windows
+    if (activeParticleCount < MAX_PARTICLES - 120) {
+        for (uint32_t b = 0; b < world.buildingCount; ++b) {
+            const Building& bld = world.buildings[b];
+            if (bld.kind != BLD_LANTERN_POST && bld.kind != BLD_COTTAGE && bld.kind != BLD_TROLL_COTTAGE && bld.kind != BLD_MILL_CABIN) continue;
+            float d2 = (bld.pos - camPos).lenSq();
+            if (d2 > 65.0f * 65.0f) continue;
+            float rate = (bld.kind == BLD_LANTERN_POST) ? 4.2f : 2.6f;
+            if (pRng.next01() < dt * rate) {
+                Vec3 lp = bld.pos + Vec3{pRng.range(-0.6f, 0.6f), (bld.kind == BLD_LANTERN_POST ? 2.85f : 2.15f), pRng.range(-0.6f, 0.6f)};
+                spawnParticle(lp, {pRng.range(-0.22f, 0.22f), pRng.range(0.18f, 0.55f), pRng.range(-0.22f, 0.22f)},
+                    pRng.range(0.55f, 1.15f), pRng.range(1.2f, 2.2f), {1.0f, 0.78f, 0.34f}, 0.26f, 0.0f, 0.12f);
+            }
         }
     }
 

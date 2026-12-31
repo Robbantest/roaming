@@ -203,9 +203,12 @@ int main() {
             ra::MESH_TROLL_COTTAGE, ra::MESH_GLACIER_SPIRE, ra::MESH_FISH,
             ra::MESH_HORSE_BODY, ra::MESH_HORSE_BODY_PINTO, ra::MESH_HORSE_HEAD, ra::MESH_HORSE_LEG,
             ra::MESH_HORSE_FRONT_LOWER, ra::MESH_HORSE_HIND_UPPER, ra::MESH_HORSE_HIND_LOWER,
-            ra::MESH_WOLF_BODY, ra::MESH_WOLF_HEAD, ra::MESH_BEAR_BODY, ra::MESH_BEAR_HEAD,
-            ra::MESH_FROG, ra::MESH_GNOME_BODY, ra::MESH_HUMAN_BODY, ra::MESH_TROLL_BODY,
-            ra::MESH_GIANT_BODY, ra::MESH_GIANT_ARM, ra::MESH_GIANT_LEG
+            ra::MESH_WOLF_BODY, ra::MESH_WOLF_HEAD, ra::MESH_WOLF_LOWER_LEG, ra::MESH_WOLF_TAIL,
+            ra::MESH_BEAR_BODY, ra::MESH_BEAR_HEAD, ra::MESH_BEAR_LOWER_LEG,
+            ra::MESH_FROG, ra::MESH_FROG_LEG, ra::MESH_GNOME_BODY, ra::MESH_HUMAN_BODY, ra::MESH_TROLL_BODY,
+            ra::MESH_GIANT_BODY, ra::MESH_GIANT_ARM, ra::MESH_GIANT_LEG,
+            ra::MESH_FISHING_DOCK, ra::MESH_FISHING_ROD, ra::MESH_FISHING_JIG, ra::MESH_FISHING_LINE,
+            ra::MESH_TREE_BIRCH, ra::MESH_TREE_ANCIENT_PINE
         };
         const size_t meshCount = sizeof(solidIds) / sizeof(solidIds[0]);
         bool anyMeshFail = false;
@@ -226,7 +229,8 @@ int main() {
                 signedVol += static_cast<double>(ra::dot(pa, ra::cross(pb, pc))) / 6.0;
             }
             double ratio = totalTris > 0 ? static_cast<double>(outTris) / totalTris : 1.0;
-            bool isFoliage = (mid == ra::MESH_TREE_PINE || mid == ra::MESH_TREE_OAK || mid == ra::MESH_TREE_HERO_OAK || mid == ra::MESH_BUSH);
+            bool isFoliage = (mid == ra::MESH_TREE_PINE || mid == ra::MESH_TREE_OAK || mid == ra::MESH_TREE_HERO_OAK ||
+                              mid == ra::MESH_TREE_BIRCH || mid == ra::MESH_TREE_ANCIENT_PINE || mid == ra::MESH_BUSH);
             double minRatio = isFoliage ? 0.90 : 0.999;
             if (ratio < minRatio) {
                 std::printf("[FAIL] Mesh %u outward ratio = %.3f (%u/%u), signedVol = %.3f\n",
@@ -309,7 +313,7 @@ int main() {
         assert((beMid.snow + beMid.ice) > 0.1f);
 
         float dTrail = 999.0f, yTrail = 0.0f;
-        assert(ra::everestTrailEval(-310.0f, 4.0f, dTrail, yTrail));
+        assert(ra::everestTrailEval(-308.0f, 12.0f, dTrail, yTrail));
         assert(dTrail < 5.0f && yTrail > 90.0f);
         std::printf("[PASS] Twin Peaks (Everest=%.1fm snow=%.2f ice=%.2f, Volcano rim=%.1fm / crater=%.1fm ratio=%.2f)\n",
             evY, beTop.snow, beTop.ice, volRimY, volCenterY, ratio);
@@ -637,6 +641,237 @@ int main() {
             caveMaxY, giantMaxY, glowSpawn, glowNear);
     }
 
-    std::printf("\nALL 23 TESTS PASSED!\n");
+    // 24. Outward NPC & Giant arm wave (arm tip swings away from torso centerline in +X)
+    {
+        gs.switchRealm(0u);
+        int humanIdx = -1, giantIdx = -1;
+        for (uint32_t i = 0; i < gs.world.npcCount; ++i) {
+            if (humanIdx < 0 && gs.world.npcs[i].kind != ra::NPC_GIANT) humanIdx = static_cast<int>(i);
+            if (giantIdx < 0 && gs.world.npcs[i].kind == ra::NPC_GIANT) giantIdx = static_cast<int>(i);
+        }
+        assert(humanIdx >= 0 && giantIdx >= 0);
+        auto checkOutwardWave = [&](int idx, const char* label) {
+            ra::Npc& n = gs.world.npcs[idx];
+            n.waveAmount = 1.0f;
+            n.wavePhase = 0.0f;
+            n.yaw = 0.0f;
+            float baseLift = (n.kind == ra::NPC_GIANT) ? 2.45f : 2.42f;
+            ra::Mat4 armRot = ra::Mat4::rotateZ(baseLift);
+            // Local hanging arm vector (0, -1, 0) rotated by armRot:
+            // column-major Mat4 * (0,-1,0,0) = (-m[4], -m[5], -m[6])
+            float tipX = -armRot.m[4];
+            float tipY = -armRot.m[5];
+            if (tipX <= 0.45f || tipY <= 0.50f) {
+                std::printf("[FAIL] %s arm wave points inward/down (tipX=%.3f, tipY=%.3f)\n", label, tipX, tipY);
+                assert(false);
+            }
+            gs.playerPos = n.pos + ra::Vec3{3.0f, 0, 0};
+            for (int f = 0; f < 10; ++f) gs.update(0.03f, empty);
+            assert(n.waveAmount > 0.5f);
+            gs.buildRenderFrame(16.0f / 9.0f);
+            ra::MeshId armMesh = (n.kind == ra::NPC_GIANT) ? ra::MESH_GIANT_ARM : ra::MESH_NPC_ARM;
+            bool foundRaisedArm = false;
+            ra::Vec3 rightAxis{std::cos(n.yaw), 0.0f, -std::sin(n.yaw)};
+            for (uint32_t b = 0; b < gs.renderer.batchCount; ++b) {
+                if (gs.renderer.batches[b].meshId != static_cast<uint32_t>(armMesh)) continue;
+                uint32_t start = gs.renderer.batches[b].start;
+                uint32_t count = gs.renderer.batches[b].count;
+                for (uint32_t k = 0; k < count; ++k) {
+                    const float* m = gs.renderer.instances[start + k].model;
+                    ra::Vec3 origin{m[12], m[13], m[14]};
+                    if ((origin - n.pos).lenXZ() > 2.0f) continue;
+                    // Local (0,-1,0) mapped by 3x3 upper-left gives (-m[4], -m[5], -m[6])
+                    ra::Vec3 armDir{-m[4], -m[5], -m[6]};
+                    float projOut = ra::dot(armDir, rightAxis);
+                    if (armDir.y > 0.45f && projOut > 0.35f) foundRaisedArm = true;
+                }
+            }
+            assert(foundRaisedArm);
+        };
+        checkOutwardWave(humanIdx, "NPC");
+        checkOutwardWave(giantIdx, "Giant");
+        std::printf("[PASS] Outward NPC & Giant arm wave verified in render transforms\n");
+    }
+
+    // 25. Deep waterfall lagoon & submerged seaweed in both realms
+    {
+        for (uint32_t realm : {0u, 1u}) {
+            gs.switchRealm(realm);
+            float bedY = ra::terrainHeight(-178.0f, -158.0f);
+            bool hasW = false;
+            float waterY = ra::waterLevelAt(-178.0f, -158.0f, hasW);
+            if (!hasW || bedY >= 9.0f || waterY < 10.4f) {
+                std::printf("[FAIL] Realm %u lagoon: hasW=%d bedY=%.2f waterY=%.2f\n", realm, hasW ? 1 : 0, bedY, waterY);
+                assert(false);
+            }
+            if (gs.world.seaweedCount < 80) {
+                std::printf("[FAIL] Realm %u seaweedCount=%u (expected >= 80)\n", realm, gs.world.seaweedCount);
+                assert(false);
+            }
+            for (uint32_t s = 0; s < gs.world.seaweedCount; ++s) {
+                const ra::Seaweed& sw = gs.world.seaweeds[s];
+                bool swW = false;
+                float swY = ra::waterLevelAt(sw.pos.x, sw.pos.z, swW);
+                assert(swW && sw.pos.y < swY - 0.1f);
+            }
+        }
+        gs.switchRealm(0u);
+        std::printf("[PASS] Deep waterfall lagoon (<9m under 10.6m water) & %u seaweed clusters (R0+R1)\n", gs.world.seaweedCount);
+    }
+
+    // 26. Everest summit launch plateau, progressive snowstorm & mirrored Twin Peaks (R0+R1)
+    {
+        gs.switchRealm(0u);
+        float platY = ra::terrainHeight(-308.0f, 6.0f);
+        float lipY = ra::terrainHeight(-302.5f, 6.0f);
+        assert(std::fabs(platY - 106.0f) < 3.0f && std::fabs(lipY - platY) < 2.5f);
+        bool foundGliderOnPlateau = false;
+        for (uint32_t i = 0; i < gs.world.pickupCount; ++i) {
+            if (gs.world.pickups[i].tool == ra::TOOL_GLIDER) {
+                float d = (gs.world.pickups[i].pos - ra::Vec3{-302.5f, 0.0f, 6.0f}).lenXZ();
+                if (d < 4.5f) foundGliderOnPlateau = true;
+            }
+        }
+        assert(foundGliderOnPlateau);
+
+        // Snowstorm ramps up strictly along the ascending Everest trail to the summit plateau
+        gs.caveFactor = 0.0f;
+        gs.playerPos = {-282.0f, ra::terrainHeight(-282.0f, 58.0f), 58.0f};
+        gs.buildRenderFrame(16.0f / 9.0f);
+        float stormLow = gs.renderer.uniforms.snowStorm;
+        gs.playerPos = {-306.0f, ra::terrainHeight(-306.0f, 44.0f), 44.0f};
+        gs.buildRenderFrame(16.0f / 9.0f);
+        float stormMid = gs.renderer.uniforms.snowStorm;
+        gs.playerPos = {-308.0f, platY, 6.0f};
+        gs.buildRenderFrame(16.0f / 9.0f);
+        float stormTop = gs.renderer.uniforms.snowStorm;
+        if (!(stormLow < stormMid && stormMid < stormTop && stormTop > 0.7f)) {
+            std::printf("[FAIL] snowStorm gradient low=%.3f mid=%.3f top=%.3f\n", stormLow, stormMid, stormTop);
+            assert(false);
+        }
+
+        // Mirrored Twin Peaks in Realm 1 (Volcano ~half Everest height)
+        gs.switchRealm(1u);
+        float r1EvY = ra::terrainHeight(308.0f, 6.0f);
+        float r1VolRimY = ra::terrainHeight(312.0f, -52.0f);
+        for (int k = 0; k < 16; ++k) {
+            float a = k * (ra::TWO_PI / 16.0f);
+            float ry = ra::terrainHeight(312.0f + std::cos(a) * 14.0f, -52.0f + std::sin(a) * 14.0f);
+            if (ry > r1VolRimY) r1VolRimY = ry;
+        }
+        float r1Ratio = r1VolRimY / r1EvY;
+        if (r1EvY < 98.0f || r1Ratio < 0.42f || r1Ratio > 0.58f) {
+            std::printf("[FAIL] R1 Twin Peaks ev=%.1f volRim=%.1f ratio=%.3f\n", r1EvY, r1VolRimY, r1Ratio);
+            assert(false);
+        }
+        gs.switchRealm(0u);
+        std::printf("[PASS] Everest plateau (%.1fm), snowStorm (%.2f->%.2f->%.2f) & mirrored R1 peaks (ratio=%.2f)\n",
+            platY, stormLow, stormMid, stormTop, r1Ratio);
+    }
+
+    // 27. Cozy lantern point lights & 4-species size-varied trees
+    {
+        gs.switchRealm(0u);
+        bool hasLantern = false;
+        ra::Vec3 lanternPos{};
+        for (uint32_t i = 0; i < gs.world.buildingCount; ++i) {
+            if (gs.world.buildings[i].kind == ra::BLD_LANTERN_POST) {
+                lanternPos = gs.world.buildings[i].pos;
+                hasLantern = true;
+                break;
+            }
+        }
+        assert(hasLantern);
+        gs.playerPos = lanternPos + ra::Vec3{2.0f, 0.0f, 2.0f};
+        gs.buildRenderFrame(16.0f / 9.0f);
+        assert(gs.renderer.pointLightCount >= 3);
+
+        int cPine = 0, cOak = 0, cBirch = 0, cAncient = 0;
+        float minScale = 1e9f, maxScale = 0.0f;
+        for (uint32_t i = 0; i < gs.world.treeCount; ++i) {
+            const ra::Tree& t = gs.world.trees[i];
+            if (t.kind == ra::TREE_PINE) ++cPine;
+            else if (t.kind == ra::TREE_OAK) ++cOak;
+            else if (t.kind == ra::TREE_BIRCH) ++cBirch;
+            else if (t.kind == ra::TREE_ANCIENT_PINE) ++cAncient;
+            if (t.scale < minScale) minScale = t.scale;
+            if (t.scale > maxScale) maxScale = t.scale;
+        }
+        assert(cPine > 0 && cOak > 0 && cBirch > 0 && cAncient > 0);
+        assert(maxScale / minScale >= 2.2f);
+        std::printf("[PASS] Cozy point lights (%u active) & tree variety (P=%d O=%d B=%d AP=%d scale %.2f..%.2f)\n",
+            gs.renderer.pointLightCount, cPine, cOak, cBirch, cAncient, minScale, maxScale);
+    }
+
+    // 28. Fishing dock end-to-end loop: enter -> rod NOT in bag -> cast -> bite -> reel fight -> fish stacks -> exit
+    {
+        gs.switchRealm(0u);
+        assert(gs.world.dockCount >= 3);
+        const ra::FishingDock& dk = gs.world.docks[0];
+        uint32_t bagSlotsBefore = gs.bag.count;
+        uint32_t fishBefore = 0;
+        for (uint32_t i = 0; i < gs.bag.count; ++i) {
+            if (gs.bag[i].itemKind == ra::ITEM_FISH) fishBefore += gs.bag[i].count;
+        }
+        gs.playerPos = dk.rodPos + ra::Vec3{0.4f, 0.0f, 0.0f};
+        gs.playerPos.y = dk.pos.y;
+        assert(gs.tryToggleFishing());
+        assert(gs.fishingPhase == 1);
+        // Rod is never added to the player's bag!
+        assert(gs.bag.count == bagSlotsBefore);
+
+        auto catchOneFish = [&]() {
+            assert(gs.fishingPhase == 1);
+            ra::InputState holdReel{}; holdReel.reel = 1;
+            ra::InputState noReel{}; noReel.reel = 0;
+            // Ensure button is released before charging next cast
+            gs.update(0.03f, noReel);
+            // Charge cast for 12 ticks then release
+            for (int f = 0; f < 12; ++f) gs.update(0.03f, holdReel);
+            if (gs.fishingPhase != 2) {
+                std::printf("[FAIL] Fishing phase=%d (expected 2), mode=%d, dock=%d, prevReel=%.1f\n",
+                    gs.fishingPhase, static_cast<int>(gs.mode), gs.fishingDockIdx, gs.fishingPrevReel);
+                assert(false);
+            }
+            gs.update(0.03f, noReel);
+            assert(gs.fishingPhase == 3);
+            // Wait until fish strikes (fishingTimer 1.6..3.2s)
+            for (int f = 0; f < 200 && gs.fishingPhase == 3; ++f) gs.update(0.03f, noReel);
+            assert(gs.fishingPhase == 4);
+            // Pulsed reeling keeps tension safely below 0.85 while landing the fish
+            for (int f = 0; f < 600 && gs.fishingPhase == 4; ++f) {
+                ra::InputState ri{};
+                ri.reel = (gs.fishingTension < 0.72f) ? 1 : 0;
+                gs.update(0.03f, ri);
+            }
+            if (gs.fishingPhase != 1) {
+                std::printf("[FAIL] Fishing fight did not finish: phase=%d dist=%.2f tension=%.2f\n",
+                    gs.fishingPhase, gs.fishingDist, gs.fishingTension);
+                assert(false);
+            }
+        };
+
+        catchOneFish();
+        uint32_t fishAfter1 = 0;
+        for (uint32_t i = 0; i < gs.bag.count; ++i) {
+            if (gs.bag[i].itemKind == ra::ITEM_FISH) fishAfter1 += gs.bag[i].count;
+        }
+        assert(fishAfter1 == fishBefore + 1);
+
+        catchOneFish();
+        uint32_t fishAfter2 = 0;
+        for (uint32_t i = 0; i < gs.bag.count; ++i) {
+            if (gs.bag[i].itemKind == ra::ITEM_FISH) fishAfter2 += gs.bag[i].count;
+        }
+        assert(fishAfter2 == fishBefore + 2);
+
+        // Exit fishing cleanly
+        assert(gs.tryToggleFishing());
+        assert(gs.fishingPhase == 0);
+        std::printf("[PASS] Fishing dock end-to-end (non-collectible rod, 2 catches stacked: %u -> %u)\n",
+            fishBefore, fishAfter2);
+    }
+
+    std::printf("\nALL 28 TESTS PASSED!\n");
     return 0;
 }

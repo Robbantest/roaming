@@ -75,13 +75,13 @@ export class GpuDriver {
     };
     this.uShadowStatic = getU(this.progShadowStatic, ['uLightVP']);
     this.uShadowInst = getU(this.progShadowInst, ['uLightVP']);
-    this.uWorldStatic = getU(this.progWorldStatic, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow']);
-    this.uWorldInst = getU(this.progWorldInst, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow']);
-    this.uGrass = getU(this.progGrass, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uPlayerPos', 'uTime', 'uRealmBlend', 'uCaveFactor']);
-    this.uWater = getU(this.progWater, ['uViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor']);
-    this.uSky = getU(this.progSky, ['uInvViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow']);
+    this.uWorldStatic = getU(this.progWorldStatic, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount']);
+    this.uWorldInst = getU(this.progWorldInst, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount']);
+    this.uGrass = getU(this.progGrass, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uPlayerPos', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount']);
+    this.uWater = getU(this.progWater, ['uViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uPlayerPos', 'uBobberPos', 'uSceneColor', 'uSceneDepth', 'uResolution', 'uVolcanoGlow', 'uSnowStorm']);
+    this.uSky = getU(this.progSky, ['uInvViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm']);
     this.uParticle = getU(this.progParticle, ['uViewProj', 'uCamRight', 'uCamUp']);
-    this.uPost = getU(this.progPost, ['uScene', 'uDepth', 'uTexelSize', 'uWakeFade', 'uQuality', 'uSunScreen', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uTime']);
+    this.uPost = getU(this.progPost, ['uScene', 'uDepth', 'uTexelSize', 'uWakeFade', 'uQuality', 'uSunScreen', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uTime']);
   }
 
   _initBuffers() {
@@ -126,26 +126,37 @@ export class GpuDriver {
       gl.deleteTexture(this.sceneColor);
       if (this.sceneDepthTex) gl.deleteTexture(this.sceneDepthTex);
     }
+    if (this.waterBgFbo) {
+      gl.deleteFramebuffer(this.waterBgFbo);
+      gl.deleteTexture(this.waterBgColor);
+      gl.deleteTexture(this.waterBgDepth);
+    }
     this.fboW = Math.max(1, w);
     this.fboH = Math.max(1, h);
 
-    this.sceneColor = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.sceneColor);
-    const intFmt = this.useHdr ? gl.RGBA16F : gl.RGBA8;
-    const type = this.useHdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
-    gl.texImage2D(gl.TEXTURE_2D, 0, intFmt, this.fboW, this.fboH, 0, gl.RGBA, type, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const makeColorTex = (hdr) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, hdr ? gl.RGBA16F : gl.RGBA8, this.fboW, this.fboH, 0, gl.RGBA, hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    };
+    const makeDepthTex = () => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, this.fboW, this.fboH, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    };
 
-    this.sceneDepthTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.sceneDepthTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, this.fboW, this.fboH, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.sceneColor = makeColorTex(this.useHdr);
+    this.sceneDepthTex = makeDepthTex();
 
     this.sceneFbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
@@ -157,6 +168,14 @@ export class GpuDriver {
       gl.bindTexture(gl.TEXTURE_2D, this.sceneColor);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.fboW, this.fboH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     }
+
+    // Matching background snapshot FBO blitted right before water pass for feedback-free refraction!
+    this.waterBgColor = makeColorTex(this.useHdr);
+    this.waterBgDepth = makeDepthTex();
+    this.waterBgFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.waterBgFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.waterBgColor, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.waterBgDepth, 0);
 
     gl.bindTexture(gl.TEXTURE_2D, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -311,6 +330,15 @@ export class GpuDriver {
     const realmBlend = uF[76];
     const caveFactor = uF[77];
     const volcanoGlow = uF[78];
+    const snowStorm = uF[79];
+
+    const ptCount = this.wasm.get_point_light_count ? this.wasm.get_point_light_count() : 0;
+    const ptData = this.wasm.get_point_lights_ptr
+      ? new Float32Array(mem, this.wasm.get_point_lights_ptr(), 32)
+      : new Float32Array(32);
+    const bobberData = this.wasm.get_bobber_ptr
+      ? new Float32Array(mem, this.wasm.get_bobber_ptr(), 4)
+      : new Float32Array(4);
 
     const terrainCount = this.wasm.get_terrain_draw_count();
     const terrainDraws = new Uint32Array(mem, this.wasm.get_terrain_draws_ptr(), terrainCount);
@@ -393,6 +421,7 @@ export class GpuDriver {
     gl.uniform1f(this.uSky.uRealmBlend, realmBlend);
     gl.uniform1f(this.uSky.uCaveFactor, caveFactor);
     gl.uniform1f(this.uSky.uVolcanoGlow, volcanoGlow);
+    gl.uniform1f(this.uSky.uSnowStorm, snowStorm);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -414,6 +443,9 @@ export class GpuDriver {
     gl.uniform1f(this.uWorldStatic.uRealmBlend, realmBlend);
     gl.uniform1f(this.uWorldStatic.uCaveFactor, caveFactor);
     gl.uniform1f(this.uWorldStatic.uVolcanoGlow, volcanoGlow);
+    gl.uniform1f(this.uWorldStatic.uSnowStorm, snowStorm);
+    gl.uniform4fv(this.uWorldStatic.uPointLights, ptData);
+    gl.uniform1i(this.uWorldStatic.uPointLightCount, ptCount);
 
     for (let i = 0; i < terrainCount; ++i) {
       const m = this.meshes[terrainDraws[i]];
@@ -422,7 +454,7 @@ export class GpuDriver {
       gl.drawElements(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_INT, 0);
     }
 
-    // 2c. Instanced World Objects (rocks, trees, cottages, wells, chests, knight, cape, glider, wildlife, giants, NPCs)
+    // 2c. Instanced World Objects (rocks, trees, cottages, docks, rods, seaweed, fish, knight, cape, glider, wildlife, giants, NPCs)
     gl.useProgram(this.progWorldInst);
     gl.uniformMatrix4fv(this.uWorldInst.uViewProj, false, viewProj);
     gl.uniformMatrix4fv(this.uWorldInst.uLightVP, false, lightVP);
@@ -434,6 +466,9 @@ export class GpuDriver {
     gl.uniform1f(this.uWorldInst.uRealmBlend, realmBlend);
     gl.uniform1f(this.uWorldInst.uCaveFactor, caveFactor);
     gl.uniform1f(this.uWorldInst.uVolcanoGlow, volcanoGlow);
+    gl.uniform1f(this.uWorldInst.uSnowStorm, snowStorm);
+    gl.uniform4fv(this.uWorldInst.uPointLights, ptData);
+    gl.uniform1i(this.uWorldInst.uPointLightCount, ptCount);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
 
     for (let b = 0; b < batchCount; ++b) {
@@ -464,31 +499,57 @@ export class GpuDriver {
         gl.uniform1f(this.uGrass.uTime, time);
         gl.uniform1f(this.uGrass.uRealmBlend, realmBlend);
         gl.uniform1f(this.uGrass.uCaveFactor, caveFactor);
+        gl.uniform1f(this.uGrass.uVolcanoGlow, volcanoGlow);
+        gl.uniform1f(this.uGrass.uSnowStorm, snowStorm);
+        gl.uniform4fv(this.uGrass.uPointLights, ptData);
+        gl.uniform1i(this.uGrass.uPointLightCount, ptCount);
         gl.bindVertexArray(gm.vaoInst);
         gl.drawElementsInstanced(gl.TRIANGLES, gm.indexCount, gl.UNSIGNED_INT, 0, grassCount);
       }
     }
 
-    // 2e. Animated Water Streams, Marsh, Lagoon & Waterfall
+    // Blit opaque scene (color + depth) to waterBgFbo for feedback-free screen-space refraction & caustics!
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.sceneFbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.waterBgFbo);
+    gl.blitFramebuffer(0, 0, this.fboW, this.fboH, 0, 0, this.fboW, this.fboH, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
+
+    // 2e. Custom Realistic Water Engine (Gerstner waves, refraction, caustics, Beer-Lambert, Fresnel, contact foam)
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
     gl.disable(gl.CULL_FACE);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.waterBgColor);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.waterBgDepth);
     gl.useProgram(this.progWater);
     gl.uniformMatrix4fv(this.uWater.uViewProj, false, viewProj);
     gl.uniform3fv(this.uWater.uCamPos, camPos);
     gl.uniform3fv(this.uWater.uSunDir, sunDir);
+    gl.uniform3fv(this.uWater.uPlayerPos, playerPos);
+    gl.uniform4fv(this.uWater.uBobberPos, bobberData);
+    gl.uniform1i(this.uWater.uSceneColor, 1);
+    gl.uniform1i(this.uWater.uSceneDepth, 2);
+    gl.uniform2f(this.uWater.uResolution, this.fboW, this.fboH);
     gl.uniform1f(this.uWater.uTime, time);
     gl.uniform1f(this.uWater.uRealmBlend, realmBlend);
     gl.uniform1f(this.uWater.uCaveFactor, caveFactor);
+    gl.uniform1f(this.uWater.uVolcanoGlow, volcanoGlow);
+    gl.uniform1f(this.uWater.uSnowStorm, snowStorm);
     for (const wid of [64, 65, 66, 67, 116]) {
       const wm = this.meshes[wid];
       if (!wm) continue;
       gl.bindVertexArray(wm.vao);
       gl.drawElements(gl.TRIANGLES, wm.indexCount, gl.UNSIGNED_INT, 0);
     }
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
 
-    // 2f. Soft Particles, Valley Mist, Chimney Smoke, Waterfall Spray & Sparkles
+    // 2f. Soft Particles, Valley Mist, Chimney Smoke, Waterfall Spray, Volcano Sparks & Blizzard Snow
     if (partCount > 0) {
       const pm = this.meshes[114];
       if (pm && pm.vaoInst) {
@@ -522,9 +583,12 @@ export class GpuDriver {
     gl.uniform1f(this.uPost.uRealmBlend, realmBlend);
     gl.uniform1f(this.uPost.uCaveFactor, caveFactor);
     gl.uniform1f(this.uPost.uVolcanoGlow, volcanoGlow);
+    gl.uniform1f(this.uPost.uSnowStorm, snowStorm);
     gl.uniform1f(this.uPost.uTime, time);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE0);

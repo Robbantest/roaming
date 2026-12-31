@@ -345,6 +345,37 @@ export class SoundEngine {
         setTimeout(() => this._pluck(329.63, 2.4, 0.075, 0.2), 140);
         setTimeout(() => this._pluck(440.0, 2.0, 0.06, 0), 280);
         break;
+      case 25: // AUDIO_FISH_CAST: crisp whoosh + water plop
+        this._noiseBurst(0.16, 1750 * j, 0.085, 1.3);
+        this._tone(520 * j, 0.14, 'sine', 0.075, 190 * j, 0.18);
+        this._noiseBurst(0.12, 920 * j, 0.065, 1.2, 0.18);
+        break;
+      case 26: // AUDIO_FISH_BITE: lively splash + bright alert chime
+        this._noiseBurst(0.24, 1180 * j, 0.12, 1.0);
+        this._tone(740, 0.14, 'triangle', 0.09, 988);
+        this._tone(988, 0.18, 'sine', 0.08, 1318, 0.09);
+        break;
+      case 27: // AUDIO_FISH_REEL: subtle mechanical reel click
+        this._tone(920 * j, 0.032, 'triangle', 0.028, 520 * j);
+        break;
+      case 28: // AUDIO_FISH_CATCH: joyful fanfare triad + splash
+        this._noiseBurst(0.28, 1080, 0.10, 0.9);
+        [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+          this._pluck(f, 1.1, 0.085, (i - 1.5) * 0.2);
+        });
+        break;
     }
+  }
+
+  setAtmosphere(snowStorm, volcanoGlow) {
+    if (!this.ctx || !this.windGain || !this.windFilter || this.muted) return;
+    const t = this.ctx.currentTime;
+    const ss = Math.max(0, Math.min(1, snowStorm || 0));
+    const vg = Math.max(0, Math.min(1, volcanoGlow || 0));
+    const targetGain = 0.032 + ss * 0.115 + vg * 0.048;
+    const targetFreq = 450 + ss * 1150 - vg * 190;
+    this.windGain.gain.setTargetAtTime(targetGain, t, 0.25);
+    this.windFilter.frequency.setTargetAtTime(Math.max(160, targetFreq), t, 0.25);
+    this.windFilter.Q.setTargetAtTime(0.8 + ss * 2.4 + vg * 1.4, t, 0.25);
   }
 }

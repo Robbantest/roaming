@@ -113,7 +113,20 @@ enum MeshId : uint16_t {
     MESH_WOLF_HEAD = 137,
     MESH_BEAR_HEAD = 138,
 
-    MESH_COUNT = 139
+    // 13-point realism & fishing additions (keep IDs 0..138 stable)
+    MESH_SEAWEED = 139,
+    MESH_FISHING_DOCK = 140,
+    MESH_FISHING_ROD = 141,
+    MESH_FISHING_JIG = 142,
+    MESH_FISHING_LINE = 143,
+    MESH_TREE_BIRCH = 144,
+    MESH_TREE_ANCIENT_PINE = 145,
+    MESH_WOLF_LOWER_LEG = 146,
+    MESH_WOLF_TAIL = 147,
+    MESH_BEAR_LOWER_LEG = 148,
+    MESH_FROG_LEG = 149,
+
+    MESH_COUNT = 150
 };
 
 struct MeshData {

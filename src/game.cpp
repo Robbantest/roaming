@@ -91,6 +91,7 @@ const char* itemKindName(ItemKind k) {
         case ITEM_AXE:      return "Yxa";
         case ITEM_MUG:      return "Mugg";
         case ITEM_GLIDER:   return "Hängglidare";
+        case ITEM_FISH:     return "Fisk";
         default:            return "Sak";
     }
 }
@@ -151,6 +152,19 @@ void GameState::init(uint8_t* permMem, size_t permCap, uint8_t* bagMem, size_t b
     hasSword = hasAxe = hasMug = mugFilled = hasGlider = gliding = false;
     airTime = 0.0f;
     equippedTool = TOOL_NONE;
+    fishingDockIdx = -1;
+    fishingPhase = 0;
+    fishingTimer = 0.0f;
+    fishingCastPower = 0.0f;
+    fishingTension = 0.0f;
+    fishingTensionPeak = 0.0f;
+    fishingDist = 0.0f;
+    fishingReelClickTimer = 0.0f;
+    fishingPrevReel = 0.0f;
+    rodBend = 0.0f;
+    hookedFishIdx = -1;
+    snowStorm = 0.0f;
+    volcanoGlow = 0.0f;
 
     playerPos = {world.spawnPos.x, world.spawnPos.y, world.spawnPos.z};
     playerVel = {0, 0, 0};
@@ -167,6 +181,7 @@ void GameState::init(uint8_t* permMem, size_t permCap, uint8_t* bagMem, size_t b
     audioQueueCount = 0;
     resetCape();
     initFish();
+    initAmbientFish();
 
     memset(&hud, 0, sizeof(hud));
     hud.totalZones = world.zoneCount;
@@ -228,8 +243,13 @@ void GameState::startNewGame() {
     turnLean = 0.0f;
     grounded = true;
     prevGrounded = true;
+    fishingPhase = 0;
+    fishingDockIdx = -1;
+    hookedFishIdx = -1;
+    rodBend = 0.0f;
     resetCape();
     initFish();
+    initAmbientFish();
 
     mode = MODE_WAKEUP;
     hud.mode = static_cast<uint32_t>(mode);
@@ -248,6 +268,10 @@ void GameState::setMode(GameMode m) {
 void GameState::respawnHilltop() {
     if (mountedAnimalIdx >= 0) world.animals[mountedAnimalIdx].mounted = false;
     mountedAnimalIdx = -1;
+    fishingPhase = 0;
+    fishingDockIdx = -1;
+    hookedFishIdx = -1;
+    rodBend = 0.0f;
     if (activeRealm != 0) {
         switchRealm(0);
     }
@@ -325,6 +349,10 @@ void GameState::switchRealm(uint32_t targetRealm) {
     smoothCamY = playerPos.y;
     mountedAnimalIdx = -1;
     lastTamedAnimalIdx = -1;
+    fishingPhase = 0;
+    fishingDockIdx = -1;
+    hookedFishIdx = -1;
+    rodBend = 0.0f;
 
     if (wasMounted) {
         for (uint32_t i = 0; i < world.animalCount; ++i) {
@@ -346,6 +374,7 @@ void GameState::switchRealm(uint32_t targetRealm) {
     renderer.activeParticleCount = 0;
     resetCape();
     initFish();
+    initAmbientFish();
     pushAudio(AUDIO_REALM_SHIFT);
 }
 
@@ -600,8 +629,58 @@ bool GameState::tryToggleMount() {
     return false;
 }
 
+bool GameState::tryToggleFishing() {
+    if (fishingPhase > 0) {
+        if (hookedFishIdx >= 0 && hookedFishIdx < MAX_AMBIENT_FISH) {
+            ambientFish[hookedFishIdx].hooked = false;
+        }
+        hookedFishIdx = -1;
+        fishingPhase = 0;
+        fishingDockIdx = -1;
+        fishingTension = 0.0f;
+        fishingTensionPeak = 0.0f;
+        fishingCastPower = 0.0f;
+        fishingDist = 0.0f;
+        fishingPrevReel = 0.0f;
+        rodBend = 0.0f;
+        showToast("Du lade tillbaka fiskespöt på bryggan.", 2.4f);
+        return true;
+    }
+    if (mountedAnimalIdx >= 0) return false;
+    for (uint32_t i = 0; i < world.dockCount; ++i) {
+        const FishingDock& d = world.docks[i];
+        float dx = playerPos.x - d.rodPos.x;
+        float dz = playerPos.z - d.rodPos.z;
+        if (dx * dx + dz * dz < 3.0f * 3.0f) {
+            fishingDockIdx = static_cast<int32_t>(i);
+            fishingPhase = 1;
+            fishingTimer = 0.0f;
+            fishingCastPower = 0.0f;
+            fishingTension = 0.0f;
+            fishingTensionPeak = 0.0f;
+            fishingDist = 0.0f;
+            fishingPrevReel = 0.0f;
+            hookedFishIdx = -1;
+            rodBend = 0.0f;
+            playerPos = {d.pos.x + d.waterDir.x * 5.2f, d.pos.y + 0.52f, d.pos.z + d.waterDir.z * 5.2f};
+            playerVel = {0, 0, 0};
+            playerYaw = m_atan2f(d.waterDir.x, d.waterDir.z);
+            camYaw = m_atan2f(-d.waterDir.x, -d.waterDir.z);
+            grounded = true;
+            gliding = false;
+            showToast("Håll Vänsterklick/RT för att ladda och kasta! (Spöt stannar på bryggan)", 3.8f);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool GameState::tryInteract() {
+    if (fishingPhase > 0) return tryToggleFishing();
     if (mountedAnimalIdx >= 0 && !world.animals[mountedAnimalIdx].tamed) return false;
+
+    // 0. Check nearby fishing dock rod (starts fishing without adding rod to bag!)
+    if (mountedAnimalIdx < 0 && tryToggleFishing()) return true;
 
     // 1. Check nearby pickups first
     for (uint32_t i = 0; i < world.pickupCount; ++i) {
@@ -657,6 +736,7 @@ bool GameState::tryInteract() {
 
 bool GameState::tryClickRay(float ndcX, float ndcY) {
     if (mode != MODE_PLAYING) return false;
+    if (fishingPhase > 0) return false; // Left-click reels/casts via in.reel while fishing!
     Ray ray = Ray::fromNdc(renderer.invViewProj, ndcX, ndcY);
 
     // Clicking on a buried/closed chest within generous adventure reach digs or opens it!
@@ -892,6 +972,20 @@ void GameState::updatePlayer(float dt, const InputState& in) {
 
     // One-shot actions
     if (patAnimTimer > 0.0f) patAnimTimer = m_maxf(0.0f, patAnimTimer - dt);
+    if (in.interact && !prevInput.interact && fishingPhase > 0) {
+        tryToggleFishing();
+        return;
+    }
+    if (fishingPhase > 0) {
+        playerVel = {0, 0, 0};
+        grounded = true;
+        gliding = false;
+        hud.movementSpeed = 100u;
+        hud.speedBonus = 0u;
+        hud.mounted = 0u;
+        updateFishing(dt, in);
+        return;
+    }
     if (in.mount && !prevInput.mount) tryToggleMount();
     if (in.whistle && !prevInput.whistle) tryWhistle();
     if (in.soothe && !prevInput.soothe && mountedAnimalIdx >= 0) trySootheMount();
@@ -1146,6 +1240,7 @@ void GameState::updatePlayer(float dt, const InputState& in) {
 
     float groundY = terrainHeight(playerPos.x, playerPos.z);
     groundY = m_maxf(groundY, bridgeDeckHeightAt(world, playerPos.x, playerPos.z));
+    groundY = m_maxf(groundY, dockDeckHeightAt(world, playerPos.x, playerPos.z));
     groundY = m_maxf(groundY, rockTopHeightAt(world, playerPos.x, playerPos.z, playerPos.y));
 
     if (playerPos.y <= groundY) {
@@ -1477,6 +1572,28 @@ void GameState::updateContextPrompt() {
         }
     }
 
+    if (fishingPhase > 0) {
+        hud.promptKind = 10;
+        hud.promptTarget = fishingDockIdx;
+        copyStr(hud.promptText, sizeof(hud.promptText), "Lägg tillbaka spöt");
+        return;
+    }
+
+    // 0. Fishing dock rod nearby (non-collectible)
+    if (mountedAnimalIdx < 0) {
+        for (uint32_t i = 0; i < world.dockCount; ++i) {
+            const FishingDock& d = world.docks[i];
+            float dx = playerPos.x - d.rodPos.x;
+            float dz = playerPos.z - d.rodPos.z;
+            if (dx * dx + dz * dz < 3.0f * 3.0f) {
+                hud.promptKind = 10;
+                hud.promptTarget = static_cast<int32_t>(i);
+                copyStr(hud.promptText, sizeof(hud.promptText), "Fiska med spöt (spöt stannar på bryggan)");
+                return;
+            }
+        }
+    }
+
     // 1. World pickup
     for (uint32_t i = 0; i < world.pickupCount; ++i) {
         if (world.pickups[i].collected) continue;
@@ -1620,6 +1737,271 @@ void GameState::updateFish(float dt) {
     }
 }
 
+void GameState::initAmbientFish() {
+    for (int i = 0; i < MAX_AMBIENT_FISH; ++i) {
+        AmbientFish& f = ambientFish[i];
+        f = {};
+        float cx = 0.0f, cz = 0.0f, wy = 8.4f;
+        if (i < static_cast<int>(world.dockCount) * 3 && world.dockCount > 0) {
+            const FishingDock& dk = world.docks[i / 3];
+            Vec3 lat = {-dk.waterDir.z, 0.0f, dk.waterDir.x};
+            float fwd = 7.8f + static_cast<float>(i % 3) * 2.1f;
+            float side = (static_cast<float>(i % 3) - 1.0f) * 2.6f;
+            cx = dk.pos.x + dk.waterDir.x * fwd + lat.x * side;
+            cz = dk.pos.z + dk.waterDir.z * fwd + lat.z * side;
+        } else if (i % 3 == 0) {
+            float a = static_cast<float>(i) * 1.1f;
+            cx = -178.0f + m_cosf(a) * 9.5f;
+            cz = -158.0f + m_sinf(a) * 9.0f;
+        } else if (i % 3 == 1) {
+            float a = static_cast<float>(i) * 1.3f;
+            cx = -132.0f + m_cosf(a) * 10.0f;
+            cz = 122.0f + m_sinf(a) * 9.0f;
+        } else {
+            cz = -40.0f + static_cast<float>(i) * 9.0f;
+            cx = riverCenterX(cz);
+        }
+        bool hasW = false;
+        wy = waterLevelAt(cx, cz, hasW);
+        if (!hasW) wy = riverWaterHeight(cz);
+        float bed = terrainHeight(cx, cz);
+        float depth = m_clampf((wy - bed) * 0.45f, 0.40f, 1.25f);
+        f.home = {cx, wy - depth, cz};
+        f.pos = f.home;
+        f.yaw = static_cast<float>(i) * 1.37f;
+        f.speed = 0.75f + static_cast<float>(i % 4) * 0.18f;
+        f.depthOffset = depth;
+        f.phase = static_cast<float>(i) * 0.9f;
+        f.scale = 0.85f + static_cast<float>(i % 4) * 0.18f;
+        f.species = static_cast<uint8_t>(i % 5);
+        f.hooked = false;
+    }
+}
+
+void GameState::updateAmbientFish(float dt) {
+    for (int i = 0; i < MAX_AMBIENT_FISH; ++i) {
+        AmbientFish& f = ambientFish[i];
+        f.phase += dt * (f.hooked ? 16.0f : 4.2f);
+        if (f.hooked && fishingPhase == 4) {
+            float dart = m_sinf(time * 9.5f + static_cast<float>(i)) * 0.42f;
+            f.pos = jigPos + Vec3{dart, -0.22f, m_cosf(time * 7.2f + static_cast<float>(i)) * 0.28f};
+            f.yaw = m_atan2f(jigPos.x - playerPos.x, jigPos.z - playerPos.z) + m_sinf(time * 11.0f) * 0.6f;
+            continue;
+        }
+        f.hooked = false;
+        // Chase jig when player is actively retrieving/jigging underwater!
+        if (fishingPhase == 3) {
+            float dxJ = jigPos.x - f.pos.x;
+            float dzJ = jigPos.z - f.pos.z;
+            float dj2 = dxJ * dxJ + dzJ * dzJ;
+            if (dj2 < 9.5f * 9.5f) {
+                float dj = m_sqrtf(m_maxf(dj2, 1e-4f));
+                float chaseSpd = 2.65f;
+                f.pos.x += (dxJ / dj) * chaseSpd * dt;
+                f.pos.z += (dzJ / dj) * chaseSpd * dt;
+                f.yaw = m_atan2f(dxJ, dzJ);
+                bool hasW = false;
+                float wy = waterLevelAt(f.pos.x, f.pos.z, hasW);
+                if (hasW) {
+                    float bed = terrainHeight(f.pos.x, f.pos.z);
+                    f.pos.y = m_lerp(f.pos.y, m_clampf(wy - 0.55f, bed + 0.22f, wy - 0.22f), dt * 3.0f);
+                }
+                if (dj < 0.85f && fishingTimer <= 0.0f) {
+                    fishingPhase = 4;
+                    hookedFishIdx = i;
+                    f.hooked = true;
+                    fishingTension = 0.22f;
+                    fishingTensionPeak = 0.22f;
+                    fishingTimer = 0.0f;
+                    pushAudio(AUDIO_FISH_BITE);
+                    showToast("NAPP! Veva in på Vänsterklick/RT — släpp när spänningen blir röd!", 3.2f);
+                    for (int k = 0; k < 8; ++k) {
+                        renderer.spawnParticle(jigPos + Vec3{rng.range(-0.2f, 0.2f), 0.1f, rng.range(-0.2f, 0.2f)},
+                            {rng.range(-1.8f, 1.8f), rng.range(2.2f, 4.2f), rng.range(-1.8f, 1.8f)},
+                            rng.range(0.16f, 0.30f), rng.range(0.35f, 0.72f), {0.88f, 0.96f, 1.0f}, 0.86f, 10.0f, 0.04f);
+                    }
+                }
+                continue;
+            }
+        }
+        // Calm figure-8 underwater cruise staying strictly inside water bounds
+        float rx = 2.6f, rz = 1.9f;
+        float tx = f.home.x + m_sinf(f.phase * 0.14f) * rx;
+        float tz = f.home.z + m_sinf(f.phase * 0.28f) * rz;
+        float dx = tx - f.pos.x, dz = tz - f.pos.z;
+        float d = m_sqrtf(dx * dx + dz * dz);
+        if (d > 0.05f) {
+            bool hasW = false;
+            float wy = waterLevelAt(tx, tz, hasW);
+            if (hasW) {
+                f.pos.x += (dx / d) * f.speed * dt;
+                f.pos.z += (dz / d) * f.speed * dt;
+                f.yaw = m_atan2f(dx, dz);
+                float bed = terrainHeight(f.pos.x, f.pos.z);
+                f.pos.y = m_clampf(wy - f.depthOffset, bed + 0.22f, wy - 0.25f);
+            }
+        }
+    }
+}
+
+void GameState::updateFishing(float dt, const InputState& in) {
+    if (fishingDockIdx < 0 || static_cast<uint32_t>(fishingDockIdx) >= world.dockCount) {
+        fishingPhase = 0;
+        return;
+    }
+    const FishingDock& dk = world.docks[fishingDockIdx];
+    bool reelHeld = (in.reel != 0);
+    bool reelPrev = (fishingPrevReel > 0.5f);
+    fishingPrevReel = reelHeld ? 1.0f : 0.0f;
+
+    auto rodTipWorld = [&]() -> Vec3 {
+        float s, c; m_sincosf(playerYaw, s, c);
+        return playerPos + Vec3{s * 2.4f, 1.95f - rodBend * 0.72f, c * 2.4f};
+    };
+
+    if (fishingPhase == 1) {
+        // Ready on pier — hold Left Click / RT to charge cast!
+        rodBend = m_lerp(rodBend, 0.0f, dt * 6.0f);
+        jigPos = rodTipWorld() + Vec3{0, -0.55f, 0};
+        if (reelHeld && !reelPrev) {
+            fishingPhase = 2;
+            fishingCastPower = 0.08f;
+            fishingTimer = 0.0f;
+        }
+    } else if (fishingPhase == 2) {
+        // Charging cast power smoothly back and forth
+        fishingTimer += dt;
+        fishingCastPower = 0.15f + 0.85f * (0.5f + 0.5f * m_sinf(fishingTimer * 2.4f - HALF_PI));
+        rodBend = m_lerp(rodBend, -0.25f * fishingCastPower, dt * 8.0f);
+        jigPos = rodTipWorld() + Vec3{0, -0.35f, 0};
+        if (!reelHeld) {
+            // Launch jig out into deep water along dock direction!
+            float castDist = 4.5f + fishingCastPower * 11.5f;
+            float tx = dk.pos.x + dk.waterDir.x * (5.2f + castDist);
+            float tz = dk.pos.z + dk.waterDir.z * (5.2f + castDist);
+            bool hasW = false;
+            float wy = waterLevelAt(tx, tz, hasW);
+            if (!hasW) {
+                castDist = 6.0f;
+                tx = dk.pos.x + dk.waterDir.x * (5.2f + castDist);
+                tz = dk.pos.z + dk.waterDir.z * (5.2f + castDist);
+                wy = waterLevelAt(tx, tz, hasW);
+                if (!hasW) wy = dk.pos.y - 0.08f;
+            }
+            jigStart = rodTipWorld();
+            jigTarget = {tx, wy - 0.05f, tz};
+            jigPos = jigTarget;
+            fishingDist = castDist;
+            fishingPhase = 3;
+            fishingTimer = rng.range(1.6f, 3.2f);
+            fishingReelClickTimer = 0.0f;
+            rodBend = 0.18f;
+            pushAudio(AUDIO_FISH_CAST);
+            for (int k = 0; k < 6; ++k) {
+                renderer.spawnParticle(jigTarget + Vec3{rng.range(-0.18f, 0.18f), 0.12f, rng.range(-0.18f, 0.18f)},
+                    {rng.range(-1.4f, 1.4f), rng.range(1.8f, 3.6f), rng.range(-1.4f, 1.4f)},
+                    rng.range(0.14f, 0.28f), rng.range(0.35f, 0.65f), {0.88f, 0.96f, 1.0f}, 0.85f, 10.0f, 0.04f);
+            }
+        }
+    } else if (fishingPhase == 3) {
+        // Retrieving jig through transparent water — fish chase & strike!
+        fishingTimer -= dt;
+        float bob = m_sinf(time * 3.8f) * 0.08f;
+        if (reelHeld) {
+            fishingDist -= 2.6f * dt;
+            bob = m_sinf(time * 9.5f) * 0.14f;
+            rodBend = m_lerp(rodBend, 0.34f, dt * 8.0f);
+            fishingReelClickTimer -= dt;
+            if (fishingReelClickTimer <= 0.0f) {
+                fishingReelClickTimer = 0.24f;
+                pushAudio(AUDIO_FISH_REEL);
+            }
+        } else {
+            rodBend = m_lerp(rodBend, 0.10f, dt * 6.0f);
+        }
+        float wx = dk.pos.x + dk.waterDir.x * (5.2f + m_maxf(fishingDist, 1.2f));
+        float wz = dk.pos.z + dk.waterDir.z * (5.2f + m_maxf(fishingDist, 1.2f));
+        bool hasW = false;
+        float wy = waterLevelAt(wx, wz, hasW);
+        if (!hasW) wy = dk.pos.y - 0.08f;
+        jigPos = {wx, wy - 0.10f + bob, wz};
+
+        // Fallback strike if jig sits near fish & timer completes
+        if (fishingTimer <= 0.0f && fishingDist > 2.4f) {
+            int32_t best = 0;
+            float bestD2 = 1e9f;
+            for (int i = 0; i < MAX_AMBIENT_FISH; ++i) {
+                float d2 = (ambientFish[i].pos - jigPos).lenSq();
+                if (d2 < bestD2) { bestD2 = d2; best = i; }
+            }
+            if (bestD2 < 24.0f * 24.0f) {
+                fishingPhase = 4;
+                hookedFishIdx = best;
+                ambientFish[best].hooked = true;
+                fishingTension = 0.24f;
+                fishingTensionPeak = 0.24f;
+                pushAudio(AUDIO_FISH_BITE);
+                showToast("NAPP! Veva in på Vänsterklick/RT — släpp när spänningen blir röd!", 3.2f);
+            } else {
+                fishingTimer = 1.4f;
+            }
+        }
+        if (fishingDist < 1.8f && fishingPhase == 3) {
+            fishingPhase = 1;
+            fishingDist = 0.0f;
+            showToast("Jiggen är inne. Håll Vänsterklick/RT för nytt kast!", 2.4f);
+        }
+    } else if (fishingPhase == 4) {
+        // Fight the hooked fish with Ultimate Fishing Simulator-style tension management!
+        float fishPull = 0.65f + 0.35f * (m_sinf(time * 3.1f) * 0.5f + 0.5f);
+        if (reelHeld) {
+            fishingDist -= 2.2f * dt;
+            fishingTension += (0.55f + fishPull * 0.18f) * dt;
+            fishingReelClickTimer -= dt;
+            if (fishingReelClickTimer <= 0.0f) {
+                fishingReelClickTimer = 0.16f;
+                pushAudio(AUDIO_FISH_REEL);
+            }
+        } else {
+            fishingTension -= 0.75f * dt;
+            fishingDist += 0.75f * dt * fishPull;
+        }
+        fishingTension = m_clampf(fishingTension, 0.0f, 1.0f);
+        fishingTensionPeak = m_maxf(fishingTensionPeak, fishingTension);
+        rodBend = m_lerp(rodBend, 0.35f + fishingTension * 0.85f, dt * 10.0f);
+
+        float wx = dk.pos.x + dk.waterDir.x * (5.2f + m_maxf(fishingDist, 1.0f));
+        float wz = dk.pos.z + dk.waterDir.z * (5.2f + m_maxf(fishingDist, 1.0f));
+        float sideFight = m_sinf(time * 4.5f) * (0.45f + fishingTension * 0.65f);
+        Vec3 lat = {-dk.waterDir.z, 0.0f, dk.waterDir.x};
+        bool hasW = false;
+        float wy = waterLevelAt(wx, wz, hasW);
+        if (!hasW) wy = dk.pos.y - 0.08f;
+        jigPos = {wx + lat.x * sideFight, wy - 0.06f + m_sinf(time * 12.0f) * 0.12f, wz + lat.z * sideFight};
+
+        if (fishingTension >= 1.0f) {
+            if (hookedFishIdx >= 0 && hookedFishIdx < MAX_AMBIENT_FISH) ambientFish[hookedFishIdx].hooked = false;
+            hookedFishIdx = -1;
+            fishingPhase = 1;
+            fishingTension = 0.0f;
+            fishingDist = 0.0f;
+            rodBend = 0.0f;
+            showToast("Linan gick av! Släpp knappen ibland när fisken rycker.", 3.4f);
+        } else if (fishingDist <= 1.65f) {
+            ColorId fc = (hookedFishIdx >= 0 && (ambientFish[hookedFishIdx].species == 2)) ? COL_GOLD : COL_SILVER;
+            addItem(ITEM_FISH, fc, 1u);
+            if (hookedFishIdx >= 0 && hookedFishIdx < MAX_AMBIENT_FISH) ambientFish[hookedFishIdx].hooked = false;
+            hookedFishIdx = -1;
+            fishingPhase = 1;
+            fishingTension = 0.0f;
+            fishingDist = 0.0f;
+            rodBend = 0.0f;
+            pushAudio(AUDIO_FISH_CATCH);
+            showToast("Fångade en glittrande fisk! (Lades i ryggsäcken)", 3.6f);
+        }
+    }
+}
+
 void GameState::update(float dt, const InputState& in) {
     dt = m_clampf(dt, 0.0001f, 0.05f);
     audioQueueCount = 0;
@@ -1639,6 +2021,7 @@ void GameState::update(float dt, const InputState& in) {
         updateAnimals(dt);
         updateNpcs(dt);
         updateFish(dt);
+        updateAmbientFish(dt);
         updateCape(dt);
         rebuildCapeMesh();
         renderer.updateParticles(dt, world);
@@ -1652,6 +2035,7 @@ void GameState::update(float dt, const InputState& in) {
         updateAnimals(dt);
         updateNpcs(dt);
         updateFish(dt);
+        updateAmbientFish(dt);
         updateCape(dt);
         rebuildCapeMesh();
         renderer.updateParticles(dt, world);
@@ -1660,12 +2044,29 @@ void GameState::update(float dt, const InputState& in) {
         updateAnimals(dt);
         updateNpcs(dt);
         updateFish(dt);
+        updateAmbientFish(dt);
         updateTreesAndChests(dt);
         updateDiscoveries(dt);
         updateContextPrompt();
         updateCape(dt);
         rebuildCapeMesh();
         renderer.updateParticles(dt, world);
+    }
+
+    // Update volcano proximity darkness & progressive Everest snowstorm (BOTH realms!)
+    volcanoGlow = 0.0f;
+    if (world.volcanoPos.y > 0.0f) {
+        float dv = (playerPos - world.volcanoPos).lenXZ();
+        volcanoGlow = (1.0f - m_smoothstep(42.0f, 145.0f, dv)) * (1.0f - caveFactor * 0.85f);
+    }
+    snowStorm = 0.0f;
+    if (world.everestSummit.y > 0.0f) {
+        float dxE = playerPos.x - twinPeakEverestCenterX();
+        float dzE = playerPos.z - 4.0f;
+        float distEvXZ = m_sqrtf(dxE * dxE + dzE * dzE);
+        float evProx = 1.0f - m_smoothstep(38.0f, 108.0f, distEvXZ);
+        float evAlt = m_smoothstep(40.0f, 102.0f, playerPos.y);
+        snowStorm = evProx * evAlt * (1.0f - caveFactor);
     }
 
     // Update HUD snapshot
@@ -1693,6 +2094,12 @@ void GameState::update(float dt, const InputState& in) {
     hud.gliding = gliding ? 1u : 0u;
     hud.currentRealm = activeRealm;
     hud.inCave = (caveFactor > 0.35f) ? 1u : 0u;
+    hud.fishingPhase = fishingPhase;
+    hud.fishingTension = fishingTension;
+    hud.fishingDist = fishingDist;
+    hud.fishingCastPower = fishingCastPower;
+    hud.snowStorm = snowStorm;
+    hud.volcanoGlow = volcanoGlow;
 
     prevInput = in;
 }
@@ -2121,8 +2528,18 @@ void GameState::submitWorldVisuals() {
             case BLD_CAVE_TUNNEL:   mid = MESH_CAVE_TUNNEL; break;
             case BLD_TROLL_COTTAGE: mid = MESH_TROLL_COTTAGE; break;
             case BLD_GLACIER_SPIRE: mid = MESH_GLACIER_SPIRE; break;
+            case BLD_FISHING_DOCK:  mid = MESH_FISHING_DOCK; break;
         }
         renderer.submitInstance(mid, trs(b.pos, b.yaw, b.scale), tint);
+    }
+
+    // Resting non-collectible fishing rods perched on each dock (hidden on active dock while player holds it)
+    for (uint32_t d = 0; d < world.dockCount; ++d) {
+        if (fishingPhase > 0 && static_cast<int32_t>(d) == fishingDockIdx) continue;
+        const FishingDock& dk = world.docks[d];
+        float rYaw = m_atan2f(dk.waterDir.x, dk.waterDir.z);
+        Mat4 rm = Mat4::translate(dk.rodPos + Vec3{0.0f, 0.42f, 0.0f}) * Mat4::rotateY(rYaw + 0.35f) * Mat4::rotateX(0.32f);
+        renderer.submitInstance(MESH_FISHING_ROD, rm);
     }
 
     // Craggy Random Rocks (5 archetypes + pitch/roll variation!)
@@ -2142,7 +2559,11 @@ void GameState::submitWorldVisuals() {
         if (t.state == 2) {
             renderer.submitInstance(MESH_STUMP, trs(t.pos, t.yaw, t.scale));
         } else {
-            uint16_t mid = (t.kind == TREE_PINE) ? MESH_TREE_PINE : (t.kind == TREE_HERO_OAK ? MESH_TREE_HERO_OAK : MESH_TREE_OAK);
+            uint16_t mid = MESH_TREE_OAK;
+            if (t.kind == TREE_PINE) mid = MESH_TREE_PINE;
+            else if (t.kind == TREE_HERO_OAK) mid = MESH_TREE_HERO_OAK;
+            else if (t.kind == TREE_BIRCH) mid = MESH_TREE_BIRCH;
+            else if (t.kind == TREE_ANCIENT_PINE) mid = MESH_TREE_ANCIENT_PINE;
             Mat4 m = Mat4::translate(t.pos) * Mat4::rotateY(t.yaw);
             if (t.state == 1) {
                 m = m * Mat4::rotateZ(t.fallAngle);
@@ -2216,7 +2637,23 @@ void GameState::submitWorldVisuals() {
         renderer.submitInstance(MESH_KNIGHT_SHIN, kRShin);
         renderer.submitInstance(MESH_KNIGHT_CAPE, Mat4::identity());
 
-        if (gliding) {
+        if (fishingPhase > 0) {
+            float sY, cY; m_sincosf(playerYaw, sY, cY);
+            Vec3 grip = playerPos + Vec3{sY * 0.42f + cY * 0.22f, 1.32f, cY * 0.42f - sY * 0.22f};
+            Mat4 rodM = Mat4::translate(grip) * Mat4::rotateY(playerYaw) * Mat4::rotateX(-0.32f + rodBend * 0.38f);
+            renderer.submitInstance(MESH_FISHING_ROD, rodM);
+            Vec3 tip = rodM.transformPoint({0.0f, 0.36f, 2.86f});
+            Vec3 lDiff = jigPos - tip;
+            float lLen = lDiff.len();
+            if (lLen > 0.05f) {
+                float lYaw = m_atan2f(lDiff.x, lDiff.z);
+                float hDist = m_sqrtf(lDiff.x * lDiff.x + lDiff.z * lDiff.z);
+                float lPitch = -m_atan2f(lDiff.y, hDist);
+                Mat4 lineM = Mat4::translate(tip) * Mat4::rotateY(lYaw) * Mat4::rotateX(lPitch) * Mat4::scale(1.0f, 1.0f, lLen);
+                renderer.submitInstance(MESH_FISHING_LINE, lineM, {1, 1, 1}, 0.0f, false);
+            }
+            renderer.submitInstance(MESH_FISHING_JIG, Mat4::translate(jigPos) * Mat4::scale(1.25f), {1, 1, 1}, 0.35f, false);
+        } else if (gliding) {
             Mat4 gm = kTorso * Mat4::translate(0.0f, 1.98f, -0.05f) * Mat4::rotateX(-0.08f) * Mat4::rotateZ(turnLean * 0.25f);
             renderer.submitInstance(MESH_GLIDER, gm);
         } else if (equippedTool != TOOL_NONE) {
@@ -2225,6 +2662,28 @@ void GameState::submitWorldVisuals() {
             else if (equippedTool == TOOL_AXE) renderer.submitInstance(MESH_TOOL_AXE, hand);
             else if (equippedTool == TOOL_MUG) renderer.submitInstance(mugFilled ? MESH_TOOL_MUG_WATER : MESH_TOOL_MUG_EMPTY, hand);
         }
+    }
+
+    // Swaying submerged seabed seaweed visible through crystal-clear refracted water!
+    for (uint32_t s = 0; s < world.seaweedCount; ++s) {
+        const Seaweed& sw = world.seaweeds[s];
+        if ((sw.pos - renderer.camPos).lenSq() > 120.0f * 120.0f) continue;
+        Vec3 swTint = isRealm1 ? Vec3{1.10f, 0.92f, 0.56f} : Vec3{0.82f, 1.12f, 0.88f};
+        renderer.submitInstance(MESH_SEAWEED, trs(sw.pos, sw.yaw, sw.scale), swTint, 0.0f, false);
+    }
+
+    // Underwater cruising ambient fish (chase jig during fishing!)
+    for (int i = 0; i < MAX_AMBIENT_FISH; ++i) {
+        const AmbientFish& f = ambientFish[i];
+        if ((f.pos - renderer.camPos).lenSq() > 110.0f * 110.0f) continue;
+        float wag = m_sinf(f.phase * 2.4f) * (f.hooked ? 0.34f : 0.14f);
+        Vec3 fTint = (f.species == 0) ? Vec3{0.84f, 0.94f, 0.88f}
+                   : (f.species == 1) ? Vec3{0.72f, 0.86f, 0.62f}
+                   : (f.species == 2) ? Vec3{1.28f, 1.02f, 0.44f}
+                   : (f.species == 3) ? Vec3{1.14f, 0.78f, 0.66f}
+                                      : Vec3{0.82f, 0.90f, 1.04f};
+        Mat4 fm = Mat4::translate(f.pos) * Mat4::rotateY(f.yaw + wag) * Mat4::scale(f.scale);
+        renderer.submitInstance(MESH_FISH, fm, fTint, f.hooked ? 0.25f : 0.0f, false);
     }
 
     // Wildlife (BotW Horses, Realistic Wolves/Bears/Frogs/Butterflies)
@@ -2297,13 +2756,21 @@ void GameState::submitWorldVisuals() {
             Vec3 t = wolfTint(a.variant);
             Mat4 bodyM = root * Mat4::translate(0, bob, 0) * Mat4::rotateX(pitch) * Mat4::rotateZ(mLean) * Mat4::scale(1.0f, aBreath, 1.0f);
             renderer.submitInstance(MESH_WOLF_BODY, bodyM, t);
+            float tailWag = m_sinf(time * (a.tamed ? 6.5f : 2.6f) + static_cast<float>(i) * 1.4f) * (a.tamed ? 0.36f : 0.16f);
+            renderer.submitInstance(MESH_WOLF_TAIL, bodyM * Mat4::translate(0.0f, 0.87f, -0.58f) * Mat4::rotateY(tailWag) * Mat4::rotateX(a.moving ? 0.20f : 0.0f), t);
             float headYaw = a.mounted ? (-turnLean * 0.8f) : (a.moving ? 0.0f : m_sinf(time * 0.8f + static_cast<float>(i) * 1.7f) * 0.18f);
             float headPitch = bucking ? (-0.20f + m_sinf(buckPhase) * 0.20f) : (a.moving ? 0.12f : m_sinf(time * 1.1f + static_cast<float>(i)) * 0.08f);
             renderer.submitInstance(MESH_WOLF_HEAD, bodyM * Mat4::translate(0.0f, 1.00f, 0.68f) * Mat4::rotateY(headYaw) * Mat4::rotateX(headPitch), t);
-            renderer.submitInstance(MESH_WOLF_LEG, bodyM * Mat4::translate(-0.18f, 0.66f,  0.42f) * Mat4::rotateX(fl), t);
-            renderer.submitInstance(MESH_WOLF_LEG, bodyM * Mat4::translate( 0.18f, 0.66f,  0.42f) * Mat4::rotateX(fr), t);
-            renderer.submitInstance(MESH_WOLF_LEG, bodyM * Mat4::translate(-0.18f, 0.66f, -0.42f) * Mat4::rotateX(hl), t);
-            renderer.submitInstance(MESH_WOLF_LEG, bodyM * Mat4::translate( 0.18f, 0.66f, -0.42f) * Mat4::rotateX(hr), t);
+            auto emitWolfLeg = [&](float lx, float lz, float swing, float kneeSign) {
+                Mat4 uM = bodyM * Mat4::translate(lx, 0.66f, lz) * Mat4::rotateX(swing);
+                float bend = a.moving ? m_maxf(0.0f, -swing * kneeSign) * 0.72f : 0.06f;
+                renderer.submitInstance(MESH_WOLF_LEG, uM, t);
+                renderer.submitInstance(MESH_WOLF_LOWER_LEG, uM * Mat4::translate(0.0f, -0.32f, -0.01f) * Mat4::rotateX(kneeSign * bend), t);
+            };
+            emitWolfLeg(-0.18f,  0.42f, fl,  1.0f);
+            emitWolfLeg( 0.18f,  0.42f, fr,  1.0f);
+            emitWolfLeg(-0.18f, -0.42f, hl, -1.0f);
+            emitWolfLeg( 0.18f, -0.42f, hr, -1.0f);
         } else if (a.kind == ANIMAL_BEAR) {
             // Real bears lumber in a heavy ambling pace (same-side legs together) with rolling shoulder/hip sway!
             bool canter = (a.moving && a.speed > 6.0f);
@@ -2320,13 +2787,20 @@ void GameState::submitWorldVisuals() {
             float headYaw = a.mounted ? (-turnLean * 0.7f) : (a.moving ? (-m_sinf(p) * 0.08f) : m_sinf(time * 0.65f + static_cast<float>(i) * 1.3f) * 0.22f);
             float headPitch = bucking ? (-0.22f + m_sinf(buckPhase) * 0.18f) : (a.moving ? 0.10f : m_sinf(time * 0.9f + static_cast<float>(i)) * 0.06f);
             renderer.submitInstance(MESH_BEAR_HEAD, bodyM * Mat4::translate(0.0f, 1.30f, 0.90f) * Mat4::rotateY(headYaw) * Mat4::rotateX(headPitch), t);
-            renderer.submitInstance(MESH_BEAR_LEG, bodyM * Mat4::translate(-0.42f, 0.78f,  0.56f) * Mat4::rotateX(fl), t);
-            renderer.submitInstance(MESH_BEAR_LEG, bodyM * Mat4::translate( 0.42f, 0.78f,  0.56f) * Mat4::rotateX(fr), t);
-            renderer.submitInstance(MESH_BEAR_LEG, bodyM * Mat4::translate(-0.42f, 0.78f, -0.56f) * Mat4::rotateX(hl), t);
-            renderer.submitInstance(MESH_BEAR_LEG, bodyM * Mat4::translate( 0.42f, 0.78f, -0.56f) * Mat4::rotateX(hr), t);
+            auto emitBearLeg = [&](float lx, float lz, float swing, float kneeSign) {
+                Mat4 uM = bodyM * Mat4::translate(lx, 0.78f, lz) * Mat4::rotateX(swing);
+                float bend = a.moving ? m_maxf(0.0f, -swing * kneeSign) * 0.55f : 0.04f;
+                renderer.submitInstance(MESH_BEAR_LEG, uM, t);
+                renderer.submitInstance(MESH_BEAR_LOWER_LEG, uM * Mat4::translate(0.0f, -0.40f, 0.0f) * Mat4::rotateX(kneeSign * bend), t);
+            };
+            emitBearLeg(-0.42f,  0.56f, fl,  1.0f);
+            emitBearLeg( 0.42f,  0.56f, fr,  1.0f);
+            emitBearLeg(-0.42f, -0.56f, hl, -1.0f);
+            emitBearLeg( 0.42f, -0.56f, hr, -1.0f);
         } else if (a.kind == ANIMAL_FROG) {
             Vec3 ft = (a.variant == 0) ? Vec3{1,1,1} : (a.variant == 1 ? Vec3{0.82f, 1.15f, 0.72f} : Vec3{1.15f, 1.05f, 0.65f});
             Mat4 fM = root;
+            float kick = m_clampf(a.hopHeight * 2.2f, 0.0f, 1.0f);
             if (a.hopHeight >= 0.01f) {
                 float leapPitch = -m_cosf(a.animPhase) * 0.58f;
                 fM = fM * Mat4::rotateX(leapPitch) * Mat4::scale(0.90f, 0.88f, 1.24f);
@@ -2337,6 +2811,11 @@ void GameState::submitWorldVisuals() {
                 fM = fM * Mat4::scale(crouchXZ * throat, crouch, crouchXZ);
             }
             renderer.submitInstance(MESH_FROG, fM, ft, 0.0f, false);
+            // Articulated kicking hind legs extend backward during frog leaps (positive determinant — no backface culling!)
+            Mat4 legR = fM * Mat4::translate( 0.17f, 0.14f, -0.06f) * Mat4::rotateY( 0.28f) * Mat4::rotateX(kick * 1.15f) * Mat4::scale(1.0f, 1.0f, 1.0f + kick * 0.35f);
+            Mat4 legL = fM * Mat4::translate(-0.17f, 0.14f, -0.06f) * Mat4::rotateY(-0.28f) * Mat4::rotateX(kick * 1.15f) * Mat4::scale(1.0f, 1.0f, 1.0f + kick * 0.35f);
+            renderer.submitInstance(MESH_FROG_LEG, legR, ft, 0.0f, false);
+            renderer.submitInstance(MESH_FROG_LEG, legL, ft, 0.0f, false);
         } else if (a.kind == ANIMAL_BUTTERFLY) {
             bool fluttering = (a.moving != 0);
             float flap = fluttering ? (0.15f + m_sinf(a.animPhase) * 0.95f) : 0.52f;
@@ -2365,13 +2844,14 @@ void GameState::submitWorldVisuals() {
     }
 
     // Friendly NPCs (Gnomes, Humans, Trolls & Peaceful ~3.9m WoW-style Mountain Giants!)
+    // Right arm attached on local +X: POSITIVE rotateZ (+2.42..+2.45 rad) raises it UP & OUTWARD away from head!
     for (uint32_t i = 0; i < world.npcCount; ++i) {
         const Npc& n = world.npcs[i];
         if (n.kind == NPC_GIANT) {
             float stride = m_sinf(n.walkPhase) * 0.34f * (1.0f - n.waveAmount * 0.8f);
             float gBob = m_fabsf(m_sinf(n.walkPhase)) * 0.12f * (1.0f - n.waveAmount * 0.8f);
-            float armLift = m_lerp(0.10f - stride * 0.8f, -2.45f, n.waveAmount);
-            float armWave = m_sinf(n.wavePhase) * 0.34f * n.waveAmount;
+            float armLift = m_lerp(0.10f - stride * 0.8f, 2.45f, n.waveAmount);
+            float armWave = m_sinf(n.wavePhase) * 0.28f * n.waveAmount;
             Vec3 tint = (n.variant == 0) ? Vec3{0.92f, 0.98f, 1.06f}
                       : (n.variant == 2) ? Vec3{1.14f, 0.78f, 0.58f}
                                          : Vec3{1.0f, 0.96f, 0.90f};
@@ -2388,13 +2868,13 @@ void GameState::submitWorldVisuals() {
         float idleSway = (1.0f - n.waveAmount) * m_sinf(time * 1.1f + static_cast<float>(i) * 2.1f) * 0.06f;
         float waveBounce = m_fabsf(m_sinf(n.wavePhase)) * 0.07f * n.waveAmount;
         Mat4 root = Mat4::translate(n.pos + Vec3{0.0f, idleBob + waveBounce, 0.0f}) * Mat4::rotateY(n.yaw) * Mat4::rotateZ(idleSway);
-        float armLift = m_lerp(0.15f, -2.55f, n.waveAmount);
-        float armWave = m_sinf(n.wavePhase) * 0.42f * n.waveAmount;
+        float armLift = m_lerp(0.12f, 2.42f, n.waveAmount);
+        float armWave = m_sinf(n.wavePhase) * 0.28f * n.waveAmount;
 
         if (n.kind == NPC_GNOME) {
             Vec3 tint = (n.variant == 1) ? Vec3{0.82f, 1.0f, 1.25f} : Vec3{1, 1, 1};
             renderer.submitInstance(MESH_GNOME_BODY, root, tint);
-            renderer.submitInstance(MESH_NPC_ARM, root * Mat4::translate(0.28f, 0.56f, 0) * Mat4::rotateZ(armLift * 0.8f + armWave) * Mat4::scale(0.85f));
+            renderer.submitInstance(MESH_NPC_ARM, root * Mat4::translate(0.28f, 0.56f, 0) * Mat4::rotateZ(armLift + armWave) * Mat4::scale(0.85f));
             renderer.submitInstance(MESH_NPC_ARM, root * Mat4::translate(-0.28f, 0.56f, 0) * Mat4::scale(0.85f));
         } else if (n.kind == NPC_HUMAN) {
             Vec3 tint = (n.variant == 1) ? Vec3{1.15f, 0.94f, 0.82f} : (n.variant == 2 ? Vec3{0.85f, 1.05f, 1.15f} : Vec3{1,1,1});
@@ -2430,6 +2910,15 @@ void GameState::buildRenderFrame(float aspect) {
         camTarget = playerPos + lerp(Vec3{-0.4f, 0.85f, 0.0f}, Vec3{0.0f, 2.2f, 0.0f}, t);
         smoothCamY = playerPos.y;
         smoothCamDist = camDist;
+    } else if (fishingPhase > 0 && fishingDockIdx >= 0 && static_cast<uint32_t>(fishingDockIdx) < world.dockCount) {
+        // Elevated Ultimate Fishing Simulator-style view angled cleanly down into the clear water, seaweed & fish!
+        const FishingDock& dk = world.docks[fishingDockIdx];
+        Vec3 lat = {-dk.waterDir.z, 0.0f, dk.waterDir.x};
+        camPos = playerPos - dk.waterDir * 4.6f + lat * 2.2f + Vec3{0.0f, 5.4f, 0.0f};
+        Vec3 lookWater = (fishingPhase >= 3) ? jigPos : (playerPos + dk.waterDir * 7.5f + Vec3{0.0f, -0.4f, 0.0f});
+        camTarget = lerp(playerPos + dk.waterDir * 4.8f + Vec3{0.0f, 0.2f, 0.0f}, lookWater, 0.55f);
+        smoothCamY = playerPos.y;
+        smoothCamDist = camDist;
     } else {
         float sy, cy; m_sincosf(camYaw, sy, cy);
         float sp, cp; m_sincosf(camPitch, sp, cp);
@@ -2456,13 +2945,64 @@ void GameState::buildRenderFrame(float aspect) {
 
     float realmDip = (realmFadeTimer > 0.0f) ? (1.0f - m_smoothstep(0.0f, 0.90f, realmFadeTimer) * 0.92f) : 1.0f;
     float realmBlend = (activeRealm == 1u) ? 1.0f : 0.0f;
-    float volcanoGlow = 0.0f;
-    if (activeRealm == 0u && world.volcanoPos.y > 0.0f) {
+
+    // Keep volcanoGlow & snowStorm synchronized with current playerPos/realm even if buildRenderFrame is called directly
+    volcanoGlow = 0.0f;
+    if (world.volcanoPos.y > 0.0f) {
         float dv = (playerPos - world.volcanoPos).lenXZ();
-        volcanoGlow = (1.0f - m_smoothstep(48.0f, 195.0f, dv)) * (1.0f - caveFactor * 0.85f);
+        volcanoGlow = (1.0f - m_smoothstep(42.0f, 145.0f, dv)) * (1.0f - caveFactor * 0.85f);
+    }
+    snowStorm = 0.0f;
+    if (world.everestSummit.y > 0.0f) {
+        float dxE = playerPos.x - twinPeakEverestCenterX();
+        float dzE = playerPos.z - 4.0f;
+        float distEvXZ = m_sqrtf(dxE * dxE + dzE * dzE);
+        float evProx = 1.0f - m_smoothstep(38.0f, 108.0f, distEvXZ);
+        float evAlt = m_smoothstep(40.0f, 102.0f, playerPos.y);
+        snowStorm = evProx * evAlt * (1.0f - caveFactor);
     }
 
-    renderer.beginFrame(camPos, camTarget, playerPos, aspect, time, qualityLevel, m_minf(fade, realmDip), realmBlend, caveFactor, volcanoGlow);
+    // Collect up to 8 closest warm flickering golden-amber point lights (lanterns, cottages, volcano caldera)
+    struct CandLight { float d2; Vec3 pos; float radius; };
+    constexpr int kMaxLights = static_cast<int>(Renderer::MAX_POINT_LIGHTS);
+    CandLight cands[Renderer::MAX_POINT_LIGHTS]{};
+    int lCount = 0;
+    auto pushCand = [&](const Vec3& lp, float rad) {
+        float d2 = (lp - playerPos).lenSq();
+        if (d2 > 140.0f * 140.0f) return;
+        if (lCount < kMaxLights) {
+            cands[lCount++] = {d2, lp, rad};
+        } else {
+            int worst = 0;
+            for (int k = 1; k < kMaxLights; ++k) if (cands[k].d2 > cands[worst].d2) worst = k;
+            if (d2 < cands[worst].d2) cands[worst] = {d2, lp, rad};
+        }
+    };
+    for (uint32_t b = 0; b < world.buildingCount; ++b) {
+        const Building& bld = world.buildings[b];
+        if (bld.kind == BLD_LANTERN_POST) pushCand(bld.pos + Vec3{0.0f, 2.9f, 0.0f}, 16.0f);
+        else if (bld.kind == BLD_COTTAGE || bld.kind == BLD_MILL_CABIN || bld.kind == BLD_TROLL_COTTAGE) {
+            pushCand(bld.pos + Vec3{0.0f, 2.2f, 0.0f}, 20.0f);
+        }
+    }
+    if (world.volcanoPos.y > 0.0f && volcanoGlow > 0.05f) {
+        pushCand(world.volcanoPos + Vec3{0.0f, 4.0f, 0.0f}, 42.0f);
+    }
+    renderer.pointLightCount = static_cast<uint32_t>(lCount);
+    for (int k = 0; k < lCount; ++k) {
+        renderer.pointLights[k * 4 + 0] = cands[k].pos.x;
+        renderer.pointLights[k * 4 + 1] = cands[k].pos.y;
+        renderer.pointLights[k * 4 + 2] = cands[k].pos.z;
+        renderer.pointLights[k * 4 + 3] = cands[k].radius;
+    }
+
+    // Update interactive water ripple bobber/jig position
+    renderer.waterBobber[0] = jigPos.x;
+    renderer.waterBobber[1] = jigPos.y;
+    renderer.waterBobber[2] = jigPos.z;
+    renderer.waterBobber[3] = (fishingPhase == 4) ? 1.0f : (fishingPhase == 3 ? 0.55f : 0.0f);
+
+    renderer.beginFrame(camPos, camTarget, playerPos, aspect, time, qualityLevel, m_minf(fade, realmDip), realmBlend, caveFactor, volcanoGlow, snowStorm);
     renderer.cullTerrain(meshes);
     submitWorldVisuals();
     renderer.finalizeBatches();

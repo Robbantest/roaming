@@ -311,13 +311,19 @@ export class InputManager {
     if (sprint || jump || mount) this.sneakToggled = false;
     const sneak = this.sneakToggled ? 1 : 0;
 
+    let reel = this.mouseButtons.has(0) ? 1 : 0;
+    if (pad) {
+      const rt = pad.buttons[7];
+      if (rt && (rt.pressed || rt.value > 0.25)) reel = 1;
+    }
+
     const out = {
       moveX: Math.max(-1, Math.min(1, moveX)),
       moveZ: Math.max(-1, Math.min(1, moveZ)),
       lookDX: this.lookDX,
       lookDY: this.lookDY,
       zoomDelta: this.zoomDelta,
-      jump, sprint, interact, useTool, mount, cycleTool, sneak, whistle, soothe
+      jump, sprint, interact, useTool, mount, cycleTool, sneak, whistle, soothe, reel
     };
     this.lookDX = 0;
     this.lookDY = 0;

@@ -134,11 +134,12 @@ GAME_EXPORT uint32_t game_equip_tool(uint32_t toolId) {
     return g_game().equipTool(static_cast<ra::ToolId>(toolId)) ? 1u : 0u;
 }
 
-GAME_EXPORT void game_set_extra_input(uint32_t sneak, uint32_t whistle, uint32_t soothe) {
+GAME_EXPORT void game_set_extra_input(uint32_t sneak, uint32_t whistle, uint32_t soothe, uint32_t reel) {
     ra::InputState& in = g_input();
     in.sneak = sneak ? 1 : 0;
     in.whistle = whistle ? 1 : 0;
     in.soothe = soothe ? 1 : 0;
+    in.reel = reel ? 1 : 0;
 }
 
 GAME_EXPORT uint32_t game_whistle() {
@@ -177,6 +178,9 @@ GAME_EXPORT uint32_t get_world_mesh_version() { return g_game().worldMeshVersion
 GAME_EXPORT uint32_t get_dynamic_cape_mesh_id() { return ra::MESH_KNIGHT_CAPE; }
 
 GAME_EXPORT const void* get_uniforms_ptr() { return &g_game().renderer.uniforms; }
+GAME_EXPORT const float* get_point_lights_ptr() { return g_game().renderer.pointLights; }
+GAME_EXPORT uint32_t get_point_light_count() { return g_game().renderer.pointLightCount; }
+GAME_EXPORT const float* get_bobber_ptr() { return g_game().renderer.waterBobber; }
 GAME_EXPORT const uint32_t* get_terrain_draws_ptr() { return g_game().renderer.terrainDraws; }
 GAME_EXPORT uint32_t get_terrain_draw_count() { return g_game().renderer.terrainDrawCount; }
 

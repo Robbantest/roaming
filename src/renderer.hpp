@@ -27,7 +27,7 @@ struct FrameUniforms {
     float realmBlend;   // 0=Gröna dalen, 1=Glöddalen
     float caveFactor;   // 0=outside, 1=deep cave
     float volcanoGlow;  // 0=far, 1=right beside volcano
-    float pad1;
+    float snowStorm;    // 0=calm, 1=howling summit blizzard
 };
 static_assert(sizeof(FrameUniforms) == 320, "FrameUniforms must be 320 bytes");
 
@@ -65,7 +65,12 @@ struct ActiveParticle {
 };
 
 struct Renderer {
+    static constexpr uint32_t MAX_POINT_LIGHTS = 8;
+
     FrameUniforms uniforms{};
+    float pointLights[MAX_POINT_LIGHTS * 4]{}; // xyz=world pos, w=radius
+    uint32_t pointLightCount = 0;
+    float waterBobber[4]{}; // xyz=jig/ripple pos, w=ripple strength
 
     uint32_t terrainDraws[MAX_TERRAIN_DRAWS];
     uint32_t terrainDrawCount = 0;
@@ -113,7 +118,7 @@ struct Renderer {
     Rng particleRng;
 
     void init(Arena& arena);
-    void beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_, float realmBlend_ = 0.0f, float caveFactor_ = 0.0f, float volcanoGlow_ = 0.0f);
+    void beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec3& playerPos_, float aspect_, float time_, float quality_, float wakeFade_, float realmBlend_ = 0.0f, float caveFactor_ = 0.0f, float volcanoGlow_ = 0.0f, float snowStorm_ = 0.0f);
     void submitInstance(uint16_t meshId, const Mat4& model, const Vec3& tint = {1, 1, 1}, float shimmer = 0.0f, bool castShadow = true);
     void cullTerrain(const MeshLibrary& lib);
     void finalizeBatches();

@@ -7,7 +7,7 @@ const COLOR_HEX = {
   5: '#eab308', 6: '#06b6d4', 7: '#ec4899', 8: '#92400e', 9: '#cbd5e1'
 };
 const ITEM_ICON = {
-  1: '💎', 2: '🌲', 3: '💍', 4: '✨', 5: '⚔️', 6: '🪓', 7: '🍺', 8: '🪂'
+  1: '💎', 2: '🌲', 3: '💍', 4: '✨', 5: '⚔️', 6: '🪓', 7: '🍺', 8: '🪂', 9: '🐟'
 };
 
 const $ = (id) => document.getElementById(id);
@@ -349,7 +349,7 @@ async function boot() {
 
   const updateHudFromWasm = () => {
     const ptr = wasm.get_hud_ptr();
-    const dv = new DataView(wasm.memory.buffer, ptr, 364);
+    const dv = new DataView(wasm.memory.buffer, ptr, 388);
     const bytes = new Uint8Array(wasm.memory.buffer);
     mode = dv.getUint32(0, true);
     const eqTool = dv.getUint32(4, true);
@@ -383,6 +383,14 @@ async function boot() {
     const gliding = !!dv.getUint32(352, true);
     const currentRealm = dv.getUint32(356, true);
     const inCave = !!dv.getUint32(360, true);
+    const fishingPhase = dv.getUint32(364, true);
+    const fishingTension = dv.getFloat32(368, true);
+    const fishingDist = dv.getFloat32(372, true);
+    const fishingCastPower = dv.getFloat32(376, true);
+    const snowStorm = dv.getFloat32(380, true);
+    const volcanoGlow = dv.getFloat32(384, true);
+
+    sound.setAtmosphere(snowStorm, volcanoGlow);
 
     const promptText = readFixedCStr(bytes, ptr + 112, 96);
     const toastText = readFixedCStr(bytes, ptr + 208, 112);
@@ -441,6 +449,41 @@ async function boot() {
     }
     $('whistle-hint').classList.toggle('hidden', !hasTamedMount || mounted);
 
+    // Fishing dock mini-game HUD
+    const fHud = $('fishing-hud');
+    if (fHud) {
+      fHud.classList.toggle('hidden', fishingPhase === 0 || bagOpen || modalOpen);
+      if (fishingPhase > 0) {
+        const fill = $('fish-bar-fill');
+        const label = $('fish-bar-label');
+        const distEl = $('fish-dist');
+        const title = $('fish-phase-text');
+        fill.classList.remove('warn');
+        if (fishingPhase === 1) {
+          title.textContent = 'Håll Vänsterklick / RT för att kasta';
+          label.textContent = 'Redo';
+          fill.style.width = '0%';
+          distEl.textContent = '';
+        } else if (fishingPhase === 2) {
+          title.textContent = 'Släpp för att kasta jiggen!';
+          label.textContent = 'Kraft';
+          fill.style.width = `${Math.round(Math.max(0, Math.min(1, fishingCastPower)) * 100)}%`;
+          distEl.textContent = '';
+        } else if (fishingPhase === 3) {
+          title.textContent = 'Veva in jiggen (Vänsterklick / RT) — se fiskarna under ytan!';
+          label.textContent = 'Lina';
+          fill.style.width = `${Math.round(Math.max(0, Math.min(1, fishingDist / 16)) * 100)}%`;
+          distEl.textContent = `${fishingDist.toFixed(1)} m`;
+        } else if (fishingPhase === 4) {
+          title.textContent = 'NAPP! Veva in — släpp när linspänningen blir röd!';
+          label.textContent = 'Spänning';
+          fill.style.width = `${Math.round(Math.max(0, Math.min(1, fishingTension)) * 100)}%`;
+          fill.classList.toggle('warn', fishingTension > 0.65);
+          distEl.textContent = `${fishingDist.toFixed(1)} m`;
+        }
+      }
+    }
+
     const banner = $('discovery-banner');
     banner.classList.toggle('hidden', discTimer <= 0);
     if (discTimer > 0) {
@@ -481,14 +524,14 @@ async function boot() {
     const qScale = quality === 0 ? 0.72 : (quality === 1 ? 0.90 : Math.min(window.devicePixelRatio || 1, 1.25));
     const aspect = gpu.resize(window.innerWidth, window.innerHeight, qScale);
 
-    const inState = (bagOpen || modalOpen) ? { moveX:0, moveZ:0, lookDX:0, lookDY:0, zoomDelta:0, jump:0, sprint:0, interact:0, useTool:0, mount:0, cycleTool:0, sneak:0, whistle:0, soothe:0 } : input.sample(dt);
+    const inState = (bagOpen || modalOpen) ? { moveX:0, moveZ:0, lookDX:0, lookDY:0, zoomDelta:0, jump:0, sprint:0, interact:0, useTool:0, mount:0, cycleTool:0, sneak:0, whistle:0, soothe:0, reel:0 } : input.sample(dt);
 
     wasm.game_set_input(
       inState.moveX, inState.moveZ, inState.lookDX, inState.lookDY, inState.zoomDelta,
       inState.jump, inState.sprint, inState.interact, inState.useTool, inState.mount, inState.cycleTool
     );
     if (wasm.game_set_extra_input) {
-      wasm.game_set_extra_input(inState.sneak, inState.whistle, inState.soothe);
+      wasm.game_set_extra_input(inState.sneak, inState.whistle, inState.soothe, inState.reel);
     }
     wasm.game_update(dt);
     wasm.game_render(aspect);

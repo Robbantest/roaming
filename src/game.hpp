@@ -39,7 +39,11 @@ enum AudioEventType : uint32_t {
     AUDIO_WHISTLE,
     AUDIO_SPUR,
     AUDIO_GLIDE_OPEN,
-    AUDIO_REALM_SHIFT
+    AUDIO_REALM_SHIFT,
+    AUDIO_FISH_CAST,
+    AUDIO_FISH_BITE,
+    AUDIO_FISH_REEL,
+    AUDIO_FISH_CATCH
 };
 
 struct BagSlot {
@@ -64,6 +68,7 @@ struct InputState {
     uint8_t sneak = 0;
     uint8_t whistle = 0;
     uint8_t soothe = 0;
+    uint8_t reel = 0;
 };
 
 struct HudSnapshot {
@@ -82,7 +87,7 @@ struct HudSnapshot {
     uint32_t currentZoneIdx;
     uint32_t bagSlotCount;
     uint32_t bagTotalItems;
-    uint32_t promptKind;       // 0=none, 1=dig chest, 2=open chest, 3=pickup tool, 4=mount, 5=chop tree, 6=fill mug, 7=drink mug, 8=npc, 9=soothe/pat
+    uint32_t promptKind;       // 0=none, 1=dig, 2=open, 3=pickup, 4=mount, 5=chop, 6=fill, 7=drink, 8=npc, 9=soothe, 10=fish
     int32_t  promptTarget;
     float    playerX, playerY, playerZ;
     float    playerYaw;
@@ -108,8 +113,15 @@ struct HudSnapshot {
     uint32_t gliding;          // byte 352
     uint32_t currentRealm;     // byte 356: 0=Gröna dalen, 1=Glöddalen
     uint32_t inCave;           // byte 360: 0/1 inside Tvillinggrottan
+    // Appended at byte offset 364 (preserves existing offsets 0..363!)
+    uint32_t fishingPhase;     // byte 364: 0=off, 1=ready/charge, 2=casting, 3=retrieving, 4=fight
+    float    fishingTension;   // byte 368: 0..1 line tension
+    float    fishingDist;      // byte 372: meters from dock
+    float    fishingCastPower; // byte 376: 0..1 cast charge
+    float    snowStorm;        // byte 380: 0..1 Everest blizzard intensity
+    float    volcanoGlow;      // byte 384: 0..1 volcano glow/darkness intensity
 };
-static_assert(sizeof(HudSnapshot) == 364, "HudSnapshot must be 364 bytes");
+static_assert(sizeof(HudSnapshot) == 388, "HudSnapshot must be 388 bytes");
 
 static constexpr uint32_t MAX_AUDIO_EVENTS = 24;
 
@@ -223,6 +235,38 @@ struct GameState {
     static constexpr int MAX_FISH = 5;
     FishJump fish[MAX_FISH]{};
 
+    struct AmbientFish {
+        Vec3 pos{};
+        Vec3 home{};
+        float yaw = 0.0f;
+        float speed = 0.8f;
+        float depthOffset = 0.8f;
+        float phase = 0.0f;
+        float scale = 1.0f;
+        uint8_t species = 0; // 0=Öring, 1=Gädda, 2=Guldforell, 3=Fjällröding, 4=Abborre
+        bool hooked = false;
+    };
+    static constexpr int MAX_AMBIENT_FISH = 18;
+    AmbientFish ambientFish[MAX_AMBIENT_FISH]{};
+
+    // Ultimate Fishing Simulator-style mini-game state
+    int32_t fishingDockIdx = -1;
+    uint32_t fishingPhase = 0; // 0=off, 1=ready/charge, 2=casting, 3=retrieving, 4=fight
+    float fishingTimer = 0.0f;
+    float fishingCastPower = 0.0f;
+    float fishingTension = 0.0f;
+    float fishingTensionPeak = 0.0f;
+    float fishingDist = 0.0f;
+    float fishingReelClickTimer = 0.0f;
+    float fishingPrevReel = 0.0f;
+    Vec3 jigPos{};
+    Vec3 jigStart{};
+    Vec3 jigTarget{};
+    float rodBend = 0.0f;
+    int32_t hookedFishIdx = -1;
+    float snowStorm = 0.0f;
+    float volcanoGlow = 0.0f;
+
     // Edge detection
     InputState prevInput{};
     Rng rng{};
@@ -242,6 +286,7 @@ struct GameState {
     bool tryToggleMount();
     bool trySootheMount();
     bool tryWhistle();
+    bool tryToggleFishing();
     bool equipTool(ToolId t);
     void addItem(ItemKind kind, ColorId color, uint32_t count);
     void pushAudio(AudioEventType ev);
@@ -253,6 +298,9 @@ struct GameState {
 private:
     void initFish();
     void updateFish(float dt);
+    void initAmbientFish();
+    void updateAmbientFish(float dt);
+    void updateFishing(float dt, const InputState& in);
     void computeKnightTransforms(Mat4& outRoot, Mat4& outTorso, Mat4& outHead,
         Mat4& outLArm, Mat4& outLFore, Mat4& outRArm, Mat4& outRFore,
         Mat4& outLThigh, Mat4& outLShin, Mat4& outRThigh, Mat4& outRShin);

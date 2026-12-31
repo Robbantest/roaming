@@ -13,14 +13,16 @@ static constexpr float CUT_WORLD_SPAN = 512.0f; // [-256, +256] dense playable c
 static constexpr float CUT_CELL_SIZE = CUT_WORLD_SPAN / CUT_GRID_RES; // 2.0m
 
 static constexpr int MAX_DISCOVERY_ZONES = 16;
-static constexpr int MAX_BUILDINGS = 200;
+static constexpr int MAX_BUILDINGS = 230;
 static constexpr int MAX_WELLS = 8;
-static constexpr int MAX_TREES = 520;
+static constexpr int MAX_TREES = 560;
 static constexpr int MAX_ROCKS = 320;
 static constexpr int MAX_CHESTS = 36;
 static constexpr int MAX_PICKUPS = 8;
 static constexpr int MAX_ANIMALS = 112;
 static constexpr int MAX_NPCS = 20;
+static constexpr int MAX_DOCKS = 4;
+static constexpr int MAX_SEAWEED = 180;
 
 enum ItemKind : uint8_t {
     ITEM_NONE = 0,
@@ -31,7 +33,8 @@ enum ItemKind : uint8_t {
     ITEM_SWORD,
     ITEM_AXE,
     ITEM_MUG,
-    ITEM_GLIDER
+    ITEM_GLIDER,
+    ITEM_FISH
 };
 
 enum ToolId : uint8_t {
@@ -74,13 +77,16 @@ enum BuildingKind : uint8_t {
     BLD_BUSH,
     BLD_CAVE_TUNNEL,
     BLD_TROLL_COTTAGE,
-    BLD_GLACIER_SPIRE
+    BLD_GLACIER_SPIRE,
+    BLD_FISHING_DOCK
 };
 
 enum TreeKind : uint8_t {
     TREE_PINE = 0,
     TREE_OAK = 1,
-    TREE_HERO_OAK = 2
+    TREE_HERO_OAK = 2,
+    TREE_BIRCH = 3,
+    TREE_ANCIENT_PINE = 4
 };
 
 enum AnimalKind : uint8_t {
@@ -237,6 +243,19 @@ struct WaterBody {
     uint8_t kind; // 0=pond/marsh, 1=lagoon, 2=stream_seg
 };
 
+struct FishingDock {
+    Vec3 pos;
+    float yaw;
+    Vec3 rodPos;
+    Vec3 waterDir;
+};
+
+struct Seaweed {
+    Vec3 pos;
+    float yaw;
+    float scale;
+};
+
 struct WorldData {
     DiscoveryZone zones[MAX_DISCOVERY_ZONES];
     uint32_t zoneCount = 0;
@@ -271,6 +290,12 @@ struct WorldData {
     Updraft updrafts[4];
     uint32_t updraftCount = 0;
 
+    FishingDock docks[MAX_DOCKS];
+    uint32_t dockCount = 0;
+
+    Seaweed seaweeds[MAX_SEAWEED];
+    uint32_t seaweedCount = 0;
+
     // Persistent sword-cut tall grass map (0=tall, 1=cut stubble)
     uint8_t cutGrid[CUT_GRID_RES * CUT_GRID_RES];
 
@@ -301,12 +326,15 @@ bool  isNearWaterSource(const WorldData& world, float x, float z, bool& outIsWel
 float trailMask(float x, float z);
 bool  everestTrailEval(float x, float z, float& outDist, float& outY);
 float volcanoMaskAt(float x, float z);
+float twinPeakVolcanoCenterX();
+float twinPeakEverestCenterX();
 float grassDensityAt(float x, float z);
 float grassHeightScaleAt(float x, float z);
 bool  isGrassAllowed(float x, float z);
 float caveLocalZ(float lx);
 void  getUpdraftSite(uint32_t realm, int idx, float& outX, float& outZ);
 float bridgeDeckHeightAt(const WorldData& world, float x, float z);
+float dockDeckHeightAt(const WorldData& world, float x, float z);
 float rockTopHeightAt(const WorldData& world, float x, float z, float curY);
 float getCutFactor(const WorldData& world, float x, float z);
 void  cutGrassCone(WorldData& world, const Vec3& origin, const Vec3& forward, float radius, float cosHalfAngle, uint32_t& outCutCells);
