@@ -68,15 +68,19 @@ inline void appendU32(char* dst, uint32_t cap, uint32_t v) {
 
 inline const char* animalMountName(AnimalKind k) {
     switch (k) {
-        case ANIMAL_HORSE: return "häst";
-        case ANIMAL_WOLF:  return "varg";
-        case ANIMAL_BEAR:  return "björn";
-        default:           return "djur";
+        case ANIMAL_HORSE:             return "häst";
+        case ANIMAL_WOLF:              return "varg";
+        case ANIMAL_BEAR:              return "björn";
+        case ANIMAL_DINO_TRICERATOPS:  return "triceratops";
+        case ANIMAL_DINO_STEGOSAURUS:  return "stegosaurus";
+        case ANIMAL_DINO_PARASAUROLOPHUS: return "parasaurolophus";
+        default:                       return "djur";
     }
 }
 
 inline bool isMountable(AnimalKind k) {
-    return k == ANIMAL_HORSE || k == ANIMAL_WOLF || k == ANIMAL_BEAR;
+    return k == ANIMAL_HORSE || k == ANIMAL_WOLF || k == ANIMAL_BEAR
+        || k == ANIMAL_DINO_TRICERATOPS || k == ANIMAL_DINO_STEGOSAURUS || k == ANIMAL_DINO_PARASAUROLOPHUS;
 }
 
 } // namespace
@@ -898,9 +902,13 @@ bool GameState::tryUseTool() {
 }
 
 void GameState::resolveCollisions(Vec3& pos, float radius) {
-    // World boundary softly keeps player inside mountain ring
-    pos.x = m_clampf(pos.x, -360.0f, 360.0f);
-    pos.z = m_clampf(pos.z, -360.0f, 360.0f);
+    // World boundary softly keeps player inside expanded mountain/highland ring
+    if (activeRealm == 1u) {
+        pos.x = m_clampf(pos.x, -520.0f, 342.0f);
+    } else {
+        pos.x = m_clampf(pos.x, -342.0f, 520.0f);
+    }
+    pos.z = m_clampf(pos.z, -490.0f, 490.0f);
 
     // Buildings & Wells
     for (uint32_t i = 0; i < world.buildingCount; ++i) {
@@ -1440,7 +1448,13 @@ void GameState::updateAnimals(float dt) {
                 a.speed = 0.0f;
             } else {
                 a.moving = 1;
-                a.speed = (a.kind == ANIMAL_HORSE) ? 2.4f : (a.kind == ANIMAL_WOLF ? 2.7f : 1.6f);
+                a.speed = (a.kind == ANIMAL_HORSE) ? 2.4f
+                        : (a.kind == ANIMAL_WOLF)  ? 2.7f
+                        : (a.kind == ANIMAL_BEAR)  ? 1.6f
+                        : (a.kind == ANIMAL_DINO_TRICERATOPS)  ? 1.5f
+                        : (a.kind == ANIMAL_DINO_STEGOSAURUS)  ? 1.3f
+                        : (a.kind == ANIMAL_DINO_BRACHIOSAURUS)? 1.1f
+                        : (a.kind == ANIMAL_DINO_PARASAUROLOPHUS)? 2.4f : 1.6f;
                 Vec3 toHome = a.home - a.pos;
                 if (toHome.lenXZ() > a.wanderRadius) {
                     a.targetYaw = m_atan2f(toHome.x, toHome.z);
@@ -1464,14 +1478,16 @@ void GameState::updateNpcs(float dt) {
         Npc& n = world.npcs[i];
         Vec3 diff = playerPos - n.pos;
         float d = diff.lenXZ();
-        if (n.kind == NPC_GIANT) {
-            if (d < 16.0f && mode == MODE_PLAYING) {
+        if (n.kind == NPC_GIANT || n.kind == NPC_VALHEIM_TROLL) {
+            float stopDist = (n.kind == NPC_VALHEIM_TROLL) ? 18.0f : 16.0f;
+            float greetDist = (n.kind == NPC_VALHEIM_TROLL) ? 16.0f : 14.5f;
+            if (d < stopDist && mode == MODE_PLAYING) {
                 float targetYaw = m_atan2f(diff.x, diff.z);
                 n.yaw = m_lerpAngle(n.yaw, targetYaw, dt * 3.0f);
                 float prevWave = n.waveAmount;
                 n.waveAmount = m_minf(1.0f, n.waveAmount + dt * 2.2f);
                 n.wavePhase += dt * 4.5f;
-                if (prevWave < 0.1f && d < 14.5f && hud.npcBubbleTimer <= 0.2f) {
+                if (prevWave < 0.1f && d < greetDist && hud.npcBubbleTimer <= 0.2f) {
                     hud.npcBubbleIdx = i;
                     hud.npcBubbleTimer = 5.2f;
                     pushAudio(AUDIO_NPC_WAVE);
@@ -2153,7 +2169,11 @@ void GameState::computeKnightTransforms(Mat4& outRoot, Mat4& outTorso, Mat4& out
     float seatY = 0.0f;
     if (isMounted) {
         AnimalKind mk = world.animals[mountedAnimalIdx].kind;
-        seatY = (mk == ANIMAL_HORSE) ? 1.12f : (mk == ANIMAL_BEAR ? 1.18f : 0.62f);
+        seatY = (mk == ANIMAL_HORSE) ? 1.12f
+              : (mk == ANIMAL_BEAR)  ? 1.18f
+              : (mk == ANIMAL_DINO_TRICERATOPS)  ? 1.65f
+              : (mk == ANIMAL_DINO_STEGOSAURUS)  ? 1.75f
+              : (mk == ANIMAL_DINO_PARASAUROLOPHUS)? 1.55f : 0.62f;
         float mBob = world.animals[mountedAnimalIdx].moving ? m_fabsf(m_sinf(world.animals[mountedAnimalIdx].animPhase)) * 0.08f : m_sinf(time * 2.1f) * 0.02f;
         kBase.y += seatY + mBob;
     }
@@ -2354,8 +2374,16 @@ void GameState::updateCape(float dt) {
     if (isMounted) {
         const Animal& a = world.animals[mountedAnimalIdx];
         Vec3 fwd{m_sinf(a.yaw), 0.0f, m_cosf(a.yaw)};
-        float mH = (a.kind == ANIMAL_HORSE) ? 1.04f : (a.kind == ANIMAL_BEAR ? 1.06f : 0.60f);
-        mountR = (a.kind == ANIMAL_HORSE) ? 0.45f : (a.kind == ANIMAL_BEAR ? 0.54f : 0.28f);
+        float mH = (a.kind == ANIMAL_HORSE) ? 1.04f
+                 : (a.kind == ANIMAL_BEAR)  ? 1.06f
+                 : (a.kind == ANIMAL_DINO_TRICERATOPS)  ? 1.55f
+                 : (a.kind == ANIMAL_DINO_STEGOSAURUS)  ? 1.65f
+                 : (a.kind == ANIMAL_DINO_PARASAUROLOPHUS)? 1.45f : 0.60f;
+        mountR = (a.kind == ANIMAL_HORSE) ? 0.45f
+               : (a.kind == ANIMAL_BEAR)  ? 0.54f
+               : (a.kind == ANIMAL_DINO_TRICERATOPS)  ? 0.72f
+               : (a.kind == ANIMAL_DINO_STEGOSAURUS)  ? 0.68f
+               : (a.kind == ANIMAL_DINO_PARASAUROLOPHUS)? 0.52f : 0.28f;
         mountA = a.pos - fwd * 0.60f + Vec3{0.0f, mH, 0.0f};
         mountB = a.pos + fwd * 0.52f + Vec3{0.0f, mH + 0.08f, 0.0f};
     }
@@ -2544,15 +2572,29 @@ void GameState::submitWorldVisuals() {
             case BLD_ANCIENT_RELIC: mid = MESH_ANCIENT_RELIC; tint = isRealm1 ? Vec3{1.10f, 0.86f, 0.72f} : Vec3{1,1,1}; break;
             case BLD_BUSH:
                 mid = MESH_BUSH;
-                tint = isRealm1
-                    ? ((b.variant == 1) ? Vec3{1.18f, 0.78f, 0.30f} : Vec3{1.12f, 0.44f, 0.24f})
-                    : ((b.variant == 1) ? Vec3{0.82f, 0.95f, 0.80f} : Vec3{1,1,1});
+                if (isRealm1) {
+                    float bnd = realm1ColorBand(b.pos.x, b.pos.z);
+                    Vec3 gCol = (bnd < 0.5f)
+                        ? lerp({1.22f, 0.94f, 0.28f}, {1.16f, 0.38f, 0.22f}, bnd * 2.0f)
+                        : lerp({1.16f, 0.38f, 0.22f}, {0.68f, 0.14f, 0.24f}, (bnd - 0.5f) * 2.0f);
+                    tint = (b.variant == 1) ? gCol * 1.08f : gCol * 0.94f;
+                } else {
+                    tint = (b.variant == 1) ? Vec3{0.82f, 0.95f, 0.80f} : Vec3{1,1,1};
+                }
                 break;
             case BLD_CAVE_TUNNEL:   mid = MESH_CAVE_TUNNEL; break;
             case BLD_TROLL_COTTAGE: mid = MESH_TROLL_COTTAGE; break;
             case BLD_GLACIER_SPIRE: mid = MESH_GLACIER_SPIRE; break;
             case BLD_FISHING_DOCK:  mid = MESH_FISHING_DOCK; break;
             case BLD_VIKING_MENHIR: mid = MESH_VIKING_MENHIR; tint = isRealm1 ? Vec3{1.10f, 0.86f, 0.72f} : Vec3{1,1,1}; break;
+            case BLD_FOREST_COTTAGE_A:
+                mid = MESH_FOREST_COTTAGE_A;
+                tint = (b.variant == 1) ? Vec3{1.06f, 0.96f, 0.86f} : (b.variant == 2 ? Vec3{0.90f, 0.96f, 0.92f} : Vec3{1,1,1});
+                break;
+            case BLD_FOREST_COTTAGE_B:
+                mid = MESH_FOREST_COTTAGE_B;
+                tint = (b.variant == 1) ? Vec3{1.05f, 0.97f, 0.88f} : (b.variant == 2 ? Vec3{0.88f, 0.94f, 0.92f} : Vec3{1,1,1});
+                break;
         }
         renderer.submitInstance(mid, trs(b.pos, b.yaw, b.scale), tint);
     }
@@ -2569,7 +2611,7 @@ void GameState::submitWorldVisuals() {
     // Craggy Random Rocks (5 archetypes + pitch/roll variation!)
     for (uint32_t i = 0; i < world.rockCount; ++i) {
         const Rock& r = world.rocks[i];
-        if ((r.pos - renderer.camPos).lenSq() > 420.0f * 420.0f) continue;
+        if ((r.pos - renderer.camPos).lenSq() > 480.0f * 480.0f) continue;
         static constexpr uint16_t kRockMeshes[5] = {MESH_ROCK_0, MESH_ROCK_1, MESH_ROCK_2, MESH_ROCK_3, MESH_ROCK_4};
         Mat4 rm = Mat4::translate(r.pos) * Mat4::rotateY(r.yaw) * Mat4::rotateX(r.pitch) * Mat4::rotateZ(r.roll) * Mat4::scale(r.sx, r.sy, r.sz);
         Vec3 rTint = isRealm1 ? Vec3{1.14f, 0.78f, 0.62f} : Vec3{1, 1, 1};
@@ -2579,7 +2621,7 @@ void GameState::submitWorldVisuals() {
     // Trees & Stumps
     for (uint32_t i = 0; i < world.treeCount; ++i) {
         const Tree& t = world.trees[i];
-        if ((t.pos - renderer.camPos).lenSq() > 390.0f * 390.0f) continue;
+        if ((t.pos - renderer.camPos).lenSq() > 460.0f * 460.0f) continue;
         if (t.state == 2) {
             renderer.submitInstance(MESH_STUMP, trs(t.pos, t.yaw, t.scale));
         } else {
@@ -2598,10 +2640,12 @@ void GameState::submitWorldVisuals() {
             m = m * Mat4::scale(t.scale);
             Vec3 treeTint{1, 1, 1};
             if (isRealm1) {
-                treeTint = ((i & 3u) == 0u) ? Vec3{1.22f, 0.86f, 0.28f}
-                         : ((i & 3u) == 1u) ? Vec3{1.18f, 0.42f, 0.22f}
-                         : ((i & 3u) == 2u) ? Vec3{1.20f, 0.62f, 0.20f}
-                                            : Vec3{1.05f, 0.34f, 0.22f};
+                float bnd = realm1ColorBand(t.pos.x, t.pos.z);
+                Vec3 bandCol = (bnd < 0.5f)
+                    ? lerp({1.26f, 0.96f, 0.26f}, {1.18f, 0.36f, 0.20f}, bnd * 2.0f)
+                    : lerp({1.18f, 0.36f, 0.20f}, {0.64f, 0.12f, 0.24f}, (bnd - 0.5f) * 2.0f);
+                float vMod = ((i & 3u) == 0u) ? 1.07f : ((i & 3u) == 1u) ? 0.94f : ((i & 3u) == 2u) ? 1.02f : 0.88f;
+                treeTint = bandCol * vMod;
             }
             renderer.submitInstance(mid, m, treeTint);
         }
@@ -2710,10 +2754,12 @@ void GameState::submitWorldVisuals() {
         renderer.submitInstance(MESH_FISH, fm, fTint, f.hooked ? 0.25f : 0.0f, false);
     }
 
-    // Wildlife (BotW Horses, Realistic Wolves/Bears/Frogs/Butterflies)
+    // Wildlife (BotW Horses, Realistic Wolves/Bears/Frogs/Butterflies & Jurassic Park Dinosaurs)
     for (uint32_t i = 0; i < world.animalCount; ++i) {
         const Animal& a = world.animals[i];
-        if ((a.pos - renderer.camPos).lenSq() > 210.0f * 210.0f) continue;
+        bool isDino = (a.kind >= ANIMAL_DINO_TRICERATOPS && a.kind <= ANIMAL_DINO_PARASAUROLOPHUS);
+        float maxD = isDino ? 380.0f : 210.0f;
+        if ((a.pos - renderer.camPos).lenSq() > maxD * maxD) continue;
 
         bool bucking = (a.mounted && !a.tamed);
         float mLean = a.mounted ? (turnLean * 0.72f) : 0.0f;
@@ -2849,6 +2895,73 @@ void GameState::submitWorldVisuals() {
             renderer.submitInstance(MESH_BUTTERFLY_BODY, bRoot, {1,1,1}, 0.0f, false);
             renderer.submitInstance(MESH_BUTTERFLY_WING_L, bRoot * Mat4::rotateZ( flap), bt, 0.25f, false);
             renderer.submitInstance(MESH_BUTTERFLY_WING_R, bRoot * Mat4::rotateZ(-flap), bt, 0.25f, false);
+        } else if (a.kind == ANIMAL_DINO_TRICERATOPS) {
+            float fi = static_cast<float>(i);
+            float fl = a.moving ? m_sinf(p) * 0.34f : 0.0f;
+            float fr = a.moving ? m_sinf(p + PI) * 0.34f : 0.0f;
+            float hl = a.moving ? m_sinf(p + PI) * 0.32f : 0.0f;
+            float hr = a.moving ? m_sinf(p) * 0.32f : 0.0f;
+            float bob = a.moving ? m_fabsf(m_sinf(p)) * 0.07f : m_sinf(time * 1.4f + fi) * 0.015f;
+            Vec3 dtint = (a.variant == 0) ? Vec3{0.96f, 0.90f, 0.80f}
+                       : (a.variant == 1) ? Vec3{1.06f, 0.86f, 0.72f}
+                                          : Vec3{0.84f, 0.94f, 0.80f};
+            Mat4 bM = root * Mat4::translate(0, bob, 0) * Mat4::rotateZ(mLean) * Mat4::scale(1.0f, aBreath, 1.0f);
+            renderer.submitInstance(MESH_DINO_TRIC_BODY, bM, dtint);
+            float hYaw = a.mounted ? (-turnLean * 0.6f) : m_sinf(time * 0.75f + fi) * 0.16f;
+            float hPitch = m_sinf(time * 1.1f + fi * 1.3f) * 0.07f;
+            renderer.submitInstance(MESH_DINO_TRIC_HEAD, bM * Mat4::translate(0.0f, 1.24f, 1.88f) * Mat4::rotateY(hYaw) * Mat4::rotateX(hPitch), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate(-0.62f, 1.08f,  0.85f) * Mat4::rotateX(fl), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate( 0.62f, 1.08f,  0.85f) * Mat4::rotateX(fr), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate(-0.64f, 1.08f, -0.82f) * Mat4::rotateX(hl), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate( 0.64f, 1.08f, -0.82f) * Mat4::rotateX(hr), dtint);
+        } else if (a.kind == ANIMAL_DINO_STEGOSAURUS) {
+            float fi = static_cast<float>(i);
+            float fl = a.moving ? m_sinf(p) * 0.30f : 0.0f;
+            float fr = a.moving ? m_sinf(p + PI) * 0.30f : 0.0f;
+            float hl = a.moving ? m_sinf(p + PI) * 0.30f : 0.0f;
+            float hr = a.moving ? m_sinf(p) * 0.30f : 0.0f;
+            float bob = a.moving ? m_fabsf(m_sinf(p)) * 0.06f : m_sinf(time * 1.3f + fi) * 0.015f;
+            Vec3 dtint = (a.variant == 0) ? Vec3{0.92f, 0.96f, 0.78f}
+                       : (a.variant == 1) ? Vec3{1.05f, 0.88f, 0.68f}
+                                          : Vec3{0.82f, 0.88f, 0.76f};
+            Mat4 bM = root * Mat4::translate(0, bob, 0) * Mat4::rotateZ(mLean) * Mat4::scale(1.0f, aBreath, 1.0f);
+            renderer.submitInstance(MESH_DINO_STEGO_BODY, bM, dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate(-0.50f, 0.94f,  0.86f) * Mat4::rotateX(fl) * Mat4::scale(0.88f, 0.84f, 0.88f), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate( 0.50f, 0.94f,  0.86f) * Mat4::rotateX(fr) * Mat4::scale(0.88f, 0.84f, 0.88f), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate(-0.56f, 1.18f, -0.68f) * Mat4::rotateX(hl) * Mat4::scale(1.00f, 1.08f, 1.00f), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate( 0.56f, 1.18f, -0.68f) * Mat4::rotateX(hr) * Mat4::scale(1.00f, 1.08f, 1.00f), dtint);
+        } else if (a.kind == ANIMAL_DINO_BRACHIOSAURUS) {
+            float fi = static_cast<float>(i);
+            float fl = a.moving ? m_sinf(p) * 0.22f : 0.0f;
+            float fr = a.moving ? m_sinf(p + PI) * 0.22f : 0.0f;
+            float hl = a.moving ? m_sinf(p + PI) * 0.22f : 0.0f;
+            float hr = a.moving ? m_sinf(p) * 0.22f : 0.0f;
+            float bob = a.moving ? m_fabsf(m_sinf(p)) * 0.08f : m_sinf(time * 0.95f + fi) * 0.02f;
+            Vec3 dtint = (a.variant == 0) ? Vec3{0.96f, 0.92f, 0.84f}
+                       : (a.variant == 1) ? Vec3{0.84f, 0.88f, 0.82f}
+                                          : Vec3{1.06f, 0.88f, 0.74f};
+            Mat4 bM = root * Mat4::translate(0, bob, 0) * Mat4::scale(1.0f, aBreath, 1.0f);
+            renderer.submitInstance(MESH_DINO_BRACH_BODY, bM, dtint);
+            float nYaw = m_sinf(time * 0.48f + fi) * 0.14f;
+            float nPitch = m_sinf(time * 0.65f + fi * 1.4f) * 0.09f;
+            renderer.submitInstance(MESH_DINO_BRACH_NECK, bM * Mat4::translate(0.0f, 2.52f, 1.72f) * Mat4::rotateY(nYaw) * Mat4::rotateX(nPitch), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate(-0.66f, 1.94f,  1.10f) * Mat4::rotateX(fl) * Mat4::scale(1.12f, 1.72f, 1.12f), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate( 0.66f, 1.94f,  1.10f) * Mat4::rotateX(fr) * Mat4::scale(1.12f, 1.72f, 1.12f), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate(-0.62f, 1.56f, -0.92f) * Mat4::rotateX(hl) * Mat4::scale(1.05f, 1.38f, 1.05f), dtint);
+            renderer.submitInstance(MESH_DINO_LEG, bM * Mat4::translate( 0.62f, 1.56f, -0.92f) * Mat4::rotateX(hr) * Mat4::scale(1.05f, 1.38f, 1.05f), dtint);
+        } else if (a.kind == ANIMAL_DINO_PARASAUROLOPHUS) {
+            float fi = static_cast<float>(i);
+            float legL = a.moving ? m_sinf(p) * 0.52f : 0.0f;
+            float legR = a.moving ? m_sinf(p + PI) * 0.52f : 0.0f;
+            float bob = a.moving ? m_fabsf(m_sinf(p)) * 0.09f : m_sinf(time * 1.8f + fi) * 0.02f;
+            float pitch = a.moving ? m_sinf(p) * 0.05f : m_sinf(time * 0.9f + fi) * 0.03f;
+            Vec3 dtint = (a.variant == 0) ? Vec3{1.02f, 0.92f, 0.72f}
+                       : (a.variant == 1) ? Vec3{0.84f, 0.94f, 0.76f}
+                                          : Vec3{1.08f, 0.80f, 0.62f};
+            Mat4 bM = root * Mat4::translate(0, bob, 0) * Mat4::rotateX(pitch) * Mat4::rotateZ(mLean) * Mat4::scale(1.0f, aBreath, 1.0f);
+            renderer.submitInstance(MESH_DINO_PARA_BODY, bM, dtint);
+            renderer.submitInstance(MESH_DINO_PARA_LEG, bM * Mat4::translate(-0.42f, 1.32f, -0.18f) * Mat4::rotateX(legL), dtint);
+            renderer.submitInstance(MESH_DINO_PARA_LEG, bM * Mat4::translate( 0.42f, 1.32f, -0.18f) * Mat4::rotateX(legR), dtint);
         }
     }
 
@@ -2867,7 +2980,7 @@ void GameState::submitWorldVisuals() {
         renderer.submitInstance(MESH_FISH, fm, {1.0f, 1.0f, 1.0f});
     }
 
-    // Friendly NPCs (Gnomes, Humans, Trolls & Peaceful ~3.9m WoW-style Mountain Giants!)
+    // Friendly NPCs (Gnomes, Humans, Trolls, Peaceful ~3.9m WoW-style Giants & ~5.4m Valheim Forest Trolls!)
     // Right arm attached on local +X: POSITIVE rotateZ (+2.42..+2.45 rad) raises it UP & OUTWARD away from head!
     for (uint32_t i = 0; i < world.npcCount; ++i) {
         const Npc& n = world.npcs[i];
@@ -2885,6 +2998,23 @@ void GameState::submitWorldVisuals() {
             renderer.submitInstance(MESH_GIANT_ARM, gRoot * Mat4::translate(-1.08f, 2.86f, 0.14f) * Mat4::rotateX(stride * 0.75f), tint);
             renderer.submitInstance(MESH_GIANT_LEG, gRoot * Mat4::translate(-0.44f, 1.48f, 0.0f) * Mat4::rotateX(-stride), tint);
             renderer.submitInstance(MESH_GIANT_LEG, gRoot * Mat4::translate( 0.44f, 1.48f, 0.0f) * Mat4::rotateX( stride), tint);
+            continue;
+        }
+        if (n.kind == NPC_VALHEIM_TROLL) {
+            float stride = m_sinf(n.walkPhase) * 0.30f * (1.0f - n.waveAmount * 0.8f);
+            float tBob = m_fabsf(m_sinf(n.walkPhase)) * 0.16f * (1.0f - n.waveAmount * 0.8f);
+            float armLift = m_lerp(0.12f - stride * 0.75f, 2.45f, n.waveAmount);
+            float armWave = m_sinf(n.wavePhase) * 0.28f * n.waveAmount;
+            Vec3 tint = (n.variant == 1) ? Vec3{0.76f, 1.18f, 1.08f}
+                      : (n.variant == 2) ? Vec3{0.92f, 1.06f, 1.22f}
+                      : (n.variant == 3) ? Vec3{1.42f, 0.58f, 0.52f}
+                                         : Vec3{1.0f, 1.0f, 1.0f};
+            Mat4 tRoot = Mat4::translate(n.pos + Vec3{0.0f, tBob, 0.0f}) * Mat4::rotateY(n.yaw);
+            renderer.submitInstance(MESH_VTROLL_BODY, tRoot, tint);
+            renderer.submitInstance(MESH_VTROLL_ARM, tRoot * Mat4::translate( 1.34f, 3.82f, 0.22f) * Mat4::rotateZ(armLift + armWave), tint);
+            renderer.submitInstance(MESH_VTROLL_ARM, tRoot * Mat4::translate(-1.34f, 3.82f, 0.22f) * Mat4::rotateX(stride * 0.75f), tint);
+            renderer.submitInstance(MESH_VTROLL_LEG, tRoot * Mat4::translate(-0.54f, 1.82f, 0.0f) * Mat4::rotateX(-stride), tint);
+            renderer.submitInstance(MESH_VTROLL_LEG, tRoot * Mat4::translate( 0.54f, 1.82f, 0.0f) * Mat4::rotateX( stride), tint);
             continue;
         }
 
@@ -3007,6 +3137,8 @@ void GameState::buildRenderFrame(float aspect) {
         if (bld.kind == BLD_LANTERN_POST) pushCand(bld.pos + Vec3{0.0f, 2.9f, 0.0f}, 16.0f);
         else if (bld.kind == BLD_COTTAGE || bld.kind == BLD_MILL_CABIN || bld.kind == BLD_TROLL_COTTAGE) {
             pushCand(bld.pos + Vec3{0.0f, 2.2f, 0.0f}, 20.0f);
+        } else if (bld.kind == BLD_FOREST_COTTAGE_A || bld.kind == BLD_FOREST_COTTAGE_B) {
+            pushCand(bld.pos + Vec3{0.0f, 2.4f, 0.0f}, 22.0f);
         } else if (bld.kind == BLD_SHRINECAIRN) {
             pushCand(bld.pos + Vec3{0.0f, 1.5f, 0.0f}, 14.0f);
         } else if (bld.kind == BLD_RUIN_ARCH) {

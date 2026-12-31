@@ -43,7 +43,7 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
     camUp = normalize(cross(camRight, fwd));
 
     Mat4 view = Mat4::lookAt(camPos, camTarget, {0, 1, 0});
-    Mat4 proj = Mat4::perspective(fovRad, aspect, 0.25f, 760.0f);
+    Mat4 proj = Mat4::perspective(fovRad, aspect, 0.25f, 1050.0f);
     viewProj = proj * view;
     invertMat4(viewProj, invViewProj);
     frustum.extract(viewProj);
@@ -113,6 +113,8 @@ void Renderer::submitInstance(uint16_t meshId, const Mat4& model, const Vec3& ti
     } else if (meshId == MESH_SEAWEED) {
         if (d2 > 120.0f * 120.0f) return;
     } else if (meshId == MESH_TREE_PINE || meshId == MESH_TREE_OAK || meshId == MESH_TREE_BIRCH || meshId == MESH_TREE_ANCIENT_PINE || meshId == MESH_STUMP) {
+        if (d2 > 460.0f * 460.0f) return;
+    } else if (meshId >= MESH_DINO_TRIC_BODY && meshId <= MESH_DINO_PARA_LEG) {
         if (d2 > 380.0f * 380.0f) return;
     }
     PendingInstance& pi = pending[pendingCount++];
@@ -353,7 +355,8 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
     if (activeParticleCount < MAX_PARTICLES - 120) {
         for (uint32_t b = 0; b < world.buildingCount; ++b) {
             const Building& bld = world.buildings[b];
-            if (bld.kind != BLD_LANTERN_POST && bld.kind != BLD_COTTAGE && bld.kind != BLD_TROLL_COTTAGE && bld.kind != BLD_MILL_CABIN) continue;
+            if (bld.kind != BLD_LANTERN_POST && bld.kind != BLD_COTTAGE && bld.kind != BLD_TROLL_COTTAGE && bld.kind != BLD_MILL_CABIN
+                && bld.kind != BLD_FOREST_COTTAGE_A && bld.kind != BLD_FOREST_COTTAGE_B) continue;
             float d2 = (bld.pos - camPos).lenSq();
             if (d2 > 65.0f * 65.0f) continue;
             float rate = (bld.kind == BLD_LANTERN_POST) ? 4.2f : 2.6f;

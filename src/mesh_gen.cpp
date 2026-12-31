@@ -577,7 +577,7 @@ struct MeshBuilder {
 };
 
 static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm) {
-    constexpr int N = 40;
+    constexpr int N = 44;
     float x0 = -WORLD_HALF + cx * CHUNK_SIZE;
     float z0 = -WORLD_HALF + cz * CHUNK_SIZE;
     float step = CHUNK_SIZE / N;
@@ -611,14 +611,22 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
             Vec3 col{};
             float mat = 0.0f;
             if (realm == 1u) {
-                // Glöddalen: rich golden-amber & burnt-crimson highland world + mirrored Twin Peaks (Everest & Volcano)
-                Vec3 meadowCol = lerp({0.62f, 0.36f, 0.10f}, {0.82f, 0.58f, 0.16f}, fbm2(x * 0.025f, z * 0.025f, 3));
-                float crimsonPatch = m_smoothstep(0.52f, 0.78f, fbm2(x * 0.018f - 4.0f, z * 0.018f + 9.0f, 3));
-                meadowCol = lerp(meadowCol, {0.68f, 0.20f, 0.12f}, crimsonPatch * 0.55f);
-                Vec3 forestCol{0.44f, 0.15f, 0.08f};
-                Vec3 marshCol{0.52f, 0.28f, 0.11f};
-                Vec3 sandCol{0.78f, 0.54f, 0.28f};
-                Vec3 rockCol = lerp({0.48f, 0.18f, 0.12f}, {0.78f, 0.42f, 0.18f}, fbm2(x * 0.032f, z * 0.032f, 3));
+                // Glöddalen: dramatic east->west gradient from GOLDEN-YELLOW -> CRIMSON-RED -> WINE-RED/BURGUNDY!
+                float band = realm1ColorBand(x, z);
+                float tY = m_clampf(band * 2.0f, 0.0f, 1.0f);         // 0..1 across yellow -> red
+                float tW = m_clampf((band - 0.5f) * 2.0f, 0.0f, 1.0f);// 0..1 across red -> wine-red
+                float fNoise = fbm2(x * 0.025f, z * 0.025f, 3);
+
+                Vec3 mY = lerp({0.88f, 0.72f, 0.18f}, {0.95f, 0.80f, 0.24f}, fNoise);
+                Vec3 mR = lerp({0.76f, 0.22f, 0.12f}, {0.84f, 0.30f, 0.14f}, fNoise);
+                Vec3 mW = lerp({0.38f, 0.07f, 0.14f}, {0.50f, 0.10f, 0.19f}, fNoise);
+                Vec3 meadowCol = lerp(lerp(mY, mR, tY), mW, tW);
+
+                Vec3 forestCol = lerp(lerp({0.68f, 0.48f, 0.12f}, {0.54f, 0.13f, 0.09f}, tY), {0.26f, 0.05f, 0.11f}, tW);
+                Vec3 marshCol  = lerp(lerp({0.72f, 0.52f, 0.16f}, {0.58f, 0.18f, 0.11f}, tY), {0.30f, 0.08f, 0.13f}, tW);
+                Vec3 sandCol   = lerp(lerp({0.88f, 0.70f, 0.28f}, {0.74f, 0.36f, 0.20f}, tY), {0.48f, 0.16f, 0.20f}, tW);
+                Vec3 rockBase  = lerp(lerp({0.84f, 0.62f, 0.24f}, {0.68f, 0.20f, 0.14f}, tY), {0.36f, 0.08f, 0.16f}, tW);
+                Vec3 rockCol   = lerp(rockBase * 0.78f, rockBase * 1.12f, fbm2(x * 0.032f, z * 0.032f, 3));
                 Vec3 snowCol{0.92f, 0.95f, 0.99f};
                 Vec3 iceCol{0.46f, 0.78f, 0.97f};
                 Vec3 basaltCol = lerp({0.12f, 0.10f, 0.11f}, {0.26f, 0.17f, 0.14f}, fbm2(x * 0.045f, z * 0.045f, 3));
@@ -627,14 +635,15 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
                 col = lerp(col, forestCol, bs.forest * 0.72f);
                 col = lerp(col, marshCol, bs.marsh * 0.58f);
                 col = lerp(col, sandCol, bs.sand * 0.85f);
-                Vec3 ochreTurf{0.68f, 0.34f, 0.14f};
+                Vec3 ochreTurf = lerp(lerp({0.82f, 0.62f, 0.22f}, {0.64f, 0.24f, 0.12f}, tY), {0.34f, 0.09f, 0.15f}, tW);
                 float turfBand = m_smoothstep(0.10f, 0.45f, bs.rock) * (1.0f - m_smoothstep(0.48f, 0.86f, bs.rock));
                 col = lerp(col, ochreTurf, turfBand * 0.65f);
                 col = lerp(col, rockCol, m_smoothstep(0.25f, 0.86f, bs.rock));
                 col = lerp(col, snowCol, bs.snow);
                 col = lerp(col, iceCol, bs.ice * 0.88f);
                 col = lerp(col, basaltCol, bs.volcano);
-                col = lerp(col, {0.82f, 0.60f, 0.30f}, tm * (1.0f - m_maxf(bs.rock * 0.5f, bs.snow * 0.75f)));
+                Vec3 trailR1 = lerp(lerp({0.90f, 0.76f, 0.36f}, {0.72f, 0.42f, 0.24f}, tY), {0.48f, 0.22f, 0.24f}, tW);
+                col = lerp(col, trailR1, tm * (1.0f - m_maxf(bs.rock * 0.5f, bs.snow * 0.75f)));
             } else {
                 // Gröna dalen: emerald hills, mossy alpine turf, ochre trails, icy Everest, dark caldera Volcano + glowing magma channels!
                 Vec3 meadowCol = lerp({0.14f, 0.36f, 0.09f}, {0.30f, 0.54f, 0.13f}, fbm2(x * 0.025f, z * 0.025f, 3));
@@ -698,7 +707,7 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
 }
 
 void buildTerrainChunk(MeshLibrary& lib, Arena& arena, Arena& scratch, int cx, int cz) {
-    constexpr int N = 40;
+    constexpr int N = 44;
     MeshBuilder mb;
     scratch.reset();
     mb.init(scratch, (N + 1) * (N + 1) + 10, N * N * 6 + 10);
@@ -3050,6 +3059,406 @@ void buildFishingAndSeaweedMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch
 
 } // namespace
 
+static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Arena& scratch) {
+    // MESH_FOREST_COTTAGE_A (151): Half-timbered thatched woodland cottage w/ dormer, stone chimney, table & lily/koi pond (bild.png!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 5600, 18000);
+        const Vec3 stoneD{0.34f, 0.36f, 0.35f};
+        const Vec3 stoneM{0.44f, 0.46f, 0.43f};
+        const Vec3 plaster{0.78f, 0.72f, 0.58f};
+        const Vec3 oakD{0.25f, 0.17f, 0.11f};
+        const Vec3 thatchD{0.46f, 0.35f, 0.19f};
+        const Vec3 thatchL{0.62f, 0.49f, 0.28f};
+        const Vec3 glow{1.0f, 0.78f, 0.36f};
+        const Vec3 moss{0.18f, 0.42f, 0.14f};
+
+        // Stone foundation plinth + cream plaster main hall
+        mb.addBox({0.0f, 0.28f, 0.0f}, {3.65f, 0.32f, 2.55f}, stoneD, 2.0f);
+        mb.addBox({0.0f, 1.85f, 0.0f}, {3.40f, 1.35f, 2.28f}, plaster, 3.0f);
+
+        // Dark oak half-timber framing posts, horizontal rails & diagonal braces
+        for (int ix = -1; ix <= 1; ++ix) {
+            float x = ix * 3.36f;
+            for (int iz = -1; iz <= 1; iz += 2) {
+                mb.addBox({x, 1.85f, iz * 2.28f}, {0.14f, 1.38f, 0.14f}, oakD, 3.0f);
+            }
+        }
+        for (int iz = -1; iz <= 1; iz += 2) {
+            float z = iz * 2.30f;
+            mb.addBox({0.0f, 0.62f, z}, {3.46f, 0.11f, 0.11f}, oakD, 3.0f);
+            mb.addBox({0.0f, 1.88f, z}, {3.46f, 0.11f, 0.11f}, oakD, 3.0f);
+            mb.addBox({0.0f, 3.12f, z}, {3.46f, 0.12f, 0.12f}, oakD, 3.0f);
+            mb.addBox({-1.68f, 1.85f, z}, {0.11f, 1.34f, 0.11f}, oakD, 3.0f);
+            mb.addBox({ 1.68f, 1.85f, z}, {0.11f, 1.34f, 0.11f}, oakD, 3.0f);
+            // Warm glowing mullioned cottage windows
+            mb.addBox({-1.05f, 1.68f, iz * 2.31f}, {0.42f, 0.44f, 0.08f}, glow, 5.0f);
+            mb.addBox({ 2.45f, 1.68f, iz * 2.31f}, {0.42f, 0.44f, 0.08f}, glow, 5.0f);
+            // Window framing cross-mullions
+            mb.addBox({-1.05f, 1.68f, iz * 2.36f}, {0.04f, 0.46f, 0.04f}, oakD, 3.0f);
+            mb.addBox({ 2.45f, 1.68f, iz * 2.36f}, {0.04f, 0.46f, 0.04f}, oakD, 3.0f);
+        }
+        // Diagonal timber braces on front corners
+        mb.addOrientedBox({-2.55f, 2.45f, 2.31f}, {0.72f, 0.08f, 0.08f}, normalize({0.78f, 0.62f, 0.0f}), {0, 0, 1}, normalize({-0.62f, 0.78f, 0.0f}), oakD, 3.0f);
+        mb.addOrientedBox({ 2.55f, 1.25f, 2.31f}, {0.72f, 0.08f, 0.08f}, normalize({-0.78f, 0.62f, 0.0f}), {0, 0, 1}, normalize({-0.62f, -0.78f, 0.0f}), oakD, 3.0f);
+
+        // Front projecting entrance porch wing + arched wooden door
+        mb.addBox({0.92f, 1.48f, 2.95f}, {1.05f, 1.25f, 0.78f}, plaster, 3.0f);
+        mb.addBox({0.92f, 1.18f, 3.74f}, {0.48f, 0.88f, 0.08f}, {0.34f, 0.22f, 0.12f}, 3.0f);
+        mb.addBox({0.92f, 2.15f, 3.74f}, {0.52f, 0.10f, 0.12f}, oakD, 3.0f);
+
+        // Steep sculpted overhanging golden-brown thatched gable roof (2 pitched planes + ridge roll)
+        mb.addOrientedBox({0.0f, 4.18f,  1.45f}, {3.95f, 0.26f, 2.08f}, {1, 0, 0}, normalize({0, 0.78f, -0.62f}), normalize({0, 0.62f, 0.78f}), thatchL, 3.0f);
+        mb.addOrientedBox({0.0f, 4.18f, -1.45f}, {3.95f, 0.26f, 2.08f}, {1, 0, 0}, normalize({0, 0.78f,  0.62f}), normalize({0,-0.62f, 0.78f}), thatchD, 3.0f);
+        mb.addCapsule({-3.95f, 5.26f, 0.0f}, {3.95f, 5.26f, 0.0f}, 0.34f, 0.34f, 8, 3, thatchD, thatchL, 3.0f);
+        // Solid triangular gable fill blocks
+        mb.addOrientedBox({-3.36f, 3.65f, 0.0f}, {0.14f, 1.15f, 1.15f}, {1, 0, 0}, normalize({0, 0.707f, 0.707f}), normalize({0, -0.707f, 0.707f}), plaster, 3.0f);
+        mb.addOrientedBox({ 3.36f, 3.65f, 0.0f}, {0.14f, 1.15f, 1.15f}, {1, 0, 0}, normalize({0, 0.707f, 0.707f}), normalize({0, -0.707f, 0.707f}), plaster, 3.0f);
+
+        // Porch thatched roof & charming front dormer window
+        mb.addOrientedBox({0.92f, 3.10f, 3.05f}, {1.28f, 0.22f, 1.05f}, {1, 0, 0}, normalize({0, 0.86f, -0.50f}), normalize({0, 0.50f, 0.86f}), thatchL, 3.0f);
+        mb.addBox({-1.15f, 3.92f, 1.68f}, {0.58f, 0.52f, 0.62f}, plaster, 3.0f);
+        mb.addBox({-1.15f, 3.92f, 2.31f}, {0.32f, 0.30f, 0.06f}, glow, 5.0f);
+        mb.addOrientedBox({-1.15f, 4.46f, 1.72f}, {0.72f, 0.16f, 0.72f}, {1, 0, 0}, normalize({0, 0.90f, -0.44f}), normalize({0, 0.44f, 0.90f}), thatchL, 3.0f);
+
+        // Tall craggy fieldstone chimney on right back edge
+        mb.addCragRock({2.05f, 3.65f, -1.65f}, 0.68f, 1.95f, 0.68f, stoneD, 1101u, 0.0f);
+        mb.addCragRock({2.05f, 5.55f, -1.65f}, 0.58f, 0.85f, 0.58f, stoneM, 1109u, 0.45f);
+        mb.addBox({2.05f, 6.28f, -1.65f}, {0.56f, 0.12f, 0.56f}, stoneD, 2.0f);
+
+        // Outdoor wooden garden table & benches beside porch
+        mb.addBox({-1.15f, 0.72f, 3.85f}, {0.92f, 0.06f, 0.52f}, {0.42f, 0.29f, 0.17f}, 3.0f);
+        mb.addBox({-1.85f, 0.36f, 3.85f}, {0.09f, 0.36f, 0.42f}, oakD, 3.0f);
+        mb.addBox({-0.45f, 0.36f, 3.85f}, {0.09f, 0.36f, 0.42f}, oakD, 3.0f);
+        mb.addBox({-1.15f, 0.42f, 4.58f}, {0.82f, 0.06f, 0.18f}, {0.42f, 0.29f, 0.17f}, 3.0f);
+
+        // Charming stone-ringed garden lily/koi pond right in front!
+        mb.addCylinder({-0.65f, 0.01f, 5.95f}, 1.38f, 1.38f, 0.08f, 12, {0.08f, 0.30f, 0.34f}, {0.12f, 0.42f, 0.46f}, 4.0f, 0, 0, true, true);
+        for (int i = 0; i < 10; ++i) {
+            float a = i * (TWO_PI / 10.0f);
+            float sa, ca; m_sincosf(a, sa, ca);
+            mb.addCragRock({-0.65f + ca * 1.44f, 0.08f, 5.95f + sa * 1.44f}, 0.32f, 0.22f, 0.28f, (i & 1) ? stoneM : stoneD, 1121u + i * 7u, 0.35f);
+        }
+        // Lily pads & tiny orange koi flecks
+        mb.addCylinder({-0.95f, 0.09f, 5.75f}, 0.24f, 0.24f, 0.03f, 8, moss, moss * 1.1f, 1.0f, 0, 0, true, true);
+        mb.addCylinder({-0.30f, 0.09f, 6.20f}, 0.22f, 0.22f, 0.03f, 8, moss * 0.95f, moss * 1.12f, 1.0f, 0, 0, true, true);
+        mb.addSphere({-0.55f, 0.10f, 5.65f}, 0.10f, 0.04f, 0.05f, 4, 6, {0.98f, 0.48f, 0.14f}, 5.0f);
+        mb.addSphere({-0.88f, 0.10f, 6.25f}, 0.09f, 0.04f, 0.05f, 4, 6, {0.98f, 0.72f, 0.20f}, 5.0f);
+
+        // Roof edge moss accents
+        mb.addSphere({-2.25f, 4.95f,  0.42f}, 0.65f, 0.22f, 0.48f, 5, 8, moss, 1.0f, 0.0f, 0.18f, 1151u);
+        mb.addSphere({ 1.85f, 4.88f, -0.52f}, 0.72f, 0.24f, 0.52f, 5, 8, moss * 1.06f, 1.0f, 0.0f, 0.18f, 1153u);
+        lib.meshes[MESH_FOREST_COTTAGE_A] = mb.finalize(arena);
+    }
+
+    // MESH_FOREST_COTTAGE_B (152): Mossy cobble-stone forest cottage w/ steep curved moss roof, gnarled tree & stone-arch steps (bild_2.png!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 5600, 18000);
+        const Vec3 stoneD{0.34f, 0.37f, 0.38f};
+        const Vec3 stoneM{0.48f, 0.50f, 0.48f};
+        const Vec3 woodD{0.28f, 0.19f, 0.12f};
+        const Vec3 woodM{0.40f, 0.27f, 0.15f};
+        const Vec3 mossD{0.16f, 0.34f, 0.12f};
+        const Vec3 mossL{0.25f, 0.48f, 0.16f};
+        const Vec3 bark{0.26f, 0.21f, 0.15f};
+        const Vec3 glow{1.0f, 0.76f, 0.34f};
+
+        // Solid cobblestone masonry core wrapped in protruding cleaved fieldstone blocks
+        mb.addBox({0.0f, 1.95f, 0.0f}, {2.65f, 1.95f, 2.35f}, stoneD, 2.0f);
+        for (int i = 0; i < 10; ++i) {
+            float sx = -2.45f + (i % 5) * 1.22f;
+            float sy = 0.75f + (i / 5) * 1.45f;
+            mb.addCragRock({sx, sy,  2.35f}, 0.54f, 0.48f, 0.30f, (i & 1) ? stoneM : stoneD, 1201u + i * 7u, 0.0f);
+            mb.addCragRock({sx, sy, -2.35f}, 0.54f, 0.48f, 0.30f, (i & 1) ? stoneD : stoneM, 1237u + i * 7u, 0.0f);
+        }
+        // High gable stone triangles
+        mb.addOrientedBox({0.0f, 4.15f,  2.22f}, {1.62f, 1.62f, 0.24f}, normalize({0.707f, 0.707f, 0.0f}), normalize({-0.707f, 0.707f, 0.0f}), {0, 0, 1}, stoneM, 2.0f);
+        mb.addOrientedBox({0.0f, 4.15f, -2.22f}, {1.62f, 1.62f, 0.24f}, normalize({0.707f, 0.707f, 0.0f}), normalize({-0.707f, 0.707f, 0.0f}), {0, 0, 1}, stoneM, 2.0f);
+
+        // Recessed warm arched wooden door framed by rough granite voussoirs
+        mb.addBox({0.58f, 1.15f, 2.40f}, {0.58f, 1.12f, 0.14f}, woodM, 3.0f);
+        for (int a = 0; a < 7; ++a) {
+            float ang = static_cast<float>(a) / 6.0f * PI;
+            mb.addCragRock({0.58f + m_cosf(ang) * 0.78f, 1.55f + m_sinf(ang) * 0.85f, 2.48f}, 0.26f, 0.26f, 0.22f, stoneM, 1277u + a * 5u, 0.0f);
+        }
+        // Warm glowing lower & upper gable windows
+        mb.addBox({-1.15f, 1.58f, 2.42f}, {0.48f, 0.48f, 0.09f}, glow, 5.0f);
+        mb.addBox({-1.15f, 1.58f, 2.48f}, {0.04f, 0.50f, 0.04f}, woodD, 3.0f);
+        mb.addBox({-1.15f, 1.58f, 2.48f}, {0.50f, 0.04f, 0.04f}, woodD, 3.0f);
+        mb.addBox({ 0.0f,  4.05f, 2.42f}, {0.36f, 0.46f, 0.09f}, glow, 5.0f);
+        mb.addBox({ 0.0f,  4.05f, 2.48f}, {0.04f, 0.48f, 0.04f}, woodD, 3.0f);
+
+        // Steep sweeping saddle gable roof thickly carpeted in lush moss (mat=1)
+        mb.addOrientedBox({-1.65f, 4.78f, 0.0f}, {2.45f, 0.28f, 2.95f}, normalize({0.58f, 0.81f, 0.0f}), normalize({-0.81f, 0.58f, 0.0f}), {0, 0, 1}, woodD, 3.0f);
+        mb.addOrientedBox({ 1.65f, 4.78f, 0.0f}, {2.45f, 0.28f, 2.95f}, normalize({-0.58f, 0.81f, 0.0f}), normalize({-0.81f, -0.58f, 0.0f}), {0, 0, 1}, woodD, 3.0f);
+        mb.addCapsule({0.0f, 6.42f, -3.05f}, {0.0f, 6.42f, 3.05f}, 0.26f, 0.26f, 8, 3, mossD, mossL, 1.0f);
+        // Thick mossy roof carpet puffs draped along both slopes
+        for (int i = 0; i < 6; ++i) {
+            float z = -2.2f + i * 0.88f;
+            mb.addSphere({-1.35f, 5.25f, z}, 0.92f, 0.34f, 0.78f, 5, 8, (i & 1) ? mossL : mossD, 1.0f, 0.0f, 0.18f, 1301u + i * 5u);
+            mb.addSphere({ 1.35f, 5.25f, z}, 0.92f, 0.34f, 0.78f, 5, 8, (i & 1) ? mossD : mossL, 1.0f, 0.0f, 0.18f, 1327u + i * 5u);
+        }
+
+        // Massive gnarled woodland tree trunk with flaring mossy roots hugging the right side!
+        mb.addCapsule({2.95f, -0.2f, 0.55f}, {3.15f, 4.8f, 0.35f}, 0.78f, 0.52f, 10, 4, bark, bark * 1.15f, 3.0f);
+        mb.addCapsule({3.15f, 4.6f, 0.35f}, {3.85f, 7.6f, -0.15f}, 0.44f, 0.24f, 8, 3, bark, bark * 1.12f, 3.0f);
+        mb.addCapsule({3.05f, 4.5f, 0.45f}, {2.15f, 7.2f, 0.85f}, 0.36f, 0.18f, 8, 3, bark, bark * 1.10f, 3.0f);
+        mb.addCapsule({2.95f, 0.45f, 0.55f}, {2.05f, -0.1f, 1.85f}, 0.32f, 0.14f, 6, 3, bark, mossD, 3.0f);
+        mb.addCapsule({3.05f, 0.55f, 0.55f}, {3.95f, -0.1f, 1.65f}, 0.34f, 0.16f, 6, 3, bark, mossD, 3.0f);
+        mb.addFoliageCloud({3.25f, 7.8f, 0.25f}, 2.45f, 1.65f, 2.25f, {0.10f, 0.28f, 0.11f}, {0.26f, 0.52f, 0.16f}, 0.22f, 1361u);
+
+        // Little mossy stone-arch footbridge / stepping stones leading up to the arched door
+        for (int s = 0; s < 5; ++s) {
+            float sz = 2.85f + s * 0.72f;
+            float sy = 0.08f + m_sinf(s / 4.0f * PI) * 0.24f;
+            mb.addCragRock({0.58f, sy, sz}, 0.88f, 0.18f, 0.36f, (s & 1) ? stoneM : stoneD, 1373u + s * 7u, 0.55f);
+        }
+        mb.addSphere({-0.38f, 0.28f, 4.10f}, 0.48f, 0.22f, 0.75f, 5, 8, mossL, 1.0f, 0.0f, 0.18f, 1381u);
+        mb.addSphere({ 1.54f, 0.28f, 4.10f}, 0.48f, 0.22f, 0.75f, 5, 8, mossD, 1.0f, 0.0f, 0.18f, 1399u);
+        lib.meshes[MESH_FOREST_COTTAGE_B] = mb.finalize(arena);
+    }
+
+    // Valheim Forest Troll (MESH_VTROLL_BODY=153, MESH_VTROLL_ARM=154, MESH_VTROLL_LEG=155 — ~5.4m tall hunched silhouette!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 2800, 9000);
+        const Vec3 skinD{0.22f, 0.42f, 0.56f};
+        const Vec3 skinM{0.30f, 0.53f, 0.69f};
+        const Vec3 loinC{0.32f, 0.24f, 0.16f};
+        const Vec3 hairC{0.20f, 0.16f, 0.12f};
+
+        const MeshBuilder::LoftRing body[9] = {
+            {{0.0f, 1.52f, -0.08f}, 0.88f, 0.76f, 0.72f, loinC, loinC, 0.0f}, // hips / tattered loincloth
+            {{0.0f, 2.02f,  0.04f}, 1.02f, 0.88f, 0.82f, loinC, loinC * 1.1f, 0.0f}, // sagging potbelly base
+            {{0.0f, 2.68f,  0.14f}, 1.06f, 0.90f, 0.88f, skinD, skinM, 0.0f}, // barrel belly
+            {{0.0f, 3.35f,  0.18f}, 1.18f, 0.90f, 0.86f, skinM, skinD, 0.0f}, // massive chest
+            {{0.0f, 3.92f,  0.22f}, 1.24f, 0.84f, 0.80f, skinM, skinD, 0.0f}, // hunched Valheim shoulders
+            {{0.0f, 4.38f,  0.34f}, 0.82f, 0.68f, 0.64f, skinD, skinM, 0.0f}, // thick slouched neck
+            {{0.0f, 4.78f,  0.54f}, 0.68f, 0.62f, 0.60f, skinM, skinD, 0.0f}, // heavy jaw/head
+            {{0.0f, 5.15f,  0.58f}, 0.62f, 0.54f, 0.52f, skinM, skinD, 0.0f}, // brow crown
+            {{0.0f, 5.38f,  0.52f}, 0.36f, 0.30f, 0.30f, hairC, hairC, 0.0f}, // skull top
+        };
+        mb.addLoft(body, 9, 14, 6.0f, 0.14f, 0.12f, false);
+        // Bulbous drooping Valheim troll nose, heavy brow ridge & dark eyes
+        mb.addCapsule({0.0f, 4.92f, 1.02f}, {0.0f, 4.52f, 1.28f}, 0.16f, 0.24f, 8, 3, skinM, skinD, 6.0f);
+        mb.addBox({0.0f, 5.06f, 1.04f}, {0.42f, 0.11f, 0.18f}, skinD, 6.0f);
+        mb.addSphere({-0.22f, 4.94f, 1.08f}, 0.08f, 0.07f, 0.07f, 5, 8, {0.06f, 0.07f, 0.09f}, 6.0f);
+        mb.addSphere({ 0.22f, 4.94f, 1.08f}, 0.08f, 0.07f, 0.07f, 5, 8, {0.06f, 0.07f, 0.09f}, 6.0f);
+        // Shaggy hanging mane of dark moss-brown hair cascading over back & shoulders
+        mb.addSphere({ 0.0f, 5.18f, 0.32f}, 0.72f, 0.44f, 0.72f, 6, 10, hairC, 6.0f, 0.0f, 0.18f, 1409u);
+        mb.addSphere({-0.54f, 4.55f, 0.14f}, 0.42f, 0.72f, 0.44f, 5, 8, hairC, 6.0f, 0.0f, 0.18f, 1423u);
+        mb.addSphere({ 0.54f, 4.55f, 0.14f}, 0.42f, 0.72f, 0.44f, 5, 8, hairC, 6.0f, 0.0f, 0.18f, 1427u);
+        mb.addSphere({ 0.0f, 4.25f, -0.32f}, 0.68f, 0.85f, 0.46f, 5, 10, hairC * 1.1f, 6.0f, 0.0f, 0.18f, 1429u);
+        // Tattered loincloth apron flaps + rope belt
+        mb.addBox({0.0f, 1.72f, 0.84f}, {0.58f, 0.46f, 0.14f}, loinC, 6.0f);
+        mb.addBox({0.0f, 1.74f,-0.80f}, {0.62f, 0.48f, 0.14f}, loinC, 6.0f);
+        lib.meshes[MESH_VTROLL_BODY] = mb.finalize(arena);
+    }
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 900, 2800);
+        const Vec3 skinM{0.30f, 0.53f, 0.69f};
+        const Vec3 skinD{0.22f, 0.42f, 0.56f};
+        const Vec3 hairC{0.20f, 0.16f, 0.12f};
+        mb.addCapsule({0.0f,  0.00f, 0.0f}, {0.0f, -1.05f, 0.08f}, 0.36f, 0.28f, 10, 4, skinM, skinD, 6.0f);
+        mb.addCapsule({0.0f, -1.05f, 0.08f}, {0.0f, -2.05f, 0.18f}, 0.28f, 0.32f, 10, 4, skinD, skinM, 6.0f);
+        mb.addSphere({0.0f, -2.20f, 0.22f}, 0.34f, 0.30f, 0.30f, 6, 8, skinD, 6.0f); // knobby fist
+        mb.addSphere({0.0f, -1.35f, -0.10f}, 0.28f, 0.36f, 0.22f, 5, 8, hairC, 6.0f, 0.0f, 0.18f, 1433u); // forearm hair
+        lib.meshes[MESH_VTROLL_ARM] = mb.finalize(arena);
+    }
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 900, 2600);
+        const Vec3 skinM{0.30f, 0.53f, 0.69f};
+        const Vec3 skinD{0.22f, 0.42f, 0.56f};
+        mb.addCapsule({0.0f,  0.00f, 0.0f}, {0.0f, -0.92f, 0.06f}, 0.44f, 0.36f, 10, 4, skinD, skinM, 6.0f);
+        mb.addCapsule({0.0f, -0.92f, 0.06f}, {0.0f, -1.68f, -0.02f}, 0.34f, 0.36f, 10, 4, skinM, skinD, 6.0f);
+        mb.addSphere({0.0f, -1.78f, 0.20f}, 0.36f, 0.20f, 0.50f, 5, 8, skinD, 6.0f); // broad foot
+        lib.meshes[MESH_VTROLL_LEG] = mb.finalize(arena);
+    }
+
+    // Shared Heavy Columnar Dinosaur Pillar Leg (MESH_DINO_LEG = 158, pivot at hip {0,0,0})
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 750, 2200);
+        const Vec3 col{0.58f, 0.54f, 0.44f};
+        mb.addCapsule({0.0f, 0.0f, 0.0f}, {0.0f, -0.62f, 0.02f}, 0.30f, 0.22f, 10, 4, col * 0.92f, col, 6.0f);
+        mb.addCapsule({0.0f, -0.62f, 0.02f}, {0.0f, -1.10f, 0.0f}, 0.22f, 0.24f, 10, 4, col, col * 0.88f, 6.0f);
+        mb.addSphere({0.0f, -1.14f, 0.12f}, 0.26f, 0.14f, 0.32f, 5, 8, col * 0.82f, 6.0f);
+        lib.meshes[MESH_DINO_LEG] = mb.finalize(arena);
+    }
+
+    // Jurassic Park Triceratops (BODY=156, HEAD=157)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1800, 5600);
+        const Vec3 hideD{0.34f, 0.32f, 0.26f};
+        const Vec3 hideL{0.52f, 0.46f, 0.36f};
+        const MeshBuilder::LoftRing body[10] = {
+            {{0.0f, 0.88f, -2.55f}, 0.10f, 0.10f, 0.09f, hideD, hideD, 0.0f},
+            {{0.0f, 1.05f, -1.85f}, 0.34f, 0.32f, 0.28f, hideD, hideL, 0.0f},
+            {{0.0f, 1.24f, -1.05f}, 0.64f, 0.62f, 0.54f, hideD, hideL, 0.0f},
+            {{0.0f, 1.40f, -0.35f}, 0.84f, 0.78f, 0.68f, hideL, hideD, 0.0f},
+            {{0.0f, 1.44f,  0.30f}, 0.88f, 0.78f, 0.72f, hideL, hideD, 0.0f},
+            {{0.0f, 1.38f,  0.90f}, 0.80f, 0.72f, 0.66f, hideD, hideL, 0.0f},
+            {{0.0f, 1.30f,  1.32f}, 0.62f, 0.56f, 0.52f, hideD, hideL, 0.0f},
+            {{0.0f, 1.24f,  1.62f}, 0.48f, 0.46f, 0.44f, hideD, hideD, 0.0f},
+            {{0.0f, 1.22f,  1.80f}, 0.40f, 0.40f, 0.38f, hideD, hideD, 0.0f},
+            {{0.0f, 1.22f,  1.92f}, 0.34f, 0.34f, 0.32f, hideD, hideD, 0.0f},
+        };
+        mb.addLoft(body, 10, 12, 6.0f, 0.06f, 0.10f, false);
+        lib.meshes[MESH_DINO_TRIC_BODY] = mb.finalize(arena);
+    }
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1400, 4200);
+        const Vec3 hideD{0.34f, 0.32f, 0.26f};
+        const Vec3 hideL{0.56f, 0.48f, 0.36f};
+        const Vec3 hornC{0.92f, 0.86f, 0.72f};
+        // Skull + parrot-like beak
+        mb.addSphere({0.0f, 0.0f, 0.45f}, 0.46f, 0.42f, 0.62f, 6, 10, hideL, 6.0f);
+        mb.addCapsule({0.0f, -0.06f, 0.88f}, {0.0f, -0.22f, 1.42f}, 0.32f, 0.18f, 8, 3, hideD, hideD, 6.0f);
+        // Iconic broad flared Triceratops frill behind brow
+        mb.addSphere({0.0f, 0.46f, 0.06f}, 1.02f, 0.86f, 0.22f, 6, 12, hideD, 6.0f, 0.0f, 0.10f, 1451u);
+        // 2 long forward-curving ivory brow horns + 1 nose horn
+        mb.addCapsule({-0.30f, 0.30f, 0.42f}, {-0.38f, 0.56f, 1.42f}, 0.11f, 0.025f, 8, 4, hornC * 0.88f, hornC, 6.0f);
+        mb.addCapsule({ 0.30f, 0.30f, 0.42f}, { 0.38f, 0.56f, 1.42f}, 0.11f, 0.025f, 8, 4, hornC * 0.88f, hornC, 6.0f);
+        mb.addCapsule({ 0.0f,  0.04f, 1.24f}, { 0.0f,  0.34f, 1.48f}, 0.08f, 0.022f, 6, 3, hornC * 0.88f, hornC, 6.0f);
+        lib.meshes[MESH_DINO_TRIC_HEAD] = mb.finalize(arena);
+    }
+
+    // Jurassic Park Stegosaurus (BODY=159 — arched back, alternating diamond plates, 4 tail spikes!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 2600, 8400);
+        const Vec3 hideD{0.34f, 0.38f, 0.24f};
+        const Vec3 hideL{0.50f, 0.52f, 0.30f};
+        const Vec3 plateC{0.78f, 0.36f, 0.18f};
+        const Vec3 spikeC{0.92f, 0.86f, 0.72f};
+        const MeshBuilder::LoftRing body[11] = {
+            {{0.0f, 1.00f, -2.95f}, 0.10f, 0.10f, 0.09f, hideD, hideD, 0.0f},
+            {{0.0f, 1.15f, -2.15f}, 0.28f, 0.26f, 0.24f, hideD, hideL, 0.0f},
+            {{0.0f, 1.38f, -1.35f}, 0.52f, 0.50f, 0.44f, hideD, hideL, 0.0f},
+            {{0.0f, 1.62f, -0.55f}, 0.74f, 0.76f, 0.62f, hideL, hideD, 0.0f},
+            {{0.0f, 1.66f,  0.15f}, 0.76f, 0.78f, 0.64f, hideL, hideD, 0.0f},
+            {{0.0f, 1.46f,  0.85f}, 0.62f, 0.60f, 0.52f, hideD, hideL, 0.0f},
+            {{0.0f, 1.24f,  1.45f}, 0.42f, 0.40f, 0.36f, hideD, hideL, 0.0f},
+            {{0.0f, 1.14f,  1.95f}, 0.26f, 0.24f, 0.22f, hideD, hideD, 0.0f},
+            {{0.0f, 1.10f,  2.35f}, 0.20f, 0.20f, 0.18f, hideD, hideD, 0.0f},
+            {{0.0f, 1.06f,  2.65f}, 0.16f, 0.16f, 0.14f, hideD, hideD, 0.0f},
+            {{0.0f, 1.04f,  2.85f}, 0.10f, 0.10f, 0.10f, hideD, hideD, 0.0f},
+        };
+        mb.addLoft(body, 11, 12, 6.0f, 0.06f, 0.06f, false);
+        // 10 alternating diamond-shaped terracotta-amber dorsal plates!
+        for (int p = 0; p < 10; ++p) {
+            float t = static_cast<float>(p) / 9.0f;
+            float pz = -1.65f + t * 2.85f;
+            float px = (p & 1) ? 0.16f : -0.16f;
+            float ph = 0.26f + m_sinf(t * PI) * 0.40f;
+            float py = 1.62f + m_sinf(t * PI) * 0.72f + ph * 0.55f;
+            mb.addOrientedBox({px, py, pz}, {0.06f, ph, ph * 0.68f}, {1, 0, 0}, normalize({0, 0.78f, 0.62f}), normalize({0, -0.62f, 0.78f}), plateC, 6.0f);
+        }
+        // 4 ivory thagomizer tail spikes
+        mb.addCapsule({-0.14f, 1.08f, -2.55f}, {-0.62f, 1.48f, -2.95f}, 0.07f, 0.018f, 6, 3, spikeC * 0.86f, spikeC, 6.0f);
+        mb.addCapsule({ 0.14f, 1.08f, -2.55f}, { 0.62f, 1.48f, -2.95f}, 0.07f, 0.018f, 6, 3, spikeC * 0.86f, spikeC, 6.0f);
+        mb.addCapsule({-0.12f, 1.02f, -2.85f}, {-0.52f, 1.32f, -3.28f}, 0.06f, 0.016f, 6, 3, spikeC * 0.86f, spikeC, 6.0f);
+        mb.addCapsule({ 0.12f, 1.02f, -2.85f}, { 0.52f, 1.32f, -3.28f}, 0.06f, 0.016f, 6, 3, spikeC * 0.86f, spikeC, 6.0f);
+        lib.meshes[MESH_DINO_STEGO_BODY] = mb.finalize(arena);
+    }
+
+    // Jurassic Park Brachiosaurus (BODY=160, NECK=161 — graceful ~5.8m total height, moderate & majestic!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1800, 5600);
+        const Vec3 hideD{0.44f, 0.41f, 0.36f};
+        const Vec3 hideL{0.58f, 0.53f, 0.45f};
+        const MeshBuilder::LoftRing body[9] = {
+            {{0.0f, 1.15f, -3.45f}, 0.10f, 0.10f, 0.09f, hideD, hideD, 0.0f},
+            {{0.0f, 1.38f, -2.45f}, 0.34f, 0.32f, 0.28f, hideD, hideL, 0.0f},
+            {{0.0f, 1.72f, -1.40f}, 0.62f, 0.60f, 0.52f, hideD, hideL, 0.0f},
+            {{0.0f, 1.98f, -0.55f}, 0.82f, 0.78f, 0.68f, hideL, hideD, 0.0f},
+            {{0.0f, 2.18f,  0.25f}, 0.90f, 0.84f, 0.76f, hideL, hideD, 0.0f},
+            {{0.0f, 2.38f,  0.95f}, 0.86f, 0.80f, 0.74f, hideL, hideD, 0.0f},
+            {{0.0f, 2.50f,  1.45f}, 0.68f, 0.66f, 0.60f, hideD, hideL, 0.0f},
+            {{0.0f, 2.55f,  1.72f}, 0.50f, 0.50f, 0.46f, hideD, hideD, 0.0f},
+            {{0.0f, 2.58f,  1.88f}, 0.38f, 0.38f, 0.36f, hideD, hideD, 0.0f},
+        };
+        mb.addLoft(body, 9, 12, 6.0f, 0.08f, 0.10f, false);
+        lib.meshes[MESH_DINO_BRACH_BODY] = mb.finalize(arena);
+    }
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 1500, 4600);
+        const Vec3 hideD{0.44f, 0.41f, 0.36f};
+        const Vec3 hideL{0.58f, 0.53f, 0.45f};
+        // Pivot at shoulder {0,0,0} (~2.5m off ground), reaching y=+3.30m -> total head ~5.8m!
+        const MeshBuilder::LoftRing neck[7] = {
+            {{0.0f, 0.00f, 0.00f}, 0.42f, 0.42f, 0.40f, hideD, hideL, 0.0f},
+            {{0.0f, 0.65f, 0.38f}, 0.36f, 0.36f, 0.34f, hideD, hideL, 0.0f},
+            {{0.0f, 1.38f, 0.68f}, 0.31f, 0.31f, 0.29f, hideL, hideD, 0.0f},
+            {{0.0f, 2.15f, 0.88f}, 0.27f, 0.27f, 0.25f, hideL, hideD, 0.0f},
+            {{0.0f, 2.82f, 1.05f}, 0.24f, 0.24f, 0.22f, hideL, hideD, 0.0f},
+            {{0.0f, 3.16f, 1.24f}, 0.23f, 0.25f, 0.22f, hideL, hideD, 0.0f},
+            {{0.0f, 3.12f, 1.54f}, 0.19f, 0.18f, 0.16f, hideD, hideD, 0.0f},
+        };
+        mb.addLoft(neck, 7, 10, 6.0f, 0.10f, 0.08f, false);
+        mb.addSphere({0.0f, 3.30f, 1.36f}, 0.20f, 0.22f, 0.24f, 5, 8, hideL, 6.0f); // domed nasal crest
+        lib.meshes[MESH_DINO_BRACH_NECK] = mb.finalize(arena);
+    }
+
+    // Jurassic Park Parasaurolophus (BODY=162, LEG=163 — agile crested duck-billed herbivore!)
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 2000, 6200);
+        const Vec3 hideD{0.46f, 0.44f, 0.24f};
+        const Vec3 hideL{0.66f, 0.56f, 0.30f};
+        const Vec3 crestC{0.72f, 0.28f, 0.16f};
+        const MeshBuilder::LoftRing body[10] = {
+            {{0.0f, 1.28f, -2.85f}, 0.08f, 0.08f, 0.07f, hideD, hideD, 0.0f},
+            {{0.0f, 1.34f, -1.95f}, 0.24f, 0.22f, 0.20f, hideD, hideL, 0.0f},
+            {{0.0f, 1.40f, -1.05f}, 0.42f, 0.40f, 0.36f, hideD, hideL, 0.0f},
+            {{0.0f, 1.46f, -0.25f}, 0.56f, 0.52f, 0.48f, hideL, hideD, 0.0f},
+            {{0.0f, 1.54f,  0.45f}, 0.52f, 0.48f, 0.44f, hideL, hideD, 0.0f},
+            {{0.0f, 1.72f,  0.98f}, 0.34f, 0.32f, 0.30f, hideD, hideL, 0.0f},
+            {{0.0f, 2.02f,  1.34f}, 0.24f, 0.23f, 0.22f, hideD, hideL, 0.0f},
+            {{0.0f, 2.24f,  1.58f}, 0.22f, 0.22f, 0.20f, hideL, hideD, 0.0f},
+            {{0.0f, 2.18f,  1.88f}, 0.18f, 0.16f, 0.15f, hideL, hideD, 0.0f},
+            {{0.0f, 2.10f,  2.14f}, 0.14f, 0.10f, 0.10f, hideD, hideD, 0.0f},
+        };
+        mb.addLoft(body, 10, 12, 6.0f, 0.06f, 0.06f, false);
+        // Unmistakable long backward-sweeping hollow crest
+        mb.addCapsule({0.0f, 2.28f, 1.66f}, {0.0f, 2.74f, 0.62f}, 0.12f, 0.048f, 8, 4, crestC, crestC * 0.85f, 6.0f);
+        // Small tucked forelimbs
+        mb.addCapsule({-0.36f, 1.38f, 0.62f}, {-0.38f, 0.96f, 0.94f}, 0.11f, 0.07f, 6, 3, hideD, hideL, 6.0f);
+        mb.addCapsule({ 0.36f, 1.38f, 0.62f}, { 0.38f, 0.96f, 0.94f}, 0.11f, 0.07f, 6, 3, hideD, hideL, 6.0f);
+        lib.meshes[MESH_DINO_PARA_BODY] = mb.finalize(arena);
+    }
+    {
+        scratch.reset();
+        MeshBuilder mb;
+        mb.init(scratch, 800, 2400);
+        const Vec3 hideD{0.46f, 0.44f, 0.24f};
+        const Vec3 hideL{0.66f, 0.56f, 0.30f};
+        mb.addCapsule({0.0f,  0.00f,  0.00f}, {0.0f, -0.68f,  0.18f}, 0.26f, 0.17f, 8, 4, hideD, hideL, 6.0f);
+        mb.addCapsule({0.0f, -0.68f,  0.18f}, {0.0f, -1.28f, -0.06f}, 0.16f, 0.12f, 8, 4, hideL, hideD, 6.0f);
+        mb.addSphere({0.0f, -1.32f, 0.16f}, 0.18f, 0.10f, 0.26f, 5, 8, hideD, 6.0f);
+        lib.meshes[MESH_DINO_PARA_LEG] = mb.finalize(arena);
+    }
+}
+
 void buildAllMeshes(MeshLibrary& lib, Arena& arena) {
     uint8_t* scratchBuf = arena.alloc<uint8_t>(2 * 1024 * 1024, 16);
     Arena scratch;
@@ -3068,6 +3477,7 @@ void buildAllMeshes(MeshLibrary& lib, Arena& arena) {
     buildAnimalsAndNpcs(lib, arena, scratch);
     buildGrassAndQuad(lib, arena, scratch);
     buildFishingAndSeaweedMeshes(lib, arena, scratch);
+    buildForestCottagesAndCreatures(lib, arena, scratch);
     fillWaterAndUpdraftVerts(lib, getActiveRealm());
 }
 

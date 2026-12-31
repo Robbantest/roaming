@@ -55,6 +55,7 @@ int main() {
             case ra::ANIMAL_BEAR: ++cBear; break;
             case ra::ANIMAL_FROG: ++cFrog; break;
             case ra::ANIMAL_BUTTERFLY: ++cBf; break;
+            default: break;
         }
     }
     assert(cHorse >= 10 && cWolf >= 6 && cBear >= 4 && cFrog >= 16 && cBf >= 30);
@@ -209,7 +210,12 @@ int main() {
             ra::MESH_GIANT_BODY, ra::MESH_GIANT_ARM, ra::MESH_GIANT_LEG,
             ra::MESH_FISHING_DOCK, ra::MESH_FISHING_ROD, ra::MESH_FISHING_JIG, ra::MESH_FISHING_LINE,
             ra::MESH_TREE_BIRCH, ra::MESH_TREE_ANCIENT_PINE,
-            ra::MESH_RUIN_PILLAR, ra::MESH_RUIN_ARCH, ra::MESH_SHRINE_CAIRN, ra::MESH_VIKING_MENHIR
+            ra::MESH_RUIN_PILLAR, ra::MESH_RUIN_ARCH, ra::MESH_SHRINE_CAIRN, ra::MESH_VIKING_MENHIR,
+            ra::MESH_FOREST_COTTAGE_A, ra::MESH_FOREST_COTTAGE_B,
+            ra::MESH_VTROLL_BODY, ra::MESH_VTROLL_ARM, ra::MESH_VTROLL_LEG,
+            ra::MESH_DINO_TRIC_BODY, ra::MESH_DINO_TRIC_HEAD, ra::MESH_DINO_LEG,
+            ra::MESH_DINO_STEGO_BODY, ra::MESH_DINO_BRACH_BODY, ra::MESH_DINO_BRACH_NECK,
+            ra::MESH_DINO_PARA_BODY, ra::MESH_DINO_PARA_LEG
         };
         const size_t meshCount = sizeof(solidIds) / sizeof(solidIds[0]);
         bool anyMeshFail = false;
@@ -289,9 +295,10 @@ int main() {
         std::printf("[PASS] BotW horse taming, spurs (3->2), and whistle summon (%.1fm -> %.1fm)\n", startDist, endDist);
     }
 
-    // 14. Twin Peaks: Everest snow/ice + switchback trail, Volcano ~half height concave caldera (snow-free)
+    // 14. Twin Peaks: Everest snow/ice + switchback trail, Volcano ~half height from ground level concave caldera (snow-free)
     {
         ra::setActiveRealm(0u);
+        float baseY = ra::terrainHeight(-225.0f, -24.0f);
         float evY = ra::terrainHeight(-310.0f, 4.0f);
         float volCenterY = ra::terrainHeight(-312.0f, -52.0f);
         float volRimY = volCenterY;
@@ -300,9 +307,9 @@ int main() {
             float ry = ra::terrainHeight(-312.0f + std::cos(a) * 14.0f, -52.0f + std::sin(a) * 14.0f);
             if (ry > volRimY) volRimY = ry;
         }
-        float ratio = volRimY / evY;
+        float ratio = (volRimY - baseY) / (evY - baseY);
         if (evY <= 95.0f || ratio < 0.45f || ratio > 0.55f || volRimY <= volCenterY + 8.0f) {
-            std::printf("[FAIL] Twin Peaks evY=%.2f volCenterY=%.2f volRimY=%.2f ratio=%.3f\n", evY, volCenterY, volRimY, ratio);
+            std::printf("[FAIL] Twin Peaks baseY=%.2f evY=%.2f volCenterY=%.2f volRimY=%.2f ratio=%.3f\n", baseY, evY, volCenterY, volRimY, ratio);
             assert(false);
         }
         ra::BiomeSample bv = ra::sampleBiome(-312.0f, -52.0f);
@@ -316,8 +323,8 @@ int main() {
         float dTrail = 999.0f, yTrail = 0.0f;
         assert(ra::everestTrailEval(-308.0f, 12.0f, dTrail, yTrail));
         assert(dTrail < 5.0f && yTrail > 90.0f);
-        std::printf("[PASS] Twin Peaks (Everest=%.1fm snow=%.2f ice=%.2f, Volcano rim=%.1fm / crater=%.1fm ratio=%.2f)\n",
-            evY, beTop.snow, beTop.ice, volRimY, volCenterY, ratio);
+        std::printf("[PASS] Twin Peaks (base=%.1fm Everest=%.1fm snow=%.2f ice=%.2f, Volcano rim=%.1fm / crater=%.1fm ratio=%.2f)\n",
+            baseY, evY, beTop.snow, beTop.ice, volRimY, volCenterY, ratio);
     }
 
     // 15. Peaceful patrolling Giants who wave on approach
@@ -751,8 +758,9 @@ int main() {
             assert(false);
         }
 
-        // Mirrored Twin Peaks in Realm 1 (Volcano ~half Everest height)
+        // Mirrored Twin Peaks in Realm 1 (Volcano ~half Everest height from ground level)
         gs.switchRealm(1u);
+        float r1BaseY = ra::terrainHeight(225.0f, -24.0f);
         float r1EvY = ra::terrainHeight(308.0f, 6.0f);
         float r1VolRimY = ra::terrainHeight(312.0f, -52.0f);
         for (int k = 0; k < 16; ++k) {
@@ -760,9 +768,9 @@ int main() {
             float ry = ra::terrainHeight(312.0f + std::cos(a) * 14.0f, -52.0f + std::sin(a) * 14.0f);
             if (ry > r1VolRimY) r1VolRimY = ry;
         }
-        float r1Ratio = r1VolRimY / r1EvY;
-        if (r1EvY < 98.0f || r1Ratio < 0.42f || r1Ratio > 0.58f) {
-            std::printf("[FAIL] R1 Twin Peaks ev=%.1f volRim=%.1f ratio=%.3f\n", r1EvY, r1VolRimY, r1Ratio);
+        float r1Ratio = (r1VolRimY - r1BaseY) / (r1EvY - r1BaseY);
+        if (r1EvY < 98.0f || r1Ratio < 0.45f || r1Ratio > 0.55f) {
+            std::printf("[FAIL] R1 Twin Peaks base=%.1f ev=%.1f volRim=%.1f ratio=%.3f\n", r1BaseY, r1EvY, r1VolRimY, r1Ratio);
             assert(false);
         }
         gs.switchRealm(0u);
@@ -944,6 +952,195 @@ int main() {
             mR0, pR0, mR1, pR1);
     }
 
-    std::printf("\nALL 29 TESTS PASSED!\n");
+    // 30. World expansion (1280m), forest cottages & branch trails, zero rocks on trails,
+    //     Valheim Forest Trolls, Glöddalen yellow->red->wine-red gradient, Jurassic Park dinosaurs & rim highlands
+    {
+        assert(ra::WORLD_SIZE == 1280.0f);
+
+        auto checkNoRocksOnTrails = [&](uint32_t realm) {
+            gs.switchRealm(realm);
+            int violations = 0;
+            for (uint32_t i = 0; i < gs.world.rockCount; ++i) {
+                const ra::Rock& r = gs.world.rocks[i];
+                float tm = ra::trailMask(r.pos.x, r.pos.z);
+                if (tm >= 0.06f) {
+                    std::printf("[FAIL] Realm %u rock %u at (%.1f, %.1f) has trailMask=%.3f\n",
+                        realm, i, r.pos.x, r.pos.z, tm);
+                    ++violations;
+                }
+            }
+            assert(violations == 0);
+        };
+        checkNoRocksOnTrails(0u);
+        checkNoRocksOnTrails(1u);
+
+        auto countCottagesAndCheckTrails = [&](uint32_t realm, int minCottages, int minTrolls) {
+            gs.switchRealm(realm);
+            int cottages = 0, nearTreesOk = 0;
+            for (uint32_t i = 0; i < gs.world.buildingCount; ++i) {
+                const ra::Building& b = gs.world.buildings[i];
+                if (b.kind != ra::BLD_FOREST_COTTAGE_A && b.kind != ra::BLD_FOREST_COTTAGE_B) continue;
+                ++cottages;
+                float bestTrail = 0.0f;
+                for (float dx = -22.0f; dx <= 22.0f; dx += 2.0f) {
+                    for (float dz = -22.0f; dz <= 22.0f; dz += 2.0f) {
+                        float tm = ra::trailMask(b.pos.x + dx, b.pos.z + dz);
+                        if (tm > bestTrail) bestTrail = tm;
+                    }
+                }
+                if (bestTrail <= 0.35f) {
+                    std::printf("[FAIL] Realm %u cottage at (%.1f, %.1f) missing nearby trail (best=%.3f)\n",
+                        realm, b.pos.x, b.pos.z, bestTrail);
+                    assert(false);
+                }
+                int tc = 0;
+                for (uint32_t t = 0; t < gs.world.treeCount; ++t) {
+                    if ((gs.world.trees[t].pos - b.pos).lenXZ() < 34.0f) ++tc;
+                }
+                if (tc >= 4) ++nearTreesOk;
+            }
+            assert(cottages >= minCottages && nearTreesOk == cottages);
+
+            int trolls = 0, trollIdx = -1;
+            for (uint32_t i = 0; i < gs.world.npcCount; ++i) {
+                if (gs.world.npcs[i].kind == ra::NPC_VALHEIM_TROLL) {
+                    if (trollIdx < 0) trollIdx = static_cast<int>(i);
+                    ++trolls;
+                }
+            }
+            assert(trolls >= minTrolls && trollIdx >= 0);
+            ra::Npc& tr = gs.world.npcs[trollIdx];
+            tr.waveAmount = 0.0f;
+            gs.mode = ra::MODE_PLAYING;
+            gs.playerPos = tr.pos + ra::Vec3{6.0f, 0.0f, 0.0f};
+            for (int f = 0; f < 16; ++f) gs.update(0.03f, empty);
+            assert(tr.waveAmount > 0.5f);
+            // Verify outward arm wave vector in render output
+            gs.buildRenderFrame(16.0f / 9.0f);
+            ra::Vec3 rightAxis{std::cos(tr.yaw), 0.0f, -std::sin(tr.yaw)};
+            bool foundTrollWave = false;
+            for (uint32_t b = 0; b < gs.renderer.batchCount; ++b) {
+                if (gs.renderer.batches[b].meshId != static_cast<uint32_t>(ra::MESH_VTROLL_ARM)) continue;
+                uint32_t start = gs.renderer.batches[b].start;
+                uint32_t count = gs.renderer.batches[b].count;
+                for (uint32_t k = 0; k < count; ++k) {
+                    const float* m = gs.renderer.instances[start + k].model;
+                    if ((ra::Vec3{m[12], m[13], m[14]} - tr.pos).lenXZ() > 2.5f) continue;
+                    ra::Vec3 armDir{-m[4], -m[5], -m[6]};
+                    if (armDir.y > 0.45f && ra::dot(armDir, rightAxis) > 0.35f) foundTrollWave = true;
+                }
+            }
+            assert(foundTrollWave);
+            return std::pair<int, int>{cottages, trolls};
+        };
+
+        auto ct0 = countCottagesAndCheckTrails(0u, 5, 3);
+        // Ensure zero dinosaurs in Realm 0
+        for (uint32_t i = 0; i < gs.world.animalCount; ++i) {
+            assert(gs.world.animals[i].kind < ra::ANIMAL_DINO_TRICERATOPS);
+        }
+
+        auto ct1 = countCottagesAndCheckTrails(1u, 3, 2);
+
+        // Glöddalen yellow (east) -> red (center) -> wine-red/burgundy (west) gradient
+        float bEast = ra::realm1ColorBand(220.0f, 0.0f);
+        float bMid  = ra::realm1ColorBand(-60.0f, 0.0f);
+        float bWest = ra::realm1ColorBand(-360.0f, 0.0f);
+        assert(bEast < bMid && bMid < bWest);
+        assert(bEast < 0.25f && bWest > 0.80f);
+
+        auto avgTerrainCol = [&](float tx, float tz) -> ra::Vec3 {
+            ra::Vec3 sum{0, 0, 0};
+            int cnt = 0;
+            for (uint32_t c = 0; c < ra::CHUNK_GRID * ra::CHUNK_GRID; ++c) {
+                const ra::MeshData& m = gs.meshes.meshes[ra::MESH_TERRAIN_START + c];
+                for (uint32_t v = 0; v < m.vertCount; ++v) {
+                    const ra::Vertex& vt = m.verts[v];
+                    if (std::fabs(vt.px - tx) < 35.0f && std::fabs(vt.pz - tz) < 35.0f && vt.py < 36.0f) {
+                        sum += {vt.r, vt.g, vt.b};
+                        ++cnt;
+                    }
+                }
+            }
+            assert(cnt > 0);
+            return sum * (1.0f / static_cast<float>(cnt));
+        };
+        ra::Vec3 cEast = avgTerrainCol(180.0f, 100.0f);
+        ra::Vec3 cMid  = avgTerrainCol(-40.0f, 100.0f);
+        ra::Vec3 cWest = avgTerrainCol(-340.0f, 60.0f);
+        // Yellow east has much higher green than red center; burgundy west has darker red and blue > green or lower green/red ratio
+        if (!(cEast.y > cMid.y + 0.12f && cMid.x > cWest.x && cWest.z >= cWest.y * 0.7f)) {
+            std::printf("[FAIL] R1 gradient east=(%.2f,%.2f,%.2f) mid=(%.2f,%.2f,%.2f) west=(%.2f,%.2f,%.2f)\n",
+                cEast.x, cEast.y, cEast.z, cMid.x, cMid.y, cMid.z, cWest.x, cWest.y, cWest.z);
+            assert(false);
+        }
+
+        // Dinosaurs exclusively in Realm 1: all 4 species, moderate Brachiosaurus, mountable +60 speed
+        int cTric = 0, cSteg = 0, cBrach = 0, cPara = 0;
+        for (uint32_t i = 0; i < gs.world.animalCount; ++i) {
+            switch (gs.world.animals[i].kind) {
+                case ra::ANIMAL_DINO_TRICERATOPS: ++cTric; break;
+                case ra::ANIMAL_DINO_STEGOSAURUS: ++cSteg; break;
+                case ra::ANIMAL_DINO_BRACHIOSAURUS: ++cBrach; break;
+                case ra::ANIMAL_DINO_PARASAUROLOPHUS: ++cPara; break;
+                default: break;
+            }
+        }
+        int totalDinos = cTric + cSteg + cBrach + cPara;
+        assert(totalDinos >= 18 && cTric > 0 && cSteg > 0 && cBrach > 0 && cPara > 0);
+
+        // Verify Brachiosaurus height stays moderate (<= 6.8m)
+        float brachMaxY = 0.0f;
+        for (uint32_t i = 0; i < gs.meshes.meshes[ra::MESH_DINO_BRACH_NECK].vertCount; ++i) {
+            float y = 2.52f + gs.meshes.meshes[ra::MESH_DINO_BRACH_NECK].verts[i].py;
+            if (y > brachMaxY) brachMaxY = y;
+        }
+        assert(brachMaxY > 4.5f && brachMaxY <= 6.8f);
+
+        // Mount Triceratops, Stegosaurus & Parasaurolophus -> +60 speed
+        for (ra::AnimalKind dk : {ra::ANIMAL_DINO_TRICERATOPS, ra::ANIMAL_DINO_STEGOSAURUS, ra::ANIMAL_DINO_PARASAUROLOPHUS}) {
+            int idx = -1;
+            for (uint32_t i = 0; i < gs.world.animalCount; ++i) {
+                if (gs.world.animals[i].kind == dk) { idx = static_cast<int>(i); break; }
+            }
+            assert(idx >= 0);
+            gs.playerPos = gs.world.animals[idx].pos + ra::Vec3{1.5f, 0, 0};
+            gs.update(0.016f, empty);
+            assert(gs.tryToggleMount());
+            gs.update(0.016f, empty);
+            assert(gs.hud.mounted == 1 && gs.hud.speedBonus == 60 && gs.hud.movementSpeed == 160);
+            assert(gs.tryToggleMount());
+        }
+
+        // Elevated rim highlands along outer perimeter of BOTH realms (clearly elevated, strictly below Everest 106m)
+        auto checkRimHighlands = [&](uint32_t realm) {
+            gs.switchRealm(realm);
+            float maxRim = 0.0f;
+            float evX = (realm == 0u) ? -308.0f : 308.0f;
+            for (float x = -580.0f; x <= 580.0f; x += 28.0f) {
+                for (float z = -580.0f; z <= 580.0f; z += 28.0f) {
+                    float dEdge = std::max(std::fabs(x), std::fabs(z));
+                    float dEv = std::hypot(x - evX, z - 4.0f);
+                    if (dEdge >= 410.0f && dEdge <= 575.0f && dEv > 110.0f) {
+                        float y = ra::terrainHeight(x, z);
+                        if (y > maxRim) maxRim = y;
+                    }
+                }
+            }
+            if (!(maxRim >= 58.0f && maxRim < 95.0f)) {
+                std::printf("[FAIL] Realm %u rim highland max=%.2f (expected 58..95)\n", realm, maxRim);
+                assert(false);
+            }
+            return maxRim;
+        };
+        float rim0 = checkRimHighlands(0u);
+        float rim1 = checkRimHighlands(1u);
+        gs.switchRealm(0u);
+
+        std::printf("[PASS] World expansion 1280m (cottages R0=%d R1=%d, 0 rocks on trails, Trolls R0=%d R1=%d, dinos=%d [T=%d S=%d B=%d(%.1fm) P=%d], rim=%.1f/%.1fm)\n",
+            ct0.first, ct1.first, ct0.second, ct1.second, totalDinos, cTric, cSteg, cBrach, brachMaxY, cPara, rim0, rim1);
+    }
+
+    std::printf("\nALL 30 TESTS PASSED!\n");
     return 0;
 }

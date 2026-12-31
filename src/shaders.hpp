@@ -418,7 +418,7 @@ void main() {
     }
 
     // Atmospheric perspective tinted to Gröna dalen (cerulean-gold), Glöddalen (amber-crimson), volcano gloom, or blizzard
-    float fogDist = smoothstep(105.0, 490.0, dist);
+    float fogDist = smoothstep(120.0, 620.0, dist);
     fogDist = pow(fogDist, 1.25);
     float heightMist = exp(-max(0.0, vWorldPos.y - 7.0) * 0.075) * smoothstep(75.0, 260.0, dist);
     float fog = clamp(max(fogDist * 0.48, heightMist * 0.24), 0.0, 0.52) * (1.0 - uCaveFactor * 0.65);
@@ -510,9 +510,14 @@ void main() {
     vIsFlower = isBlossom;
 
     vec3 col = aCol * mix(0.84, 1.14, aInst1.w);
-    // Warm golden-wheat & crimson-tipped grass harmony inside Glöddalen!
-    vec3 r1Col = mix(vec3(0.62, 0.36, 0.10), vec3(0.92, 0.46, 0.14), aMeta.y);
-    if (aInst1.w > 0.65) r1Col = mix(r1Col, vec3(0.82, 0.22, 0.12), aMeta.y * 0.72);
+    // Yellow -> Red -> Wine-Red gradient grass harmony inside Glöddalen!
+    float r1Zone = clamp((240.0 - wp.x) / 620.0 + sin(wp.z * 0.008) * 0.08, 0.0, 1.0);
+    float r1TY = clamp(r1Zone * 2.0, 0.0, 1.0);
+    float r1TW = clamp((r1Zone - 0.5) * 2.0, 0.0, 1.0);
+    vec3 gY = mix(vec3(0.76, 0.60, 0.14), vec3(0.96, 0.80, 0.22), aMeta.y);
+    vec3 gR = mix(vec3(0.62, 0.16, 0.10), vec3(0.88, 0.28, 0.14), aMeta.y);
+    vec3 gW = mix(vec3(0.30, 0.06, 0.11), vec3(0.54, 0.10, 0.19), aMeta.y);
+    vec3 r1Col = mix(mix(gY, gR, r1TY), gW, r1TW);
     col = mix(col, r1Col, uRealmBlend);
 
     float goldenPatch = sin(center.x * 0.04 + center.z * 0.03) * 0.5 + 0.5;
@@ -584,7 +589,13 @@ void main() {
     // Match distant meadow terrain color exactly so grass roots AND far horizon dissolve invisibly!
     float macro = noise2(vWorldPos.xz * 0.045);
     vec3 groundR0 = mix(vec3(0.16, 0.39, 0.10), vec3(0.28, 0.52, 0.13), smoothstep(0.25, 0.78, macro));
-    vec3 groundR1 = mix(vec3(0.62, 0.36, 0.10), vec3(0.80, 0.54, 0.15), smoothstep(0.25, 0.78, macro));
+    float r1Zone = clamp((240.0 - vWorldPos.x) / 620.0 + sin(vWorldPos.z * 0.008) * 0.08, 0.0, 1.0);
+    float r1TY = clamp(r1Zone * 2.0, 0.0, 1.0);
+    float r1TW = clamp((r1Zone - 0.5) * 2.0, 0.0, 1.0);
+    vec3 mY = mix(vec3(0.88, 0.72, 0.18), vec3(0.95, 0.80, 0.24), smoothstep(0.25, 0.78, macro));
+    vec3 mR = mix(vec3(0.76, 0.22, 0.12), vec3(0.84, 0.30, 0.14), smoothstep(0.25, 0.78, macro));
+    vec3 mW = mix(vec3(0.38, 0.07, 0.14), vec3(0.50, 0.10, 0.19), smoothstep(0.25, 0.78, macro));
+    vec3 groundR1 = mix(mix(mY, mR, r1TY), mW, r1TW);
     vec3 groundCol = mix(groundR0, groundR1, uRealmBlend);
 
     vec3 blendedAlbedo = vColor;
@@ -764,7 +775,7 @@ float fbm(vec2 p) {
 
 float linearDepth(float d) {
     float n = 0.25;
-    float f = 760.0;
+    float f = 1050.0;
     return (n * f) / max(0.0001, f - d * (f - n));
 }
 
@@ -1078,7 +1089,7 @@ out vec4 fragColor;
 
 float linearDepth(float d) {
     float n = 0.25;
-    float f = 760.0;
+    float f = 1050.0;
     return (n * f) / max(0.0001, f - d * (f - n));
 }
 

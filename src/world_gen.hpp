@@ -4,23 +4,23 @@
 
 namespace ra {
 
-static constexpr float WORLD_SIZE = 960.0f;
-static constexpr float WORLD_HALF = 480.0f;
+static constexpr float WORLD_SIZE = 1280.0f;
+static constexpr float WORLD_HALF = 640.0f;
 static constexpr int   CHUNK_GRID = 8;
-static constexpr float CHUNK_SIZE = WORLD_SIZE / CHUNK_GRID; // 120m
+static constexpr float CHUNK_SIZE = WORLD_SIZE / CHUNK_GRID; // 160m
 static constexpr int   CUT_GRID_RES = 256;
-static constexpr float CUT_WORLD_SPAN = 512.0f; // [-256, +256] dense playable center
-static constexpr float CUT_CELL_SIZE = CUT_WORLD_SPAN / CUT_GRID_RES; // 2.0m
+static constexpr float CUT_WORLD_SPAN = 768.0f; // [-384, +384] dense playable center
+static constexpr float CUT_CELL_SIZE = CUT_WORLD_SPAN / CUT_GRID_RES; // 3.0m
 
 static constexpr int MAX_DISCOVERY_ZONES = 16;
-static constexpr int MAX_BUILDINGS = 290;
+static constexpr int MAX_BUILDINGS = 340;
 static constexpr int MAX_WELLS = 8;
-static constexpr int MAX_TREES = 560;
-static constexpr int MAX_ROCKS = 320;
+static constexpr int MAX_TREES = 900;
+static constexpr int MAX_ROCKS = 420;
 static constexpr int MAX_CHESTS = 36;
 static constexpr int MAX_PICKUPS = 8;
-static constexpr int MAX_ANIMALS = 112;
-static constexpr int MAX_NPCS = 20;
+static constexpr int MAX_ANIMALS = 148;
+static constexpr int MAX_NPCS = 28;
 static constexpr int MAX_DOCKS = 4;
 static constexpr int MAX_SEAWEED = 180;
 
@@ -79,7 +79,9 @@ enum BuildingKind : uint8_t {
     BLD_TROLL_COTTAGE,
     BLD_GLACIER_SPIRE,
     BLD_FISHING_DOCK,
-    BLD_VIKING_MENHIR
+    BLD_VIKING_MENHIR,
+    BLD_FOREST_COTTAGE_A,
+    BLD_FOREST_COTTAGE_B
 };
 
 enum TreeKind : uint8_t {
@@ -95,14 +97,19 @@ enum AnimalKind : uint8_t {
     ANIMAL_WOLF = 1,
     ANIMAL_BEAR = 2,
     ANIMAL_FROG = 3,
-    ANIMAL_BUTTERFLY = 4
+    ANIMAL_BUTTERFLY = 4,
+    ANIMAL_DINO_TRICERATOPS = 5,
+    ANIMAL_DINO_STEGOSAURUS = 6,
+    ANIMAL_DINO_BRACHIOSAURUS = 7,
+    ANIMAL_DINO_PARASAUROLOPHUS = 8
 };
 
 enum NpcKind : uint8_t {
     NPC_GNOME = 0,
     NPC_HUMAN = 1,
     NPC_TROLL = 2,
-    NPC_GIANT = 3
+    NPC_GIANT = 3,
+    NPC_VALHEIM_TROLL = 4
 };
 
 enum ChestState : uint8_t {
@@ -329,6 +336,7 @@ bool  everestTrailEval(float x, float z, float& outDist, float& outY);
 float volcanoMaskAt(float x, float z);
 float twinPeakVolcanoCenterX();
 float twinPeakEverestCenterX();
+float realm1ColorBand(float x, float z);
 float grassDensityAt(float x, float z);
 float grassHeightScaleAt(float x, float z);
 bool  isGrassAllowed(float x, float z);
