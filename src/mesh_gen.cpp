@@ -4,28 +4,37 @@ namespace ra {
 
 namespace {
 
+static uint32_t g_meshOverflowCount = 0;
+
 struct MeshBuilder {
     DynArray<Vertex> verts;
     DynArray<uint32_t> indices;
+    bool overflowed = false;
 
     void init(Arena& scratch, uint32_t maxV, uint32_t maxI) {
+        if (maxV < 26000u) maxV = 26000u;
+        if (maxI < 120000u) maxI = 120000u;
         verts.init(scratch, maxV);
         indices.init(scratch, maxI);
+        overflowed = false;
     }
 
     uint32_t addV(const Vec3& p, const Vec3& n, const Vec3& c, float mat = 6.0f, float wind = 0.0f, float ao = 1.0f) {
         uint32_t id = verts.count;
-        verts.push({p.x, p.y, p.z, n.x, n.y, n.z, c.x, c.y, c.z, mat, wind, ao});
+        if (!verts.push({p.x, p.y, p.z, n.x, n.y, n.z, c.x, c.y, c.z, mat, wind, ao})) {
+            overflowed = true;
+            return id > 0 ? id - 1 : 0;
+        }
         return id;
     }
 
     void addTri(uint32_t a, uint32_t b, uint32_t c) {
-        indices.push(a); indices.push(b); indices.push(c);
+        if (!indices.push(a) || !indices.push(b) || !indices.push(c)) overflowed = true;
     }
 
     void addQuad(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
-        indices.push(a); indices.push(b); indices.push(c);
-        indices.push(a); indices.push(c); indices.push(d);
+        addTri(a, b, c);
+        addTri(a, c, d);
     }
 
     void addBox(const Vec3& center, const Vec3& half, const Vec3& col, float mat = 6.0f, float wind = 0.0f, float aoBottom = 0.84f, float aoTop = 1.0f) {
@@ -389,7 +398,7 @@ struct MeshBuilder {
     }
 
     // Cleaved-plane natural craggy boulder builder: strictly outward watertight manifold with unpredictable organic asymmetry & flat base.
-    void addCragRock(const Vec3& center, float rx, float ry, float rz, const Vec3& colBase, uint32_t seed, float flatTop = 0.0f, float matType = 2.0f) {
+    void addCragRock(const Vec3& center, float rx, float ry, float rz, const Vec3& colBase, uint32_t seed, float flatTop = 0.0f, float matType = 2.0f, int stacks = 11, int slices = 15) {
         uint32_t startVert = verts.count;
         uint32_t startIdx = indices.count;
         Rng rr;
@@ -409,13 +418,11 @@ struct MeshBuilder {
         float leanX = rr.range(-0.18f, 0.18f);
         float leanZ = rr.range(-0.18f, 0.18f);
 
-        constexpr int STACKS = 11;
-        constexpr int SLICES = 15;
-        for (int st = 0; st <= STACKS; ++st) {
-            float phi = static_cast<float>(st) / STACKS * PI;
+        for (int st = 0; st <= stacks; ++st) {
+            float phi = static_cast<float>(st) / stacks * PI;
             float sp, cp; m_sincosf(phi, sp, cp);
-            for (int sl = 0; sl <= SLICES; ++sl) {
-                float theta = static_cast<float>(sl) / SLICES * TWO_PI;
+            for (int sl = 0; sl <= slices; ++sl) {
+                float theta = static_cast<float>(sl) / slices * TWO_PI;
                 float st_, ct; m_sincosf(theta, st_, ct);
                 Vec3 dir{sp * ct, cp, sp * st_};
 
@@ -457,9 +464,9 @@ struct MeshBuilder {
                 addV(center + p, dir, col, matType, 0.0f, ao);
             }
         }
-        int stride = SLICES + 1;
-        for (int st = 0; st < STACKS; ++st) {
-            for (int sl = 0; sl < SLICES; ++sl) {
+        int stride = slices + 1;
+        for (int st = 0; st < stacks; ++st) {
+            for (int sl = 0; sl < slices; ++sl) {
                 uint32_t a = startVert + st * stride + sl;
                 uint32_t b = a + stride;
                 addQuad(a, a + 1, b + 1, b);
@@ -555,6 +562,7 @@ struct MeshBuilder {
     }
 
     MeshData finalize(Arena& arena) {
+        if (overflowed) ++g_meshOverflowCount;
         MeshData out{};
         out.vertCount = verts.count;
         out.indexCount = indices.count;
@@ -1773,15 +1781,15 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 2600, 8000);
+        mb.init(scratch, 16000, 48000);
         // Craggy stone foundation ring of mossy boulders
         for (int i = 0; i < 8; ++i) {
             float a = i * (TWO_PI / 8.0f);
             float sa, ca; m_sincosf(a, sa, ca);
-            mb.addCragRock({ca * 2.55f, 0.42f, sa * 2.40f}, 0.92f, 0.68f, 0.84f, {0.31f, 0.36f, 0.30f}, 401u + i * 19u, 0.0f, 2.0f);
+            mb.addCragRock({ca * 2.55f, 0.42f, sa * 2.40f}, 0.92f, 0.68f, 0.84f, {0.31f, 0.36f, 0.30f}, 401u + i * 19u, 0.0f, 2.0f, 6, 8);
         }
-        // Squat curved bark-and-plaster walls (capped solidly)
-        mb.addCylinder({0, 0.2f, 0}, 2.75f, 2.48f, 2.45f, 14, {0.32f, 0.25f, 0.17f}, {0.42f, 0.34f, 0.24f}, 3.0f, 0, 0, true, true);
+        // Squat curved bark-and-plaster walls (capped solidly & sunk into terrain so slopes never expose gaps)
+        mb.addCylinder({0, -0.65f, 0}, 2.75f, 2.48f, 3.30f, 14, {0.32f, 0.25f, 0.17f}, {0.42f, 0.34f, 0.24f}, 3.0f, 0, 0, true, true);
         // Gnarled timber framing beams
         for (int i = 0; i < 6; ++i) {
             float a = i * (TWO_PI / 6.0f) + 0.2f;
@@ -2985,6 +2993,17 @@ void buildFishingAndSeaweedMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch
         // Cross stringer beams underneath planks
         mb.addBox({3.0f, 0.36f, -1.05f}, {3.65f, 0.10f, 0.12f}, beam, 3.0f);
         mb.addBox({3.0f, 0.36f,  1.05f}, {3.65f, 0.10f, 0.12f}, beam, 3.0f);
+        // Wide sloped wooden shore approach ramp [-2.45 .. -0.45] meeting the deck cleanly at y=0.52
+        Vec3 rAxis = normalize({2.00f, 0.54f, 0.0f});
+        Vec3 rUp = normalize({-0.54f, 2.00f, 0.0f});
+        mb.addOrientedBox({-1.45f, 0.09f, -1.05f}, {1.06f, 0.09f, 0.12f}, rAxis, rUp, {0, 0, 1}, beam, 3.0f);
+        mb.addOrientedBox({-1.45f, 0.09f,  1.05f}, {1.06f, 0.09f, 0.12f}, rAxis, rUp, {0, 0, 1}, beam, 3.0f);
+        for (int r = 0; r < 6; ++r) {
+            float t = static_cast<float>(r) / 5.0f;
+            float rx = m_lerp(-2.35f, -0.75f, t);
+            float ry = m_lerp(-0.08f, 0.42f, t);
+            mb.addOrientedBox({rx, ry, 0.0f}, {0.17f, 0.045f, 1.38f}, rAxis, rUp, {0, 0, 1}, (r & 1) ? plankA : plankB, 3.0f);
+        }
         // Individual weathered deck planks
         for (int i = 0; i < 18; ++i) {
             float px = -0.45f + i * 0.40f;
@@ -3064,7 +3083,7 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 5600, 18000);
+        mb.init(scratch, 18000, 56000);
         const Vec3 stoneD{0.34f, 0.36f, 0.35f};
         const Vec3 stoneM{0.44f, 0.46f, 0.43f};
         const Vec3 plaster{0.78f, 0.72f, 0.58f};
@@ -3123,8 +3142,8 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
         mb.addOrientedBox({-1.15f, 4.46f, 1.72f}, {0.72f, 0.16f, 0.72f}, {1, 0, 0}, normalize({0, 0.90f, -0.44f}), normalize({0, 0.44f, 0.90f}), thatchL, 3.0f);
 
         // Tall craggy fieldstone chimney on right back edge
-        mb.addCragRock({2.05f, 3.65f, -1.65f}, 0.68f, 1.95f, 0.68f, stoneD, 1101u, 0.0f);
-        mb.addCragRock({2.05f, 5.55f, -1.65f}, 0.58f, 0.85f, 0.58f, stoneM, 1109u, 0.45f);
+        mb.addCragRock({2.05f, 3.65f, -1.65f}, 0.68f, 1.95f, 0.68f, stoneD, 1101u, 0.0f, 2.0f, 6, 8);
+        mb.addCragRock({2.05f, 5.55f, -1.65f}, 0.58f, 0.85f, 0.58f, stoneM, 1109u, 0.45f, 2.0f, 6, 8);
         mb.addBox({2.05f, 6.28f, -1.65f}, {0.56f, 0.12f, 0.56f}, stoneD, 2.0f);
 
         // Outdoor wooden garden table & benches beside porch
@@ -3138,7 +3157,7 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
         for (int i = 0; i < 10; ++i) {
             float a = i * (TWO_PI / 10.0f);
             float sa, ca; m_sincosf(a, sa, ca);
-            mb.addCragRock({-0.65f + ca * 1.44f, 0.08f, 5.95f + sa * 1.44f}, 0.32f, 0.22f, 0.28f, (i & 1) ? stoneM : stoneD, 1121u + i * 7u, 0.35f);
+            mb.addCragRock({-0.65f + ca * 1.44f, 0.08f, 5.95f + sa * 1.44f}, 0.32f, 0.22f, 0.28f, (i & 1) ? stoneM : stoneD, 1121u + i * 7u, 0.35f, 2.0f, 6, 8);
         }
         // Lily pads & tiny orange koi flecks
         mb.addCylinder({-0.95f, 0.09f, 5.75f}, 0.24f, 0.24f, 0.03f, 8, moss, moss * 1.1f, 1.0f, 0, 0, true, true);
@@ -3156,7 +3175,7 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 5600, 18000);
+        mb.init(scratch, 18000, 56000);
         const Vec3 stoneD{0.34f, 0.37f, 0.38f};
         const Vec3 stoneM{0.48f, 0.50f, 0.48f};
         const Vec3 woodD{0.28f, 0.19f, 0.12f};
@@ -3171,8 +3190,8 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
         for (int i = 0; i < 10; ++i) {
             float sx = -2.45f + (i % 5) * 1.22f;
             float sy = 0.75f + (i / 5) * 1.45f;
-            mb.addCragRock({sx, sy,  2.35f}, 0.54f, 0.48f, 0.30f, (i & 1) ? stoneM : stoneD, 1201u + i * 7u, 0.0f);
-            mb.addCragRock({sx, sy, -2.35f}, 0.54f, 0.48f, 0.30f, (i & 1) ? stoneD : stoneM, 1237u + i * 7u, 0.0f);
+            mb.addCragRock({sx, sy,  2.35f}, 0.54f, 0.48f, 0.30f, (i & 1) ? stoneM : stoneD, 1201u + i * 7u, 0.0f, 2.0f, 6, 8);
+            mb.addCragRock({sx, sy, -2.35f}, 0.54f, 0.48f, 0.30f, (i & 1) ? stoneD : stoneM, 1237u + i * 7u, 0.0f, 2.0f, 6, 8);
         }
         // High gable stone triangles
         mb.addOrientedBox({0.0f, 4.15f,  2.22f}, {1.62f, 1.62f, 0.24f}, normalize({0.707f, 0.707f, 0.0f}), normalize({-0.707f, 0.707f, 0.0f}), {0, 0, 1}, stoneM, 2.0f);
@@ -3182,7 +3201,7 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
         mb.addBox({0.58f, 1.15f, 2.40f}, {0.58f, 1.12f, 0.14f}, woodM, 3.0f);
         for (int a = 0; a < 7; ++a) {
             float ang = static_cast<float>(a) / 6.0f * PI;
-            mb.addCragRock({0.58f + m_cosf(ang) * 0.78f, 1.55f + m_sinf(ang) * 0.85f, 2.48f}, 0.26f, 0.26f, 0.22f, stoneM, 1277u + a * 5u, 0.0f);
+            mb.addCragRock({0.58f + m_cosf(ang) * 0.78f, 1.55f + m_sinf(ang) * 0.85f, 2.48f}, 0.26f, 0.26f, 0.22f, stoneM, 1277u + a * 5u, 0.0f, 2.0f, 6, 8);
         }
         // Warm glowing lower & upper gable windows
         mb.addBox({-1.15f, 1.58f, 2.42f}, {0.48f, 0.48f, 0.09f}, glow, 5.0f);
@@ -3208,13 +3227,19 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
         mb.addCapsule({3.05f, 4.5f, 0.45f}, {2.15f, 7.2f, 0.85f}, 0.36f, 0.18f, 8, 3, bark, bark * 1.10f, 3.0f);
         mb.addCapsule({2.95f, 0.45f, 0.55f}, {2.05f, -0.1f, 1.85f}, 0.32f, 0.14f, 6, 3, bark, mossD, 3.0f);
         mb.addCapsule({3.05f, 0.55f, 0.55f}, {3.95f, -0.1f, 1.65f}, 0.34f, 0.16f, 6, 3, bark, mossD, 3.0f);
-        mb.addFoliageCloud({3.25f, 7.8f, 0.25f}, 2.45f, 1.65f, 2.25f, {0.10f, 0.28f, 0.11f}, {0.26f, 0.52f, 0.16f}, 0.22f, 1361u);
+        // Painterly multi-puff crown with strictly outward smooth normals
+        uint32_t fV = mb.verts.count, fI = mb.indices.count;
+        mb.addSphere({3.25f, 7.80f,  0.25f}, 2.15f, 1.48f, 1.98f, 7, 10, mossL, 1.0f, 0.20f, 0.09f, 1361u);
+        mb.addSphere({2.05f, 7.35f,  0.92f}, 1.38f, 1.05f, 1.32f, 6, 9,  mossD, 1.0f, 0.22f, 0.08f, 1367u);
+        mb.addSphere({4.32f, 7.45f, -0.35f}, 1.32f, 1.02f, 1.28f, 6, 9,  mossL, 1.0f, 0.22f, 0.08f, 1371u);
+        mb.addSphere({3.45f, 8.65f,  0.10f}, 1.25f, 0.88f, 1.18f, 6, 9,  mossL, 1.0f, 0.24f, 0.07f, 1379u);
+        mb.computeSmoothNormals(fV, fI);
 
         // Little mossy stone-arch footbridge / stepping stones leading up to the arched door
         for (int s = 0; s < 5; ++s) {
             float sz = 2.85f + s * 0.72f;
             float sy = 0.08f + m_sinf(s / 4.0f * PI) * 0.24f;
-            mb.addCragRock({0.58f, sy, sz}, 0.88f, 0.18f, 0.36f, (s & 1) ? stoneM : stoneD, 1373u + s * 7u, 0.55f);
+            mb.addCragRock({0.58f, sy, sz}, 0.88f, 0.18f, 0.36f, (s & 1) ? stoneM : stoneD, 1373u + s * 7u, 0.55f, 2.0f, 6, 8);
         }
         mb.addSphere({-0.38f, 0.28f, 4.10f}, 0.48f, 0.22f, 0.75f, 5, 8, mossL, 1.0f, 0.0f, 0.18f, 1381u);
         mb.addSphere({ 1.54f, 0.28f, 4.10f}, 0.48f, 0.22f, 0.75f, 5, 8, mossD, 1.0f, 0.0f, 0.18f, 1399u);
@@ -3460,6 +3485,7 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
 }
 
 void buildAllMeshes(MeshLibrary& lib, Arena& arena) {
+    g_meshOverflowCount = 0;
     uint8_t* scratchBuf = arena.alloc<uint8_t>(2 * 1024 * 1024, 16);
     Arena scratch;
     scratch.init(scratchBuf, 2 * 1024 * 1024);
@@ -3479,6 +3505,7 @@ void buildAllMeshes(MeshLibrary& lib, Arena& arena) {
     buildFishingAndSeaweedMeshes(lib, arena, scratch);
     buildForestCottagesAndCreatures(lib, arena, scratch);
     fillWaterAndUpdraftVerts(lib, getActiveRealm());
+    lib.overflowCount = g_meshOverflowCount;
 }
 
 void rebuildRealmTerrainAndWater(MeshLibrary& lib, uint32_t realm) {

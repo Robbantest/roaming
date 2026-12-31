@@ -155,6 +155,7 @@ struct MeshData {
 struct MeshLibrary {
     MeshData meshes[MESH_COUNT];
     uint32_t count = MESH_COUNT;
+    uint32_t overflowCount = 0;
 };
 
 void buildAllMeshes(MeshLibrary& lib, Arena& arena);

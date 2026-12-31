@@ -333,6 +333,7 @@ float waterLevelAt(float x, float z, bool& outHasWater);
 bool  isNearWaterSource(const WorldData& world, float x, float z, bool& outIsWell);
 float trailMask(float x, float z);
 bool  everestTrailEval(float x, float z, float& outDist, float& outY);
+bool  isValidYetiSpot(float x, float z);
 float volcanoMaskAt(float x, float z);
 float twinPeakVolcanoCenterX();
 float twinPeakEverestCenterX();

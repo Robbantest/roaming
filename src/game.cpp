@@ -1502,12 +1502,50 @@ void GameState::updateNpcs(float dt) {
                 float dz = tz - n.pos.z;
                 float td = m_sqrtf(dx * dx + dz * dz);
                 if (td > 0.1f) {
+                    float baseAng = m_atan2f(dx, dz);
                     float step = m_minf(td, n.moveSpeed * dt);
-                    n.pos.x += (dx / td) * step;
-                    n.pos.z += (dz / td) * step;
-                    n.pos.y = terrainHeight(n.pos.x, n.pos.z);
-                    n.yaw = m_lerpAngle(n.yaw, m_atan2f(dx, dz), dt * 2.6f);
-                    n.walkPhase += dt * 2.6f;
+                    bool moved = false;
+                    const float tryOffs[7] = {0.0f, 0.45f, -0.45f, 0.90f, -0.90f, 1.35f, -1.35f};
+                    for (int t = 0; t < 7; ++t) {
+                        float ang = baseAng + tryOffs[t];
+                        float nx = n.pos.x + m_sinf(ang) * step;
+                        float nz = n.pos.z + m_cosf(ang) * step;
+                        bool ok = false;
+                        if (n.kind == NPC_GIANT) {
+                            ok = isValidYetiSpot(nx, nz);
+                        } else {
+                            bool hw = false;
+                            waterLevelAt(nx, nz, hw);
+                            ok = !hw;
+                        }
+                        if (ok) {
+                            n.pos.x = nx;
+                            n.pos.z = nz;
+                            n.pos.y = terrainHeight(nx, nz);
+                            n.yaw = m_lerpAngle(n.yaw, ang, dt * 2.6f);
+                            n.walkPhase += dt * 2.6f;
+                            moved = true;
+                            break;
+                        }
+                    }
+                    if (!moved) {
+                        // Gentle return step toward home anchor
+                        float hx = n.home.x - n.pos.x, hz = n.home.z - n.pos.z;
+                        float hd = m_sqrtf(hx * hx + hz * hz);
+                        if (hd > 0.25f) {
+                            float nx = n.pos.x + (hx / hd) * step;
+                            float nz = n.pos.z + (hz / hd) * step;
+                            bool ok = (n.kind == NPC_GIANT) ? isValidYetiSpot(nx, nz) : true;
+                            if (n.kind != NPC_GIANT) {
+                                bool hw = false; waterLevelAt(nx, nz, hw); ok = !hw;
+                            }
+                            if (ok) {
+                                n.pos.x = nx; n.pos.z = nz; n.pos.y = terrainHeight(nx, nz);
+                                n.yaw = m_lerpAngle(n.yaw, m_atan2f(hx, hz), dt * 2.6f);
+                                n.walkPhase += dt * 2.6f;
+                            }
+                        }
+                    }
                 }
             }
             continue;
@@ -1776,30 +1814,68 @@ void GameState::updateFish(float dt) {
     }
 }
 
+namespace {
+struct FishSpec {
+    const char* name;
+    const char* nameR1;
+    const char* diffLabel;
+    float size;
+    float lenScale;
+    float widScale;
+    float swimSpd;
+    float chaseSpd;
+    float pull;
+    float pullFreq;
+    float tensRate;
+    float reelSpd;
+    Vec3 colorR0;
+    Vec3 colorR1;
+    ColorId bagColR0;
+    ColorId bagColR1;
+};
+
+static const FishSpec kFishSpecs[6] = {
+    {"Abborre",     "Abborre",     "Lätt",        0.68f, 0.92f, 1.10f, 0.72f, 1.95f, 0.45f, 2.6f, 0.42f, 2.65f, {0.62f, 0.98f, 0.48f}, {0.68f, 0.94f, 0.44f}, COL_GREEN,  COL_GREEN},
+    {"Silversik",   "Silversik",   "Medel",       0.88f, 1.12f, 0.86f, 1.58f, 3.35f, 0.60f, 4.2f, 0.52f, 2.35f, {0.84f, 0.98f, 1.20f}, {0.92f, 0.98f, 1.18f}, COL_SILVER, COL_SILVER},
+    {"Bäcköring",   "Bäcköring",   "Medel",       1.08f, 1.06f, 0.98f, 1.24f, 2.85f, 0.72f, 3.4f, 0.58f, 2.20f, {1.18f, 0.78f, 0.48f}, {1.22f, 0.72f, 0.40f}, COL_BROWN,  COL_BROWN},
+    {"Fjällröding", "Fjällröding", "Svår",        1.32f, 1.10f, 1.04f, 1.36f, 3.05f, 0.86f, 3.9f, 0.68f, 2.05f, {1.34f, 0.40f, 0.32f}, {1.40f, 0.36f, 0.28f}, COL_RED,    COL_RED},
+    {"Guldgädda",   "Guldgädda",   "Mycket svår", 1.68f, 1.34f, 0.86f, 0.96f, 2.55f, 1.00f, 2.9f, 0.76f, 1.90f, {1.40f, 1.12f, 0.30f}, {1.46f, 1.08f, 0.24f}, COL_GOLD,   COL_GOLD},
+    {"Safirkarp",   "Glödfisk",    "Svår",        1.44f, 0.96f, 1.24f, 1.82f, 3.60f, 0.92f, 4.6f, 0.72f, 1.98f, {0.34f, 0.72f, 1.44f}, {1.22f, 0.46f, 1.40f}, COL_BLUE,   COL_PURPLE},
+};
+} // namespace
+
 void GameState::initAmbientFish() {
     for (int i = 0; i < MAX_AMBIENT_FISH; ++i) {
         AmbientFish& f = ambientFish[i];
         f = {};
         float cx = 0.0f, cz = 0.0f, wy = 8.4f;
-        if (i < static_cast<int>(world.dockCount) * 3 && world.dockCount > 0) {
-            const FishingDock& dk = world.docks[i / 3];
+        uint8_t sp = static_cast<uint8_t>(i % 6);
+        if (i < static_cast<int>(world.dockCount) * 4 && world.dockCount > 0) {
+            int dIdx = i / 4;
+            int slot = i % 4;
+            const FishingDock& dk = world.docks[dIdx];
             Vec3 lat = {-dk.waterDir.z, 0.0f, dk.waterDir.x};
-            float fwd = 7.8f + static_cast<float>(i % 3) * 2.1f;
-            float side = (static_cast<float>(i % 3) - 1.0f) * 2.6f;
+            float fwd = 7.4f + static_cast<float>(slot) * 1.95f;
+            float side = (static_cast<float>(slot) - 1.5f) * 2.15f;
             cx = dk.pos.x + dk.waterDir.x * fwd + lat.x * side;
             cz = dk.pos.z + dk.waterDir.z * fwd + lat.z * side;
+            sp = static_cast<uint8_t>((dIdx * 2 + slot) % 6);
         } else if (i % 3 == 0) {
             float a = static_cast<float>(i) * 1.1f;
             cx = -178.0f + m_cosf(a) * 9.5f;
             cz = -158.0f + m_sinf(a) * 9.0f;
+            sp = static_cast<uint8_t>((i % 2 == 0) ? 3 : 4); // deep lagoon char & gold pike
         } else if (i % 3 == 1) {
             float a = static_cast<float>(i) * 1.3f;
             cx = -132.0f + m_cosf(a) * 10.0f;
             cz = 122.0f + m_sinf(a) * 9.0f;
+            sp = static_cast<uint8_t>((i % 2 == 0) ? 0 : 5); // marsh perch & carp/emberfish
         } else {
-            cz = -40.0f + static_cast<float>(i) * 9.0f;
+            cz = -48.0f + static_cast<float>(i) * 7.5f;
             cx = riverCenterX(cz);
+            sp = static_cast<uint8_t>((i % 2 == 0) ? 1 : 2); // river whitefish & trout
         }
+        const FishSpec& spec = kFishSpecs[sp];
         bool hasW = false;
         wy = waterLevelAt(cx, cz, hasW);
         if (!hasW) wy = riverWaterHeight(cz);
@@ -1808,11 +1884,11 @@ void GameState::initAmbientFish() {
         f.home = {cx, wy - depth, cz};
         f.pos = f.home;
         f.yaw = static_cast<float>(i) * 1.37f;
-        f.speed = 0.75f + static_cast<float>(i % 4) * 0.18f;
+        f.speed = spec.swimSpd * rng.range(0.92f, 1.08f);
         f.depthOffset = depth;
         f.phase = static_cast<float>(i) * 0.9f;
-        f.scale = 0.85f + static_cast<float>(i % 4) * 0.18f;
-        f.species = static_cast<uint8_t>(i % 5);
+        f.scale = spec.size * rng.range(0.92f, 1.10f);
+        f.species = sp;
         f.hooked = false;
     }
 }
@@ -1820,10 +1896,11 @@ void GameState::initAmbientFish() {
 void GameState::updateAmbientFish(float dt) {
     for (int i = 0; i < MAX_AMBIENT_FISH; ++i) {
         AmbientFish& f = ambientFish[i];
-        f.phase += dt * (f.hooked ? 16.0f : 4.2f);
+        const FishSpec& spec = kFishSpecs[f.species % 6];
+        f.phase += dt * (f.hooked ? (14.0f + spec.pullFreq * 1.8f) : (3.0f + f.speed * 1.8f));
         if (f.hooked && fishingPhase == 4) {
-            float dart = m_sinf(time * 9.5f + static_cast<float>(i)) * 0.42f;
-            f.pos = jigPos + Vec3{dart, -0.22f, m_cosf(time * 7.2f + static_cast<float>(i)) * 0.28f};
+            float dart = m_sinf(time * (7.0f + spec.pullFreq) + static_cast<float>(i)) * (0.35f + spec.pull * 0.18f);
+            f.pos = jigPos + Vec3{dart, -0.22f, m_cosf(time * (5.5f + spec.pullFreq) + static_cast<float>(i)) * 0.28f};
             f.yaw = m_atan2f(jigPos.x - playerPos.x, jigPos.z - playerPos.z) + m_sinf(time * 11.0f) * 0.6f;
             continue;
         }
@@ -1835,7 +1912,7 @@ void GameState::updateAmbientFish(float dt) {
             float dj2 = dxJ * dxJ + dzJ * dzJ;
             if (dj2 < 9.5f * 9.5f) {
                 float dj = m_sqrtf(m_maxf(dj2, 1e-4f));
-                float chaseSpd = 2.65f;
+                float chaseSpd = spec.chaseSpd;
                 f.pos.x += (dxJ / dj) * chaseSpd * dt;
                 f.pos.z += (dzJ / dj) * chaseSpd * dt;
                 f.yaw = m_atan2f(dxJ, dzJ);
@@ -1853,7 +1930,12 @@ void GameState::updateAmbientFish(float dt) {
                     fishingTensionPeak = 0.22f;
                     fishingTimer = 0.0f;
                     pushAudio(AUDIO_FISH_BITE);
-                    showToast("NAPP! Veva in på Vänsterklick/RT — släpp när spänningen blir röd!", 3.2f);
+                    char msg[128] = "NAPP! ";
+                    appendStr(msg, sizeof(msg), (world.realm == 1u) ? spec.nameR1 : spec.name);
+                    appendStr(msg, sizeof(msg), " (");
+                    appendStr(msg, sizeof(msg), spec.diffLabel);
+                    appendStr(msg, sizeof(msg), ") — släpp när spänningen blir röd!");
+                    showToast(msg, 3.4f);
                     for (int k = 0; k < 8; ++k) {
                         renderer.spawnParticle(jigPos + Vec3{rng.range(-0.2f, 0.2f), 0.1f, rng.range(-0.2f, 0.2f)},
                             {rng.range(-1.8f, 1.8f), rng.range(2.2f, 4.2f), rng.range(-1.8f, 1.8f)},
@@ -1974,13 +2056,19 @@ void GameState::updateFishing(float dt, const InputState& in) {
                 if (d2 < bestD2) { bestD2 = d2; best = i; }
             }
             if (bestD2 < 24.0f * 24.0f) {
+                const FishSpec& spec = kFishSpecs[ambientFish[best].species % 6];
                 fishingPhase = 4;
                 hookedFishIdx = best;
                 ambientFish[best].hooked = true;
                 fishingTension = 0.24f;
                 fishingTensionPeak = 0.24f;
                 pushAudio(AUDIO_FISH_BITE);
-                showToast("NAPP! Veva in på Vänsterklick/RT — släpp när spänningen blir röd!", 3.2f);
+                char msg[128] = "NAPP! ";
+                appendStr(msg, sizeof(msg), (world.realm == 1u) ? spec.nameR1 : spec.name);
+                appendStr(msg, sizeof(msg), " (");
+                appendStr(msg, sizeof(msg), spec.diffLabel);
+                appendStr(msg, sizeof(msg), ") — släpp när spänningen blir röd!");
+                showToast(msg, 3.4f);
             } else {
                 fishingTimer = 1.4f;
             }
@@ -1991,19 +2079,21 @@ void GameState::updateFishing(float dt, const InputState& in) {
             showToast("Jiggen är inne. Håll Vänsterklick/RT för nytt kast!", 2.4f);
         }
     } else if (fishingPhase == 4) {
-        // Fight the hooked fish with Ultimate Fishing Simulator-style tension management!
-        float fishPull = 0.65f + 0.35f * (m_sinf(time * 3.1f) * 0.5f + 0.5f);
+        // Fight the hooked fish using species-specific pull strength, frequency & tension rate!
+        const uint8_t sp = (hookedFishIdx >= 0 && hookedFishIdx < MAX_AMBIENT_FISH) ? (ambientFish[hookedFishIdx].species % 6) : 0;
+        const FishSpec& spec = kFishSpecs[sp];
+        float fishPull = spec.pull * (0.65f + 0.35f * (m_sinf(time * spec.pullFreq) * 0.5f + 0.5f));
         if (reelHeld) {
-            fishingDist -= 2.2f * dt;
-            fishingTension += (0.55f + fishPull * 0.18f) * dt;
+            fishingDist -= spec.reelSpd * dt;
+            fishingTension += (spec.tensRate + fishPull * 0.16f) * dt;
             fishingReelClickTimer -= dt;
             if (fishingReelClickTimer <= 0.0f) {
                 fishingReelClickTimer = 0.16f;
                 pushAudio(AUDIO_FISH_REEL);
             }
         } else {
-            fishingTension -= 0.75f * dt;
-            fishingDist += 0.75f * dt * fishPull;
+            fishingTension -= 0.78f * dt;
+            fishingDist += 0.62f * dt * fishPull;
         }
         fishingTension = m_clampf(fishingTension, 0.0f, 1.0f);
         fishingTensionPeak = m_maxf(fishingTensionPeak, fishingTension);
@@ -2011,7 +2101,7 @@ void GameState::updateFishing(float dt, const InputState& in) {
 
         float wx = dk.pos.x + dk.waterDir.x * (5.2f + m_maxf(fishingDist, 1.0f));
         float wz = dk.pos.z + dk.waterDir.z * (5.2f + m_maxf(fishingDist, 1.0f));
-        float sideFight = m_sinf(time * 4.5f) * (0.45f + fishingTension * 0.65f);
+        float sideFight = m_sinf(time * (spec.pullFreq + 1.4f)) * (0.42f + fishingTension * 0.68f);
         Vec3 lat = {-dk.waterDir.z, 0.0f, dk.waterDir.x};
         bool hasW = false;
         float wy = waterLevelAt(wx, wz, hasW);
@@ -2027,7 +2117,7 @@ void GameState::updateFishing(float dt, const InputState& in) {
             rodBend = 0.0f;
             showToast("Linan gick av! Släpp knappen ibland när fisken rycker.", 3.4f);
         } else if (fishingDist <= 1.65f) {
-            ColorId fc = (hookedFishIdx >= 0 && (ambientFish[hookedFishIdx].species == 2)) ? COL_GOLD : COL_SILVER;
+            ColorId fc = (world.realm == 1u) ? spec.bagColR1 : spec.bagColR0;
             addItem(ITEM_FISH, fc, 1u);
             if (hookedFishIdx >= 0 && hookedFishIdx < MAX_AMBIENT_FISH) ambientFish[hookedFishIdx].hooked = false;
             hookedFishIdx = -1;
@@ -2036,7 +2126,10 @@ void GameState::updateFishing(float dt, const InputState& in) {
             fishingDist = 0.0f;
             rodBend = 0.0f;
             pushAudio(AUDIO_FISH_CATCH);
-            showToast("Fångade en glittrande fisk! (Lades i ryggsäcken)", 3.6f);
+            char msg[128] = "Fångade en ";
+            appendStr(msg, sizeof(msg), (world.realm == 1u) ? spec.nameR1 : spec.name);
+            appendStr(msg, sizeof(msg), "! (Lades i ryggsäcken)");
+            showToast(msg, 3.6f);
         }
     }
 }
@@ -2740,17 +2833,14 @@ void GameState::submitWorldVisuals() {
         renderer.submitInstance(MESH_SEAWEED, trs(sw.pos, sw.yaw, sw.scale), swTint, 0.0f, false);
     }
 
-    // Underwater cruising ambient fish (chase jig during fishing!)
+    // Underwater cruising ambient fish (6 species varying in size, proportions, speed & color!)
     for (int i = 0; i < MAX_AMBIENT_FISH; ++i) {
         const AmbientFish& f = ambientFish[i];
         if ((f.pos - renderer.camPos).lenSq() > 110.0f * 110.0f) continue;
-        float wag = m_sinf(f.phase * 2.4f) * (f.hooked ? 0.34f : 0.14f);
-        Vec3 fTint = (f.species == 0) ? Vec3{0.84f, 0.94f, 0.88f}
-                   : (f.species == 1) ? Vec3{0.72f, 0.86f, 0.62f}
-                   : (f.species == 2) ? Vec3{1.28f, 1.02f, 0.44f}
-                   : (f.species == 3) ? Vec3{1.14f, 0.78f, 0.66f}
-                                      : Vec3{0.82f, 0.90f, 1.04f};
-        Mat4 fm = Mat4::translate(f.pos) * Mat4::rotateY(f.yaw + wag) * Mat4::scale(f.scale);
+        const FishSpec& spec = kFishSpecs[f.species % 6];
+        float wag = m_sinf(f.phase * (2.2f + f.speed * 0.6f)) * (f.hooked ? 0.34f : 0.14f);
+        Vec3 fTint = isRealm1 ? spec.colorR1 : spec.colorR0;
+        Mat4 fm = Mat4::translate(f.pos) * Mat4::rotateY(f.yaw + wag) * Mat4::scale(f.scale * spec.widScale, f.scale, f.scale * spec.lenScale);
         renderer.submitInstance(MESH_FISH, fm, fTint, f.hooked ? 0.25f : 0.0f, false);
     }
 
@@ -2989,9 +3079,9 @@ void GameState::submitWorldVisuals() {
             float gBob = m_fabsf(m_sinf(n.walkPhase)) * 0.12f * (1.0f - n.waveAmount * 0.8f);
             float armLift = m_lerp(0.10f - stride * 0.8f, 2.45f, n.waveAmount);
             float armWave = m_sinf(n.wavePhase) * 0.28f * n.waveAmount;
-            Vec3 tint = (n.variant == 0) ? Vec3{0.92f, 0.98f, 1.06f}
+            Vec3 tint = (n.variant == 0) ? Vec3{1.24f, 1.30f, 1.38f}
                       : (n.variant == 2) ? Vec3{1.14f, 0.78f, 0.58f}
-                                         : Vec3{1.0f, 0.96f, 0.90f};
+                                         : Vec3{1.06f, 1.14f, 1.24f};
             Mat4 gRoot = Mat4::translate(n.pos + Vec3{0.0f, gBob, 0.0f}) * Mat4::rotateY(n.yaw);
             renderer.submitInstance(MESH_GIANT_BODY, gRoot, tint);
             renderer.submitInstance(MESH_GIANT_ARM, gRoot * Mat4::translate( 1.08f, 2.86f, 0.14f) * Mat4::rotateZ(armLift + armWave), tint);
@@ -3085,7 +3175,45 @@ void GameState::buildRenderFrame(float aspect) {
         float camSway = grounded ? m_sinf(walkPhase) * 0.035f * m_clampf(hSpeed / 7.5f, 0.0f, 1.0f) : 0.0f;
         Vec3 pivot = Vec3{playerPos.x, smoothCamY + 1.85f + mountRaise + camSway, playerPos.z};
         camPos = pivot + Vec3{sy * cp * smoothCamDist, sp * smoothCamDist, cy * cp * smoothCamDist};
-        float cGround = terrainHeight(camPos.x, camPos.z) + 1.15f;
+        // Keep camera strictly outside solid buildings/stump-houses so walls never clip or turn inside-out!
+        Vec3 ray = camPos - pivot;
+        float rayLen = ray.len();
+        if (rayLen > 0.25f) {
+            float bestT = 1.0f;
+            float rx = ray.x, rz = ray.z;
+            float a = rx * rx + rz * rz;
+            for (uint32_t bi = 0; bi < world.buildingCount; ++bi) {
+                const Building& b = world.buildings[bi];
+                if (b.collRadius < 1.4f || b.kind == BLD_CAVE_TUNNEL || b.kind == BLD_FISHING_DOCK
+                    || b.kind == BLD_BRIDGE_WOOD || b.kind == BLD_BRIDGE_STONE || b.kind == BLD_RUIN_ARCH) continue;
+                float br = b.collRadius + 0.42f;
+                float minY = b.pos.y - 0.5f;
+                float maxY = b.pos.y + 6.5f * b.scale;
+                float ox = pivot.x - b.pos.x, oz = pivot.z - b.pos.z;
+                if (a > 1e-5f) {
+                    float hb = ox * rx + oz * rz;
+                    float c = ox * ox + oz * oz - br * br;
+                    float disc = hb * hb - a * c;
+                    if (disc >= 0.0f) {
+                        float sq = m_sqrtf(disc);
+                        float t0 = (-hb - sq) / a;
+                        float t1 = (-hb + sq) / a;
+                        if (t0 >= 0.0f && t0 < bestT) {
+                            float hy = pivot.y + ray.y * t0;
+                            if (hy >= minY && hy <= maxY) bestT = t0;
+                        } else if (t0 < 0.0f && t1 >= 0.0f && bestT > 0.0f) {
+                            float hy = pivot.y + ray.y * 0.5f;
+                            if (hy >= minY && hy <= maxY) bestT = m_minf(bestT, 1.8f / rayLen);
+                        }
+                    }
+                }
+            }
+            if (bestT < 1.0f) {
+                float hitDist = m_maxf(1.8f, bestT * rayLen - 0.35f);
+                camPos = pivot + ray * (hitDist / rayLen);
+            }
+        }
+        float cGround = terrainHeight(camPos.x, camPos.z) + 0.85f;
         if (camPos.y < cGround) camPos.y = cGround;
         if (caveFactor > 0.15f) {
             float cLx = (activeRealm == 0u) ? (camPos.x + 308.0f) : (camPos.x - 308.0f);

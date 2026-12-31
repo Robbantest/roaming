@@ -92,6 +92,16 @@ async function boot() {
     $('hud').classList.toggle('hidden', mode === 0 || mode === 3);
   };
 
+  const FISH_NAME_BY_COLOR = {
+    1: 'Fjällröding',
+    2: 'Safirkarp',
+    3: 'Abborre',
+    4: 'Glödfisk',
+    5: 'Guldgädda',
+    8: 'Bäcköring',
+    9: 'Silversik'
+  };
+
   const renderBag = () => {
     const grid = $('bag-grid');
     grid.innerHTML = '';
@@ -99,11 +109,14 @@ async function boot() {
     const ptr = wasm.get_bag_ptr();
     const view = new DataView(wasm.memory.buffer, ptr, count * 8);
     let total = 0;
+    let toolsTotal = 0;
+    let treasuresTotal = 0;
+    let fishTotal = 0;
 
     if (count === 0) {
       const empty = document.createElement('div');
       empty.className = 'bag-empty';
-      empty.textContent = 'Ryggsäcken är tom ännu. Leta efter gömda skattkistor och verktyg!';
+      empty.textContent = 'Ryggsäcken är tom ännu. Leta efter gömda skattkistor, fiskebryggor och verktyg!';
       grid.appendChild(empty);
     } else {
       for (let i = 0; i < count; ++i) {
@@ -112,23 +125,32 @@ async function boot() {
         const flags = view.getUint16(i * 8 + 2, true);
         const stack = view.getUint32(i * 8 + 4, true);
         total += stack;
+        if (kind >= 5 && kind <= 8) toolsTotal += stack;
+        else if (kind === 9) fishTotal += stack;
+        else treasuresTotal += stack;
 
         const el = document.createElement('div');
         el.className = 'bag-slot';
-        const name = readCStr(wasm.get_item_name(kind));
+        let name = readCStr(wasm.get_item_name(kind));
         const colName = readCStr(wasm.get_color_name(col));
-        const hex = COLOR_HEX[col] || '#94a3b8';
+        const hex = COLOR_HEX[col] || '#c9a356';
+        el.style.setProperty('--slot-accent', hex);
         const icon = ITEM_ICON[kind] || '✨';
         let sub = colName;
         if (kind === 7) sub = (flags & 1) ? 'Fylld med vatten' : 'Tom (fyll vid brunn)';
+        else if (kind === 9) {
+          name = FISH_NAME_BY_COLOR[col] || 'Fisk';
+          sub = 'Fångad fisk';
+        }
 
         el.innerHTML = `
           <span class="stack-count">×${stack}</span>
-          <div class="item-orb" style="background: radial-gradient(circle at 30% 30%, #ffffff88, ${hex});">${icon}</div>
+          <div class="item-orb" style="background: radial-gradient(circle at 35% 30%, ${hex}55, rgba(12, 11, 10, 0.90) 78%); box-shadow: inset 0 0 12px ${hex}44, 0 2px 8px rgba(0,0,0,0.55); border-color: ${hex}88;">${icon}</div>
           <div class="item-name">${name}</div>
           <div class="item-color">${sub}</div>
         `;
         if (kind === 5 || kind === 6 || kind === 7) {
+          el.classList.add('equippable');
           el.title = 'Klicka för att utrusta';
           el.addEventListener('click', () => {
             const toolId = kind === 5 ? 1 : (kind === 6 ? 2 : 3);
@@ -140,7 +162,10 @@ async function boot() {
         grid.appendChild(el);
       }
     }
-    $('bag-stats').textContent = `${count} olika högar • ${total} föremål totalt (obegränsat)`;
+    if ($('bag-cat-tools')) $('bag-cat-tools').textContent = String(toolsTotal);
+    if ($('bag-cat-treasure')) $('bag-cat-treasure').textContent = String(treasuresTotal);
+    if ($('bag-cat-fish')) $('bag-cat-fish').textContent = String(fishTotal);
+    $('bag-stats').textContent = `${count} olika högar • ${total} föremål totalt`;
   };
 
   const renderZones = () => {

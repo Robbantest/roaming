@@ -32,11 +32,11 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
     quality = quality_;
     wakeFade = wakeFade_;
 
-    // Subtle dynamic BotW-style sun drift cycling smoothly between crisp daylight & warm golden-hour
+    // Dynamic epic golden-hour BotW-style sun drift creating longer shadows & dramatic sunbeams
     float sunAngle = 0.16f * m_sinf(time * 0.018f);
     float cs = m_cosf(sunAngle), sn = m_sinf(sunAngle);
-    Vec3 baseSun{-0.66f, 0.42f + 0.09f * m_sinf(time * 0.013f + 0.7f), 0.62f};
-    sunDir = normalize({baseSun.x * cs - baseSun.z * sn, m_clampf(baseSun.y, 0.30f, 0.56f), baseSun.x * sn + baseSun.z * cs});
+    Vec3 baseSun{-0.66f, 0.33f + 0.08f * m_sinf(time * 0.013f + 0.7f), 0.62f};
+    sunDir = normalize({baseSun.x * cs - baseSun.z * sn, m_clampf(baseSun.y, 0.24f, 0.44f), baseSun.x * sn + baseSun.z * cs});
 
     Vec3 fwd = normalize(camTarget - camPos);
     camRight = normalize(cross(fwd, {0, 1, 0}));
@@ -72,8 +72,8 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
         suvX = (cx / cw) * 0.5f + 0.5f;
         suvY = (cy / cw) * 0.5f + 0.5f;
         float outDist = m_maxf(m_maxf(-suvX, suvX - 1.0f), m_maxf(-suvY, suvY - 1.0f));
-        float edgeFade = 1.0f - m_smoothstep(0.0f, 0.72f, m_maxf(0.0f, outDist));
-        facing = m_smoothstep(0.02f, 0.78f, dot(fwd, sunDir)) * edgeFade;
+        float edgeFade = 1.0f - m_smoothstep(0.0f, 0.88f, m_maxf(0.0f, outDist));
+        facing = m_smoothstep(-0.18f, 0.62f, dot(fwd, sunDir)) * edgeFade;
     }
 
     memcpy(uniforms.viewProj, viewProj.m, sizeof(uniforms.viewProj));
@@ -406,18 +406,18 @@ void Renderer::updateParticles(float dt, const WorldData& world) {
 
     // Synchronized wind direction cues: extra sunlit dust/pollen, leaves, petals & trailing breeze wisps
     const Vec3 windDir{0.75f, 0.0f, 0.66f};
-    if (pRng.next01() < dt * 26.0f && activeParticleCount < MAX_PARTICLES - 110) {
+    if (pRng.next01() < dt * 36.0f && activeParticleCount < MAX_PARTICLES - 110) {
         Vec3 fp = camPos + Vec3{pRng.range(-20.0f, 20.0f), pRng.range(-2.5f, 4.5f), pRng.range(-20.0f, 20.0f)};
         float gy = terrainHeight(fp.x, fp.z);
         fp.y = gy + pRng.range(0.45f, 3.6f);
         float pick = pRng.next01();
         if (world.realm == 1) {
             spawnParticle(fp, {windDir.x * pRng.range(1.6f, 3.6f), pRng.range(0.2f, 1.0f), windDir.z * pRng.range(1.6f, 3.6f)},
-                pRng.range(0.16f, 0.34f), pRng.range(2.2f, 4.4f), {1.0f, pRng.range(0.48f, 0.82f), 0.18f}, 0.86f, 0.0f, 0.0f);
-        } else if (pick < 0.44f) {
+                pRng.range(0.16f, 0.34f), pRng.range(2.2f, 4.4f), {1.0f, pRng.range(0.48f, 0.82f), 0.18f}, 0.88f, 0.0f, 0.0f);
+        } else if (pick < 0.48f) {
             // Cozy golden sunlit pollen/dust mote drifting with wind
             spawnParticle(fp, {windDir.x * pRng.range(0.8f, 2.0f), pRng.range(0.06f, 0.32f), windDir.z * pRng.range(0.8f, 2.0f)},
-                pRng.range(0.13f, 0.26f), pRng.range(2.6f, 4.8f), {1.0f, 0.90f, 0.52f}, 0.78f, 0.0f, 0.0f);
+                pRng.range(0.14f, 0.28f), pRng.range(2.6f, 4.8f), {1.0f, 0.90f, 0.48f}, 0.84f, 0.0f, 0.0f);
         } else if (pick < 0.70f) {
             // Glowing turquoise fairy firefly
             spawnParticle(fp, {pRng.range(-0.4f, 0.4f), pRng.range(0.12f, 0.42f), pRng.range(-0.4f, 0.4f)},

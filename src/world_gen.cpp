@@ -878,6 +878,21 @@ float bridgeDeckHeightAt(const WorldData& world, float x, float z) {
     return bestY;
 }
 
+bool isValidYetiSpot(float x, float z) {
+    if (m_fabsf(x) > 485.0f || m_fabsf(z) > 465.0f) return false;
+    bool hasW = false;
+    waterLevelAt(x, z, hasW);
+    if (hasW) return false;
+    float y = terrainHeight(x, z);
+    if (y < 28.0f || y > 74.0f) return false;
+    float cx = (g_activeRealm == 1u) ? 312.0f : -312.0f;
+    float dxV = x - cx, dzV = z + 52.0f;
+    if (dxV * dxV + dzV * dzV < 28.0f * 28.0f) return false;
+    float dxE = x - cx, dzE = z - 4.0f;
+    if (dxE * dxE + dzE * dzE < 28.0f * 28.0f) return false;
+    return true;
+}
+
 float dockDeckHeightAt(const WorldData& world, float x, float z) {
     float bestY = -1e9f;
     for (uint32_t i = 0; i < world.dockCount; ++i) {
@@ -887,8 +902,13 @@ float dockDeckHeightAt(const WorldData& world, float x, float z) {
         float s, c; m_sincosf(d.yaw, s, c);
         float lx = dx * c - dz * s;
         float lz = dx * s + dz * c;
-        if (lx >= -0.8f && lx <= 6.6f && m_fabsf(lz) <= 1.35f) {
-            bestY = m_maxf(bestY, d.pos.y + 0.52f);
+        if (lx >= -2.65f && lx <= 6.75f && m_fabsf(lz) <= 1.50f) {
+            if (lx < -0.45f) {
+                float t = m_clampf((lx - (-2.65f)) / 2.20f, 0.0f, 1.0f);
+                bestY = m_maxf(bestY, d.pos.y + m_lerp(-0.15f, 0.52f, t));
+            } else {
+                bestY = m_maxf(bestY, d.pos.y + 0.52f);
+            }
         }
     }
     return bestY;
@@ -1035,7 +1055,7 @@ void populateWorld(WorldData& world) {
         Vec3 rodPos = {shoreX + wDir.x * 5.8f, pos.y + 0.58f, shoreZ + wDir.z * 5.8f};
         world.docks[world.dockCount++] = {pos, yaw, rodPos, wDir};
         world.buildings[world.buildingCount++] = {BLD_FISHING_DOCK, pos, yaw, 1.0f, 0, 0, 3.2f, 0.0f};
-        addBld(BLD_LANTERN_POST, shoreX - wDir.x * 0.9f + lat.x * 1.45f, shoreZ - wDir.z * 0.9f + lat.z * 1.45f, yaw, 1.05f, 0, 0, 0.35f);
+        addBld(BLD_LANTERN_POST, shoreX - wDir.x * 1.4f + lat.x * 2.15f, shoreZ - wDir.z * 1.4f + lat.z * 2.15f, yaw, 1.05f, 0, 0, 0.35f);
     };
 
     auto populateSeaweeds = [&]() {
@@ -1123,10 +1143,86 @@ void populateWorld(WorldData& world) {
         world.pickups[world.pickupCount++] = {t, {x, terrainHeight(x, z), z}, yaw, false};
     };
 
+    auto insideSolidBld = [&](float px, float pz, float pad) -> bool {
+        for (uint32_t b = 0; b < world.buildingCount; ++b) {
+            const Building& bld = world.buildings[b];
+            if (bld.collRadius < 0.8f || bld.kind == BLD_CAVE_TUNNEL || bld.kind == BLD_FISHING_DOCK || bld.kind == BLD_RUIN_ARCH) continue;
+            float dx = px - bld.pos.x, dz = pz - bld.pos.z;
+            float mr = bld.collRadius + pad;
+            if (dx * dx + dz * dz < mr * mr) return true;
+        }
+        return false;
+    };
+
     auto addNpc = [&](NpcKind k, const char* name, const char* greet, float x, float z, float yaw, uint8_t var, float patrolR = 0.0f, float moveSpd = 0.0f) {
         if (world.npcCount >= MAX_NPCS) return;
-        Vec3 hp{x, terrainHeight(x, z), z};
+        float fx = x, fz = z, fy = terrainHeight(x, z);
+        if (k == NPC_GIANT) {
+            auto hasPatrolRoom = [&](float cx, float cz) -> bool {
+                if (!isValidYetiSpot(cx, cz)) return false;
+                int ok = 0;
+                for (int a = 0; a < 8; ++a) {
+                    float ang = a * (TWO_PI / 8.0f);
+                    if (isValidYetiSpot(cx + m_cosf(ang) * 6.0f, cz + m_sinf(ang) * 6.0f)) ++ok;
+                }
+                return ok >= 4;
+            };
+            if (!hasPatrolRoom(fx, fz)) {
+                bool found = false;
+                for (float r = 2.0f; r <= 90.0f && !found; r += 4.0f) {
+                    for (int a = 0; a < 24; ++a) {
+                        float ang = a * (TWO_PI / 24.0f);
+                        float cx = x + m_cosf(ang) * r;
+                        float cz = z + m_sinf(ang) * r;
+                        if (hasPatrolRoom(cx, cz)) {
+                            fx = cx; fz = cz; found = true; break;
+                        }
+                    }
+                }
+            }
+            fy = terrainHeight(fx, fz);
+        } else {
+            float dY = dockDeckHeightAt(world, fx, fz);
+            float bY = bridgeDeckHeightAt(world, fx, fz);
+            float deckY = m_maxf(dY, bY);
+            if (deckY > -1e8f) {
+                fy = deckY;
+            } else {
+                bool hasW = false;
+                float wl = waterLevelAt(fx, fz, hasW);
+                if (hasW || (hasW && fy < wl + 0.35f) || insideSolidBld(fx, fz, 0.7f)) {
+                    bool found = false;
+                    for (float r = 2.0f; r <= 32.0f && !found; r += 2.0f) {
+                        for (int a = 0; a < 16; ++a) {
+                            float ang = a * (TWO_PI / 16.0f);
+                            float cx = x + m_cosf(ang) * r;
+                            float cz = z + m_sinf(ang) * r;
+                            bool cw = false;
+                            waterLevelAt(cx, cz, cw);
+                            if (!cw && !insideSolidBld(cx, cz, 0.7f)) {
+                                fx = cx; fz = cz; fy = terrainHeight(cx, cz); found = true; break;
+                            }
+                        }
+                    }
+                } else {
+                    fy = terrainHeight(fx, fz);
+                }
+            }
+        }
+        Vec3 hp{fx, fy, fz};
         world.npcs[world.npcCount++] = {k, name, greet, hp, yaw, yaw, 0.0f, rng.range(0.0f, TWO_PI), var, hp, 0.0f, patrolR, rng.range(0.0f, TWO_PI), moveSpd};
+    };
+
+    auto addNpcOnDock = [&](NpcKind k, const char* name, const char* greet, uint32_t dockIdx, float lx, float lz, uint8_t var) {
+        if (world.npcCount >= MAX_NPCS || dockIdx >= world.dockCount) return;
+        const FishingDock& dk = world.docks[dockIdx];
+        Vec3 lat = {-dk.waterDir.z, 0.0f, dk.waterDir.x};
+        float wx = dk.pos.x + dk.waterDir.x * lx + lat.x * lz;
+        float wz = dk.pos.z + dk.waterDir.z * lx + lat.z * lz;
+        float wy = dk.pos.y + 0.52f;
+        float yaw = m_atan2f(dk.waterDir.x, dk.waterDir.z);
+        Vec3 hp{wx, wy, wz};
+        world.npcs[world.npcCount++] = {k, name, greet, hp, yaw, yaw, 0.0f, rng.range(0.0f, TWO_PI), var, hp, 0.0f, 0.0f, 0.0f, 0.0f};
     };
 
     auto addAnimal = [&](AnimalKind k, float x, float z, float wanderR, uint8_t var) {
@@ -1240,8 +1336,8 @@ void populateWorld(WorldData& world) {
         addBld(BLD_COTTAGE, 98.0f, -16.0f, -1.2f, 1.0f, 1, 1, 4.0f);
         addWell(91.0f, -11.0f);
         addBld(BLD_MILL_CABIN, 42.0f, 62.0f, -1.1f, 1.15f, 1, 1, 4.6f);
-        addBld(BLD_TROLL_COTTAGE, -114.0f, 118.0f, -1.5f, 0.96f, 1, 1, 3.8f);
-        addBld(BLD_TROLL_COTTAGE, -162.0f, -148.0f, -2.1f, 1.02f, 1, 1, 4.0f);
+        addBld(BLD_TROLL_COTTAGE, -98.0f, 114.0f, -1.5f, 0.96f, 1, 1, 3.8f);
+        addBld(BLD_TROLL_COTTAGE, -145.0f, -142.0f, -2.1f, 1.02f, 1, 1, 4.0f);
         addBld(BLD_TROLL_COTTAGE, -88.0f, -98.0f, 0.9f, 1.0f, 1, 1, 4.0f);
 
         float brZ = 56.0f;
@@ -1303,8 +1399,10 @@ void populateWorld(WorldData& world) {
                 if (dx * dx + dz * dz < uRad * uRad) return true;
             }
             for (uint32_t d = 0; d < world.dockCount; ++d) {
-                float dx = x - world.docks[d].pos.x, dz = z - world.docks[d].pos.z;
-                if (dx * dx + dz * dz < 8.5f * 8.5f) return true;
+                const FishingDock& dk = world.docks[d];
+                float dx = x - dk.pos.x, dz = z - dk.pos.z;
+                float rx = x - (dk.pos.x - dk.waterDir.x * 2.5f), rz = z - (dk.pos.z - dk.waterDir.z * 2.5f);
+                if (dx * dx + dz * dz < 8.5f * 8.5f || rx * rx + rz * rz < 8.5f * 8.5f) return true;
             }
             float dxB = x - brX, dzB = z - brZ;
             if (m_fabsf(dxB) < 22.0f && m_fabsf(dzB) < bRad) return true;
@@ -1386,13 +1484,14 @@ void populateWorld(WorldData& world) {
         addNpc(NPC_HUMAN, "Solvi",    "Välkommen till Glöddalen! Gul, röd och vinröd så långt ögat når.", 95.0f, -12.0f, 1.4f, 1);
         addNpc(NPC_GNOME, "Gnista",   "Hej! Här hittar du röda kristaller och gyllene skatter.", 116.0f, -125.0f, -0.5f, 0);
         addNpc(NPC_HUMAN, "Klara",    "Soltemplet i väster bär urgamla hemligheter.", -158.0f, 20.0f, 0.8f, 0);
-        addNpc(NPC_TROLL, "Bärnsten", "Goddag vandrare! Gyllenfallet sjunger vackert här.", -165.0f, -152.0f, -2.0f, 1);
+        addNpc(NPC_TROLL, "Bärnsten", "Goddag vandrare! Gyllenfallet sjunger vackert här.", -149.0f, -146.0f, -2.0f, 1);
         addNpc(NPC_GNOME, "Fackla",   "Skönt att se dig i den varma vinden!", 122.0f, -120.0f, 0.4f, 1);
         addNpc(NPC_HUMAN, "Alva",     "Grottan österut leder alltid hem till den gröna dalen.", 224.0f, -20.0f, -HALF_PI, 2);
 
-        addNpc(NPC_GIANT, "Glödberg", "Hej lilla resenär! Känn den varma vinden över slätten.",  142.0f,   96.0f, 0.5f, 2, 18.0f, 1.6f);
-        addNpc(NPC_GIANT, "Karmosin", "Välkommen till de röda kullarna!",                        -88.0f,  -86.0f, 1.2f, 2, 22.0f, 1.6f);
-        addNpc(NPC_GIANT, "Solkämpe", "Frid vare med dig i Glöddalen!",                         -145.0f,   12.0f, 0.1f, 2, 16.0f, 1.6f);
+        // 3 peaceful mountain-edge Yetis patrolling flanks/rims of Glöddalen (strictly y 28..74m)
+        addNpc(NPC_GIANT, "Glödberg", "Hej lilla resenär! Känn bergsvinden från toppen.",  266.0f,   44.0f, 0.5f, 2, 12.0f, 1.45f);
+        addNpc(NPC_GIANT, "Karmosin", "Välkommen upp längs den röda bergskanten!",       -380.0f, -325.0f, 1.2f, 2, 14.0f, 1.45f);
+        addNpc(NPC_GIANT, "Solkämpe", "Frid vare med dig vid Glöddalens fjäll!",         -375.0f,  315.0f, 0.1f, 2, 14.0f, 1.45f);
 
         addNpc(NPC_VALHEIM_TROLL, "Rödskägg",  "Hallå vandrare! Dinosaurierna trivs på den vinröda slätten.", -345.0f,   62.0f, 0.4f, 3, 22.0f, 1.75f);
         addNpc(NPC_VALHEIM_TROLL, "Glimtroll", "Välkommen ut på det öppna fältet!",                            -85.0f, -285.0f, 1.1f, 1, 20.0f, 1.75f);
@@ -1518,12 +1617,12 @@ void populateWorld(WorldData& world) {
     addBld(BLD_MILL_CABIN, 108.0f, 72.0f, -1.2f, 1.15f, 1, 1, 4.6f);
     addBld(BLD_LANTERN_POST, 102.0f, 71.0f, 0.0f, 1.0f, 0, 0, 0.4f);
 
-    // Mossy deep-forest Troll cottages!
-    addBld(BLD_TROLL_COTTAGE, -114.0f, 118.0f, -1.5f, 0.95f, 0, 1, 3.8f);
-    addBld(BLD_LANTERN_POST, -119.0f, 119.5f, 0.0f, 1.0f, 0, 0, 0.4f);
+    // Mossy deep-forest Troll cottages! (Kept cleanly clear of fishing docks & ramps)
+    addBld(BLD_TROLL_COTTAGE, -98.0f, 114.0f, -1.5f, 0.95f, 0, 1, 3.8f);
+    addBld(BLD_LANTERN_POST, -103.5f, 115.5f, 0.0f, 1.0f, 0, 0, 0.4f);
 
-    addBld(BLD_TROLL_COTTAGE, -162.0f, -148.0f, -2.1f, 1.02f, 1, 1, 4.0f);
-    addBld(BLD_LANTERN_POST, -167.0f, -151.0f, 0.0f, 1.0f, 0, 0, 0.4f);
+    addBld(BLD_TROLL_COTTAGE, -145.0f, -142.0f, -2.1f, 1.02f, 1, 1, 4.0f);
+    addBld(BLD_LANTERN_POST, -150.5f, -145.0f, 0.0f, 1.0f, 0, 0, 0.4f);
 
     addBld(BLD_TROLL_COTTAGE, -176.0f, 16.0f, 0.8f, 1.05f, 0, 1, 4.0f);
 
@@ -1591,23 +1690,25 @@ void populateWorld(WorldData& world) {
     addPickup(TOOL_MUG,    -49.5f, -58.8f, 0.9f);
     addPickup(TOOL_GLIDER,-302.5f,   6.0f, 0.5f);
 
-    // Friendly NPCs (10 classic + 5 peaceful patrolling WoW-style Mountain Giants!)
+    // Friendly NPCs (10 classic + fisher Olle on river dock + 5 peaceful mountain-edge Yetis!)
     addNpc(NPC_HUMAN, "Anna",   "Hej riddare! Muggen vid brunnen går att fylla med klart vatten.", -52.0f, -61.5f, 0.9f, 0);
     addNpc(NPC_HUMAN, "Björn",  "Välkommen! Ta gärna yxan vid huggkubben om du vill hugga ner träd.", 63.0f, -47.0f, -0.7f, 1);
     addNpc(NPC_GNOME, "Pelle",  "God dag! Fjärilarna älskar våra blommor i gläntan.", 135.5f, -108.5f, -0.5f, 0);
     addNpc(NPC_GNOME, "Tilda",  "Hej! Det glimmar kristaller under stenar och kullar.", 139.0f, -103.5f, -0.2f, 1);
     addNpc(NPC_HUMAN, "Astrid", "Silverforsen sjunger vackert idag, tycker du inte?", 102.5f, 68.5f, -1.3f, 2);
-    addNpc(NPC_GNOME, "Kotte",  "Psst! Grodorna vid Smaragdträsket sjunger bäst i solsken.", -116.5f, 121.0f, -1.5f, 2);
-    addNpc(NPC_TROLL, "Mossa",  "Goddag lilla vän! Silverfallet ger frid i själen.", -165.5f, -152.5f, -2.0f, 0);
+    addNpcOnDock(NPC_GNOME, "Kotte", "Psst! Grodorna vid Smaragdträsket och fiskarna under bryggan trivs i solsken.", 1u, 1.4f, -0.85f, 2);
+    addNpcOnDock(NPC_HUMAN, "Olle",  "Hej fiskarvän! Det simmar allt från abborre till guldgädda här under.", 0u, 1.3f, -0.85f, 2);
+    addNpc(NPC_TROLL, "Mossa",  "Goddag lilla vän! Silverfallet ger frid i själen.", -149.0f, -146.0f, -2.0f, 0);
     addNpc(NPC_HUMAN, "Erik",   "Välkommen till Djupskymningsgruvan! Se upp för glittrande fynd.", 208.0f, 12.0f, -HALF_PI, 1);
     addNpc(NPC_TROLL, "Klippa", "Hej vandrare! Bron håller för både riddare och häst.", tbX - 9.0f, -216.0f, 0.8f, 1);
     addNpc(NPC_HUMAN, "Signe",  "Skönt att se en snäll riddare på kullen idag!", -94.0f, -16.0f, 1.1f, 0);
 
-    addNpc(NPC_GIANT, "Rimfrost",     "Välkommen upp mot Everesttoppen! Följ stigen så finner du glidaren.", -254.0f,  28.0f,  0.4f, 0, 14.0f, 1.6f);
-    addNpc(NPC_GIANT, "Jökel",        "Mellan isen och vulkanen gömmer sig en uråldrig grotta.",            -242.0f, -10.0f,  1.2f, 0, 16.0f, 1.6f);
-    addNpc(NPC_GIANT, "Fjällvandrare","Luften här uppe är kall och klar, lilla vän.",                         -145.0f,-205.0f,  0.0f, 0, 22.0f, 1.6f);
-    addNpc(NPC_GIANT, "Skogskämpe",   "Hej riddare! Njut av utsikten över dalen.",                             190.0f,-172.0f, -1.1f, 1, 24.0f, 1.6f);
-    addNpc(NPC_GIANT, "Dalväktare",   "Frid i dalen! Skogarna vilar lugnt i solskenet.",                       -68.0f, 142.0f,  2.1f, 1, 20.0f, 1.6f);
+    // 5 peaceful Yetis patrolling mid-mountain flanks & rim edges around Gröna dalen (strictly y 28..74m)
+    addNpc(NPC_GIANT, "Rimfrost",     "Välkommen upp mot Everesttoppen! Följ stigen så finner du glidaren.", -266.0f,   44.0f,  0.4f, 0, 12.0f, 1.45f);
+    addNpc(NPC_GIANT, "Jökel",        "Vi Yetis trivs bäst här uppe längs bergskanten.",                     -258.0f, -148.0f,  1.2f, 0, 14.0f, 1.45f);
+    addNpc(NPC_GIANT, "Fjällvandrare","Luften här uppe på bergsryggen är kall och klar, lilla vän.",         -165.0f, -385.0f,  0.0f, 0, 14.0f, 1.45f);
+    addNpc(NPC_GIANT, "Fjällväktare", "Hej riddare! Njut av den vida utsikten över dalen.",                   248.0f, -252.0f, -1.1f, 1, 14.0f, 1.45f);
+    addNpc(NPC_GIANT, "Snöskägg",     "Frid längs fjällen! Härifrån ser man hela dalen i gyllene ljus.",      370.0f,  335.0f,  2.1f, 1, 14.0f, 1.45f);
 
     // 3 peaceful Valheim-inspired Blue/Teal Forest Trolls patrolling wide open sunlit fields!
     addNpc(NPC_VALHEIM_TROLL, "Blåskägg",   "Hallå riddare! Skönt med öppna ängar och frisk vind.",       56.0f,  285.0f, 0.2f, 0, 22.0f, 1.75f);
@@ -1669,8 +1770,10 @@ void populateWorld(WorldData& world) {
             if (dx * dx + dz * dz < uRad * uRad) return true;
         }
         for (uint32_t d = 0; d < world.dockCount; ++d) {
-            float dx = x - world.docks[d].pos.x, dz = z - world.docks[d].pos.z;
-            if (dx * dx + dz * dz < 8.5f * 8.5f) return true;
+            const FishingDock& dk = world.docks[d];
+            float dx = x - dk.pos.x, dz = z - dk.pos.z;
+            float rx = x - (dk.pos.x - dk.waterDir.x * 2.5f), rz = z - (dk.pos.z - dk.waterDir.z * 2.5f);
+            if (dx * dx + dz * dz < 8.5f * 8.5f || rx * rx + rz * rz < 8.5f * 8.5f) return true;
         }
         if (m_fabsf(x - brX) < 22.0f && m_fabsf(z - brZ) < bRad) return true;
         if (m_fabsf(x - tbX) < 24.0f && m_fabsf(z - tbZ) < bRad) return true;

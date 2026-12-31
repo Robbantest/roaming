@@ -243,10 +243,10 @@ struct GameState {
         float depthOffset = 0.8f;
         float phase = 0.0f;
         float scale = 1.0f;
-        uint8_t species = 0; // 0=Öring, 1=Gädda, 2=Guldforell, 3=Fjällröding, 4=Abborre
+        uint8_t species = 0; // 0=Abborre, 1=Silversik, 2=Bäcköring, 3=Fjällröding, 4=Guldgädda, 5=Safirkarp/Glödfisk
         bool hooked = false;
     };
-    static constexpr int MAX_AMBIENT_FISH = 18;
+    static constexpr int MAX_AMBIENT_FISH = 24;
     AmbientFish ambientFish[MAX_AMBIENT_FISH]{};
 
     // Ultimate Fishing Simulator-style mini-game state

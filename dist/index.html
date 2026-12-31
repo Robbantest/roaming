@@ -13,8 +13,9 @@
   <!-- Main Menu overlaying live sunlit 3D valley -->
   <div id="main-menu" class="overlay menu-backdrop">
     <div class="menu-card">
-      <div class="title-ornament">✦</div>
+      <div class="title-ornament">ᛟ ✦ ᛟ</div>
       <h1>Roaming</h1>
+      <div class="card-divider"><span>ᛉ</span></div>
       <p class="subtitle">Utforska dalar, berg, skogar och gömda skatter</p>
       <div class="menu-buttons">
         <button id="btn-start" class="btn primary">Börja äventyret</button>
@@ -28,8 +29,9 @@
   <!-- Pause Menu -->
   <div id="pause-menu" class="overlay hidden">
     <div class="menu-card compact">
+      <div class="title-ornament compact">ᛟ ✦ ᛟ</div>
       <h2>Pausmeny</h2>
-      <div class="card-divider">✦</div>
+      <div class="card-divider"><span>✦</span></div>
       <div class="menu-buttons">
         <button id="btn-resume" class="btn primary">Fortsätt</button>
         <button id="btn-pause-controls" class="btn">Kontroller &amp; Inställningar</button>
@@ -119,10 +121,18 @@
     <div class="modal-card wide">
       <div class="modal-head">
         <div>
-          <h2>Ryggsäck</h2>
-          <p class="modal-sub">Obegränsad plats — likadana och enfärgade saker stackas automatiskt.</p>
+          <h2>ᛟ Ryggsäck</h2>
+          <p class="modal-sub">Likadana och enfärgade saker stackas automatiskt i samma fack.</p>
         </div>
         <button id="btn-close-bag" class="icon-btn">✕</button>
+      </div>
+      <div class="bag-strip">
+        <div class="bag-cats">
+          <span>⚔️ Verktyg:<strong id="bag-cat-tools">0</strong></span>
+          <span>💎 Skatter:<strong id="bag-cat-treasure">0</strong></span>
+          <span>🐟 Fiskar:<strong id="bag-cat-fish">0</strong></span>
+        </div>
+        <span class="bag-inf">∞ Obegränsad ryggsäck</span>
       </div>
       <div id="bag-grid" class="bag-grid"></div>
       <div class="modal-foot">

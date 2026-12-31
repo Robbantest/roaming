@@ -250,7 +250,8 @@ int main() {
             }
         }
         assert(!anyMeshFail);
-        std::printf("[PASS] Solid mesh outward winding & positive volume (%zu meshes verified)\n", meshCount);
+        assert(gs.meshes.overflowCount == 0);
+        std::printf("[PASS] Solid mesh outward winding & positive volume (%zu meshes verified, 0 overflows)\n", meshCount);
     }
 
     // 13. BotW horse catching: mount -> soothe to tame -> spur burst -> dismount -> whistle summon!
@@ -1141,6 +1142,136 @@ int main() {
             ct0.first, ct1.first, ct0.second, ct1.second, totalDinos, cTric, cSteg, cBrach, brachMaxY, cPara, rim0, rim1);
     }
 
-    std::printf("\nALL 30 TESTS PASSED!\n");
+    // 31. Complete stump-houses (0 overflow), unobstructed dock ramps, camera-vs-building guard,
+    //     zero NPCs in water, mountain-edge Yetis (y 28..74m), and 6 varied fish species
+    {
+        assert(gs.meshes.overflowCount == 0);
+        const ra::MeshData& tc = gs.meshes.meshes[ra::MESH_TROLL_COTTAGE];
+        float tcMaxY = -1e9f;
+        for (uint32_t i = 0; i < tc.vertCount; ++i) tcMaxY = std::max(tcMaxY, tc.verts[i].py);
+        assert(tc.vertCount > 1200 && tcMaxY > 4.5f);
+        assert(gs.meshes.meshes[ra::MESH_FOREST_COTTAGE_B].vertCount > 1200);
+
+        auto verifyRealmDocksNpcsYetis = [&](uint32_t realm) {
+            gs.switchRealm(realm);
+            // Walkable continuous ramp on every fishing dock + zero overlapping cottages/rocks
+            for (uint32_t d = 0; d < gs.world.dockCount; ++d) {
+                const ra::FishingDock& dk = gs.world.docks[d];
+                float prevH = -1e9f;
+                for (float lx = -2.4f; lx <= 6.2f; lx += 0.4f) {
+                    float wx = dk.pos.x + dk.waterDir.x * lx;
+                    float wz = dk.pos.z + dk.waterDir.z * lx;
+                    float hy = ra::dockDeckHeightAt(gs.world, wx, wz);
+                    if (hy <= -1e8f) {
+                        std::printf("[FAIL] R%u dock %u missing deck/ramp at lx=%.2f\n", realm, d, lx);
+                        assert(false);
+                    }
+                    if (prevH > -1e8f) assert(std::fabs(hy - prevH) < 0.25f);
+                    prevH = hy;
+                }
+                ra::Vec3 rampPt = dk.pos - dk.waterDir * 2.0f;
+                for (uint32_t b = 0; b < gs.world.buildingCount; ++b) {
+                    const ra::Building& bld = gs.world.buildings[b];
+                    if (bld.kind == ra::BLD_FISHING_DOCK || bld.kind == ra::BLD_LANTERN_POST || bld.kind == ra::BLD_BUSH || bld.kind == ra::BLD_CAVE_TUNNEL) continue;
+                    float dDeck = (bld.pos - dk.pos).lenXZ();
+                    float dRamp = (bld.pos - rampPt).lenXZ();
+                    if (dDeck < 7.5f || dRamp < 7.5f) {
+                        std::printf("[FAIL] R%u dock %u blocked by building kind=%d at dDeck=%.2f dRamp=%.2f\n",
+                            realm, d, static_cast<int>(bld.kind), dDeck, dRamp);
+                        assert(false);
+                    }
+                }
+                for (uint32_t r = 0; r < gs.world.rockCount; ++r) {
+                    const ra::Rock& rk = gs.world.rocks[r];
+                    if ((rk.pos - dk.pos).lenXZ() < 7.5f || (rk.pos - rampPt).lenXZ() < 7.5f) {
+                        std::printf("[FAIL] R%u dock %u blocked by rock %u\n", realm, d, r);
+                        assert(false);
+                    }
+                }
+            }
+
+            // ZERO NPCs standing in water (must be dry land OR elevated dock/bridge deck >= waterY + 0.45m)
+            int yetiCount = 0;
+            for (uint32_t i = 0; i < gs.world.npcCount; ++i) {
+                const ra::Npc& n = gs.world.npcs[i];
+                bool hasW = false;
+                float wy = ra::waterLevelAt(n.pos.x, n.pos.z, hasW);
+                if (hasW && n.pos.y < wy + 0.45f) {
+                    std::printf("[FAIL] R%u NPC '%s' standing in water at (%.1f, %.1f) y=%.2f < wy=%.2f+0.45\n",
+                        realm, n.name, n.pos.x, n.pos.z, n.pos.y, wy);
+                    assert(false);
+                }
+                if (n.kind == ra::NPC_GIANT) {
+                    ++yetiCount;
+                    if (n.pos.y < 28.0f || n.pos.y > 74.0f || hasW) {
+                        std::printf("[FAIL] R%u Yeti '%s' out of mountain-edge band y=%.2f (expected 28..74)\n",
+                            realm, n.name, n.pos.y);
+                        assert(false);
+                    }
+                }
+            }
+            assert(yetiCount >= (realm == 0u ? 5 : 3));
+
+            // Advance 80 patrol ticks and verify ALL Yetis stay inside [28..74m] & dry
+            gs.mode = ra::MODE_PLAYING;
+            gs.playerPos = {0, ra::terrainHeight(0, 0), 0};
+            for (int t = 0; t < 80; ++t) gs.update(0.05f, empty);
+            for (uint32_t i = 0; i < gs.world.npcCount; ++i) {
+                const ra::Npc& n = gs.world.npcs[i];
+                if (n.kind != ra::NPC_GIANT) continue;
+                bool hasW = false;
+                ra::waterLevelAt(n.pos.x, n.pos.z, hasW);
+                if (n.pos.y < 28.0f || n.pos.y > 74.0f || hasW) {
+                    std::printf("[FAIL] R%u Yeti '%s' drifted out of band after patrol: y=%.2f hasW=%d\n",
+                        realm, n.name, n.pos.y, hasW ? 1 : 0);
+                    assert(false);
+                }
+            }
+            return yetiCount;
+        };
+        int y0 = verifyRealmDocksNpcsYetis(0u);
+        int y1 = verifyRealmDocksNpcsYetis(1u);
+
+        // Camera-vs-building clipping guard: camera positioned directly through BLD_TROLL_COTTAGE is pushed outside
+        gs.switchRealm(0u);
+        const ra::Building* tcBld = nullptr;
+        for (uint32_t i = 0; i < gs.world.buildingCount; ++i) {
+            if (gs.world.buildings[i].kind == ra::BLD_TROLL_COTTAGE) { tcBld = &gs.world.buildings[i]; break; }
+        }
+        assert(tcBld != nullptr);
+        gs.mode = ra::MODE_PLAYING;
+        gs.caveFactor = 0.0f;
+        gs.mountedAnimalIdx = -1;
+        gs.fishingPhase = 0;
+        gs.camYaw = 0.0f;
+        gs.camPitch = 0.12f;
+        gs.camDist = 11.0f;
+        gs.smoothCamDist = 11.0f;
+        gs.playerPos = {tcBld->pos.x, ra::terrainHeight(tcBld->pos.x, tcBld->pos.z - 6.8f), tcBld->pos.z - 6.8f};
+        gs.smoothCamY = gs.playerPos.y;
+        gs.buildRenderFrame(16.0f / 9.0f);
+        float camDistToHouse = (gs.renderer.camPos - tcBld->pos).lenXZ();
+        assert(camDistToHouse >= tcBld->collRadius && camDistToHouse < 12.0f);
+
+        // Multi-species fish variety: 24 ambient fish, all 6 species, varied size & speed
+        assert(ra::GameState::MAX_AMBIENT_FISH >= 24);
+        bool seenSp[6]{};
+        float minSc = 1e9f, maxSc = 0.0f, minSpd = 1e9f, maxSpd = 0.0f;
+        for (int i = 0; i < ra::GameState::MAX_AMBIENT_FISH; ++i) {
+            const auto& f = gs.ambientFish[i];
+            seenSp[f.species % 6] = true;
+            minSc = std::min(minSc, f.scale);
+            maxSc = std::max(maxSc, f.scale);
+            minSpd = std::min(minSpd, f.speed);
+            maxSpd = std::max(maxSpd, f.speed);
+        }
+        for (int s = 0; s < 6; ++s) assert(seenSp[s]);
+        assert(maxSc / minSc >= 2.0f && maxSpd / minSpd >= 2.0f);
+
+        std::printf("[PASS] Complete cottages (0 overflow, tcV=%u maxY=%.1fm), clear dock ramps, cam guard (%.2fm>=%.2fm), dry NPCs, Yetis R0=%d R1=%d (28..74m), 6 fish species (sz %.2f..%.2f, spd %.2f..%.2f)\n",
+            tc.vertCount, tcMaxY, camDistToHouse, tcBld->collRadius, y0, y1, minSc, maxSc, minSpd, maxSpd);
+    }
+
+    std::printf("\nALL 31 TESTS PASSED!\n");
     return 0;
 }

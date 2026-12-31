@@ -320,15 +320,15 @@ void main() {
     sunCol = mix(sunCol, vec3(0.95, 0.36, 0.22), uVolcanoGlow * 0.62);
     sunCol = mix(sunCol, vec3(0.84, 0.90, 0.98), uSnowStorm * 0.65);
 
-    vec3 skyShadow = mix(vec3(0.08, 0.18, 0.36), vec3(0.26, 0.12, 0.18), uRealmBlend);
+    vec3 skyShadow = mix(vec3(0.06, 0.14, 0.32), vec3(0.22, 0.09, 0.15), uRealmBlend);
     skyShadow = mix(skyShadow, vec3(0.14, 0.06, 0.07), uVolcanoGlow * 0.72);
     vec3 skyTop = mix(vec3(0.36, 0.66, 0.88), vec3(0.86, 0.48, 0.24), uRealmBlend);
     skyTop = mix(skyTop, vec3(0.22, 0.10, 0.10), uVolcanoGlow * 0.68);
     skyTop = mix(skyTop, vec3(0.76, 0.85, 0.95), uSnowStorm * 0.72);
-    vec3 bounceCol = mix(vec3(0.16, 0.28, 0.12), vec3(0.34, 0.16, 0.06), uRealmBlend);
-    vec3 hemi = mix(bounceCol, mix(skyShadow, skyTop, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)), 0.80);
+    vec3 bounceCol = mix(vec3(0.14, 0.24, 0.10), vec3(0.30, 0.13, 0.05), uRealmBlend);
+    vec3 hemi = mix(bounceCol, mix(skyShadow, skyTop, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)), 0.82);
 
-    vec3 lit = baseCol * (hemi * 0.44 * ao * mix(1.0, 0.16, uCaveFactor) + sunCol * sunAmt * 1.08 * outdoor);
+    vec3 lit = baseCol * (hemi * 0.36 * ao * mix(1.0, 0.14, uCaveFactor) + sunCol * sunAmt * 1.24 * outdoor);
 
     // Subtle animated sunlit water caustics projected across shallow/deep riverbed & lakebeds!
     if ((mat > 8.5 || mat < 0.5) && vWorldPos.y < 10.62 && vNormal.y > 0.35) {
@@ -352,8 +352,8 @@ void main() {
             att = att * att;
             float flk = 0.88 + 0.12 * sin(uTime * 5.2 + float(i) * 2.7 + lp.x * 0.3);
             float ndlPt = clamp(dot(N, toL / max(d, 0.01)) * 0.65 + 0.35, 0.0, 1.0);
-            vec3 ptCol = (lr > 30.0) ? vec3(1.65, 0.42, 0.10) : vec3(1.55, 0.94, 0.38);
-            lit += baseCol * ptCol * att * ndlPt * flk * 1.35;
+            vec3 ptCol = (lr > 30.0) ? vec3(1.75, 0.44, 0.10) : vec3(1.65, 0.96, 0.38);
+            lit += baseCol * ptCol * att * ndlPt * flk * 1.62;
         }
     }
 
@@ -362,11 +362,11 @@ void main() {
         lit += baseCol * vec3(0.16, 0.14, 0.18) * uCaveFactor * (0.55 + 0.30 * sin(vWorldPos.x * 0.52 + uTime * 2.1));
     }
 
-    // Crisp rim light separating knight, horses, giants, trees & cliffs
+    // Crisp golden rim light separating knight, horses, Yetis, trees & cliffs
     float rim = pow(1.0 - max(dot(N, V), 0.0), 2.5);
     float sunRim = smoothstep(-0.15, 0.65, dot(-V, L)) * 0.60 + 0.40;
     if (rimScale > 0.001) {
-        lit += mix(skyTop, sunCol, 0.66) * rim * sunRim * 0.40 * ao * outdoor * rimScale;
+        lit += mix(skyTop, sunCol, 0.72) * rim * sunRim * 0.54 * ao * outdoor * rimScale;
     }
 
     // Soft velvet backlit sheen on animal fur (wolves, bears, horses, frogs)
@@ -982,20 +982,20 @@ void main() {
     float elev = clamp(dir.y, 0.0, 1.0);
     vec3 zenith  = mix(vec3(0.08, 0.38, 0.78), vec3(0.46, 0.14, 0.16), uRealmBlend);
     vec3 midSky  = mix(vec3(0.34, 0.74, 0.92), vec3(0.88, 0.42, 0.18), uRealmBlend);
-    vec3 horizon = mix(vec3(1.02, 0.88, 0.70), vec3(1.18, 0.74, 0.34), uRealmBlend);
-    horizon = mix(horizon, vec3(1.22, 0.78, 0.46), goldenShift * 0.45);
-    midSky  = mix(midSky, vec3(0.58, 0.72, 0.86), goldenShift * 0.25);
+    vec3 horizon = mix(vec3(1.06, 0.90, 0.68), vec3(1.22, 0.76, 0.34), uRealmBlend);
+    horizon = mix(horizon, vec3(1.28, 0.80, 0.44), goldenShift * 0.52);
+    midSky  = mix(midSky, vec3(0.56, 0.72, 0.88), goldenShift * 0.25);
 
     vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.26, elev));
     col = mix(col, zenith, smoothstep(0.20, 0.82, elev));
 
     float sd = max(dot(dir, L), 0.0);
-    col += mix(vec3(1.18, 0.90, 0.56), vec3(1.26, 0.68, 0.28), uRealmBlend) * pow(sd, 4.5) * 0.72 * (1.0 - uSnowStorm * 0.80);
-    col += vec3(1.52, 1.24, 0.82) * pow(sd, 44.0) * 0.92 * (1.0 - uVolcanoGlow * 0.65) * (1.0 - uSnowStorm * 0.85);
-    col += vec3(2.4, 2.2, 1.75) * smoothstep(0.9962, 0.9992, sd) * (1.0 - uVolcanoGlow * 0.80) * (1.0 - uSnowStorm * 0.92);
+    col += mix(vec3(1.28, 0.94, 0.56), vec3(1.36, 0.70, 0.28), uRealmBlend) * pow(sd, 4.2) * 0.86 * (1.0 - uSnowStorm * 0.80);
+    col += vec3(1.68, 1.32, 0.84) * pow(sd, 42.0) * 1.12 * (1.0 - uVolcanoGlow * 0.65) * (1.0 - uSnowStorm * 0.85);
+    col += vec3(2.8, 2.4, 1.85) * smoothstep(0.9960, 0.9992, sd) * (1.0 - uVolcanoGlow * 0.80) * (1.0 - uSnowStorm * 0.92);
 
     float beam = sin(dir.y * 12.0 + dir.z * 9.0 + dir.x * 4.0) * 0.5 + 0.5;
-    col += mix(vec3(1.0, 0.88, 0.58), vec3(1.18, 0.68, 0.30), uRealmBlend) * pow(sd, 2.2) * pow(beam, 3.0) * smoothstep(0.0, 0.35, elev) * 0.18 * (1.0 - uVolcanoGlow * 0.75) * (1.0 - uSnowStorm * 0.85);
+    col += mix(vec3(1.08, 0.92, 0.58), vec3(1.26, 0.70, 0.30), uRealmBlend) * pow(sd, 2.0) * pow(beam, 2.6) * smoothstep(0.0, 0.38, elev) * 0.28 * (1.0 - uVolcanoGlow * 0.75) * (1.0 - uSnowStorm * 0.85);
 
     if (dir.y > 0.01) {
         vec2 cp = dir.xz / (dir.y + 0.16) * 0.95 + vec2(uTime * 0.010, -uTime * 0.006);
@@ -1143,17 +1143,17 @@ void main() {
     vec3 aoTint = mix(vec3(0.24, 0.32, 0.46), vec3(0.32, 0.18, 0.22), uRealmBlend);
     col *= mix(aoTint, vec3(1.0), ao);
 
-    // Volumetric Screen-Space Sun Shafts ("God Rays") streaming past oak canopy, pines & mountains!
+    // Volumetric Screen-Space Sun Shafts ("God Rays") streaming epicly past oak canopy, pines & mountains!
     float rayStrength = uSunScreen.z * uSunScreen.w;
     if (rayStrength > 0.01) {
         vec2 sunUv = clamp(uSunScreen.xy, vec2(-0.35), vec2(1.35));
-        int rayTaps = (uQuality < 0.5) ? 8 : 14;
+        int rayTaps = (uQuality < 0.5) ? 10 : 16;
         float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        vec2 stepVec = (sunUv - vUv) * (0.85 / float(rayTaps));
+        vec2 stepVec = (sunUv - vUv) * (0.88 / float(rayTaps));
         vec2 ruv = vUv + stepVec * jitter;
         float illum = 0.0;
         float weight = 1.0;
-        for (int i = 0; i < 14; ++i) {
+        for (int i = 0; i < 16; ++i) {
             if (i >= rayTaps) break;
             ruv += stepVec;
             if (ruv.x >= 0.0 && ruv.x <= 1.0 && ruv.y >= 0.0 && ruv.y <= 1.0) {
@@ -1162,12 +1162,12 @@ void main() {
                     illum += weight;
                 }
             }
-            weight *= 0.92;
+            weight *= 0.93;
         }
         illum /= float(rayTaps);
-        float radial = 1.0 - smoothstep(0.0, 1.05, length(vUv - uSunScreen.xy));
-        vec3 rayCol = mix(vec3(1.18, 0.86, 0.42), vec3(1.28, 0.62, 0.26), uRealmBlend);
-        col += rayCol * illum * (0.34 + 0.58 * radial) * rayStrength * 0.50;
+        float radial = 1.0 - smoothstep(0.0, 1.32, length(vUv - uSunScreen.xy));
+        vec3 rayCol = mix(vec3(1.32, 0.92, 0.44), vec3(1.42, 0.66, 0.28), uRealmBlend);
+        col += rayCol * illum * (0.42 + 0.68 * radial) * rayStrength * 0.78;
     }
 
     // Fast 5-tap highlight bloom for radiant sun glow & golden updraft sheen
@@ -1176,15 +1176,18 @@ void main() {
     vec3 b2 = texture(uScene, vUv + uTexelSize * vec2( 2.5, -2.5)).rgb;
     vec3 b3 = texture(uScene, vUv + uTexelSize * vec2(-2.5, -2.5)).rgb;
     vec3 bAvg = (b0 + b1 + b2 + b3) * 0.25;
-    vec3 bloom = max(bAvg - vec3(0.80), vec3(0.0));
-    col += bloom * 0.44;
+    vec3 bloom = max(bAvg - vec3(0.72), vec3(0.0));
+    col += bloom * 0.54;
 
-    // Warm cozy filmic contrast curve & natural painterly saturation
+    // Epic cozy filmic contrast curve, subtle cool-shadow / warm-highlight split tone & painterly saturation
     col = aces(col * 0.98);
     col = pow(col, vec3(1.0 / 2.2));
-    col = mix(col, col * col * (3.0 - 2.0 * col), 0.18);
+    col = mix(col, col * col * (3.0 - 2.0 * col), 0.26);
     float luma = dot(col, vec3(0.299, 0.587, 0.114));
-    col = mix(vec3(luma), col, 1.24);
+    vec3 splitCool = mix(vec3(0.95, 0.98, 1.05), vec3(1.02, 0.94, 0.98), uRealmBlend);
+    vec3 splitWarm = vec3(1.05, 1.01, 0.94);
+    col *= mix(splitCool, splitWarm, smoothstep(0.22, 0.78, luma));
+    col = mix(vec3(luma), col, 1.28);
 
     // Growing eerie darkness & crimson ember vignette near the volcano
     vec2 q = vUv - 0.5;
@@ -1201,10 +1204,10 @@ void main() {
         col = mix(col, vec3(0.84, 0.91, 0.98), uSnowStorm * (0.14 + 0.08 * swirl));
     }
 
-    // Subtle cozy vignette framing sunbeams, darker and moodier inside cave or near volcano
+    // Cozy framing vignette emphasizing sunlit centers & deep shadows, darker inside cave or near volcano
     float darkVig = clamp(max(uCaveFactor, uVolcanoGlow * 0.72), 0.0, 1.0);
-    float vig = 1.0 - dot(q, q) * mix(0.36, 0.82, darkVig);
-    col *= clamp(vig, mix(0.64, 0.26, darkVig), 1.0);
+    float vig = 1.0 - dot(q, q) * mix(0.44, 0.86, darkVig);
+    col *= clamp(vig, mix(0.58, 0.24, darkVig), 1.0);
 
     // Morning wake-up / realm transition fade
     col *= clamp(uWakeFade, 0.0, 1.0);
