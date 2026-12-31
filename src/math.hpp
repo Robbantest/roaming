@@ -12,6 +12,7 @@ static constexpr float DEG2RAD = 0.01745329251994329577f;
 inline float m_fabsf(float x) { return __builtin_fabsf(x); }
 inline float m_sqrtf(float x) { return x <= 0.0f ? 0.0f : __builtin_sqrtf(x); }
 inline float m_floorf(float x) { return __builtin_floorf(x); }
+inline float m_fract(float x) { return x - m_floorf(x); }
 inline float m_ceilf(float x) { return __builtin_ceilf(x); }
 
 inline float m_minf(float a, float b) { return a < b ? a : b; }

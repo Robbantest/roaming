@@ -268,6 +268,16 @@ async function boot() {
     }
   });
 
+  // UI Button click ember-pulse animation
+  document.addEventListener('click', (ev) => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('.btn, .bag-btn') : null;
+    if (!b) return;
+    b.classList.remove('btn-clicked');
+    void b.offsetWidth;
+    b.classList.add('btn-clicked');
+    setTimeout(() => b.classList.remove('btn-clicked'), 320);
+  });
+
   // UI Button wiring
   $('btn-start').addEventListener('click', () => {
     sound.unlock();

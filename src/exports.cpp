@@ -165,6 +165,8 @@ GAME_EXPORT const char* get_shader(uint32_t id) {
         case 13: return ra::shaders::kParticleFS;
         case 14: return ra::shaders::kPostVS;
         case 15: return ra::shaders::kPostFS;
+        case 16: return ra::shaders::kCottageVS;
+        case 17: return ra::shaders::kCottageFS;
         default: return "";
     }
 }

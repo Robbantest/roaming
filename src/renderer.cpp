@@ -48,17 +48,17 @@ void Renderer::beginFrame(const Vec3& camPos_, const Vec3& camTarget_, const Vec
     invertMat4(viewProj, invViewProj);
     frustum.extract(viewProj);
 
-    // Directional shadow frustum widened for dramatic cozy long shadows
-    Vec3 focus = playerPos_ + fwd * 18.0f;
+    // Directional shadow frustum shifted & widened forward for cohesive distant tree & cottage shadows
+    Vec3 focus = playerPos_ + fwd * 44.0f;
     Vec3 snapFocus{
         m_floorf(focus.x / 2.0f) * 2.0f,
         m_floorf(focus.y / 2.0f) * 2.0f,
         m_floorf(focus.z / 2.0f) * 2.0f
     };
-    Vec3 lightEye = snapFocus + sunDir * 135.0f;
+    Vec3 lightEye = snapFocus + sunDir * 155.0f;
     Mat4 lightView = Mat4::lookAt(lightEye, snapFocus, {0, 1, 0});
-    float shSize = quality < 0.5f ? 62.0f : 86.0f;
-    Mat4 lightProj = Mat4::ortho(-shSize, shSize, -shSize, shSize, 10.0f, 290.0f);
+    float shSize = quality < 0.5f ? 78.0f : (quality < 1.5f ? 105.0f : 125.0f);
+    Mat4 lightProj = Mat4::ortho(-shSize, shSize, -shSize, shSize, 10.0f, 360.0f);
     lightViewProj = lightProj * lightView;
 
     // Project distant sun position into screen UV for volumetric god rays

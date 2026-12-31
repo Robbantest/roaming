@@ -67,16 +67,19 @@ export class GpuDriver {
     this.progSky = this._link(10, 11, 'sky');
     this.progParticle = this._link(12, 13, 'particle');
     this.progPost = this._link(14, 15, 'post');
+    this.progCottage = this._link(16, 17, 'cottage');
 
     const getU = (p, names) => {
       const out = {};
       for (const n of names) out[n] = gl.getUniformLocation(p, n);
       return out;
     };
+    const worldNames = ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uPlayerPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount'];
     this.uShadowStatic = getU(this.progShadowStatic, ['uLightVP']);
     this.uShadowInst = getU(this.progShadowInst, ['uLightVP']);
-    this.uWorldStatic = getU(this.progWorldStatic, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount']);
-    this.uWorldInst = getU(this.progWorldInst, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uTime', 'uQuality', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount']);
+    this.uWorldStatic = getU(this.progWorldStatic, worldNames);
+    this.uWorldInst = getU(this.progWorldInst, worldNames);
+    this.uCottage = getU(this.progCottage, worldNames);
     this.uGrass = getU(this.progGrass, ['uViewProj', 'uLightVP', 'uShadowMap', 'uCamPos', 'uSunDir', 'uPlayerPos', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm', 'uPointLights', 'uPointLightCount']);
     this.uWater = getU(this.progWater, ['uViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uPlayerPos', 'uBobberPos', 'uSceneColor', 'uSceneDepth', 'uResolution', 'uVolcanoGlow', 'uSnowStorm']);
     this.uSky = getU(this.progSky, ['uInvViewProj', 'uCamPos', 'uSunDir', 'uTime', 'uRealmBlend', 'uCaveFactor', 'uVolcanoGlow', 'uSnowStorm']);
@@ -437,6 +440,7 @@ export class GpuDriver {
     gl.uniformMatrix4fv(this.uWorldStatic.uLightVP, false, lightVP);
     gl.uniform1i(this.uWorldStatic.uShadowMap, 0);
     gl.uniform3fv(this.uWorldStatic.uCamPos, camPos);
+    gl.uniform3fv(this.uWorldStatic.uPlayerPos, playerPos);
     gl.uniform3fv(this.uWorldStatic.uSunDir, sunDir);
     gl.uniform1f(this.uWorldStatic.uTime, time);
     gl.uniform1f(this.uWorldStatic.uQuality, quality);
@@ -455,20 +459,26 @@ export class GpuDriver {
     }
 
     // 2c. Instanced World Objects (rocks, trees, cottages, docks, rods, seaweed, fish, knight, cape, glider, wildlife, giants, NPCs)
-    gl.useProgram(this.progWorldInst);
-    gl.uniformMatrix4fv(this.uWorldInst.uViewProj, false, viewProj);
-    gl.uniformMatrix4fv(this.uWorldInst.uLightVP, false, lightVP);
-    gl.uniform1i(this.uWorldInst.uShadowMap, 0);
-    gl.uniform3fv(this.uWorldInst.uCamPos, camPos);
-    gl.uniform3fv(this.uWorldInst.uSunDir, sunDir);
-    gl.uniform1f(this.uWorldInst.uTime, time);
-    gl.uniform1f(this.uWorldInst.uQuality, quality);
-    gl.uniform1f(this.uWorldInst.uRealmBlend, realmBlend);
-    gl.uniform1f(this.uWorldInst.uCaveFactor, caveFactor);
-    gl.uniform1f(this.uWorldInst.uVolcanoGlow, volcanoGlow);
-    gl.uniform1f(this.uWorldInst.uSnowStorm, snowStorm);
-    gl.uniform4fv(this.uWorldInst.uPointLights, ptData);
-    gl.uniform1i(this.uWorldInst.uPointLightCount, ptCount);
+    const bindWorldUniforms = (prog, u) => {
+      gl.useProgram(prog);
+      gl.uniformMatrix4fv(u.uViewProj, false, viewProj);
+      gl.uniformMatrix4fv(u.uLightVP, false, lightVP);
+      gl.uniform1i(u.uShadowMap, 0);
+      gl.uniform3fv(u.uCamPos, camPos);
+      gl.uniform3fv(u.uPlayerPos, playerPos);
+      gl.uniform3fv(u.uSunDir, sunDir);
+      gl.uniform1f(u.uTime, time);
+      gl.uniform1f(u.uQuality, quality);
+      gl.uniform1f(u.uRealmBlend, realmBlend);
+      gl.uniform1f(u.uCaveFactor, caveFactor);
+      gl.uniform1f(u.uVolcanoGlow, volcanoGlow);
+      gl.uniform1f(u.uSnowStorm, snowStorm);
+      gl.uniform4fv(u.uPointLights, ptData);
+      gl.uniform1i(u.uPointLightCount, ptCount);
+    };
+    bindWorldUniforms(this.progCottage, this.uCottage);
+    bindWorldUniforms(this.progWorldInst, this.uWorldInst);
+    let curProg = this.progWorldInst;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceVbo);
 
     for (let b = 0; b < batchCount; ++b) {
@@ -477,6 +487,12 @@ export class GpuDriver {
       const count = batches[b * 4 + 2];
       const m = this.meshes[meshId];
       if (!m || !m.vaoInst) continue;
+      const isCottage = (meshId === 75 || meshId === 76 || meshId === 133 || meshId === 151 || meshId === 152);
+      const wantProg = isCottage ? this.progCottage : this.progWorldInst;
+      if (wantProg !== curProg) {
+        gl.useProgram(wantProg);
+        curProg = wantProg;
+      }
       gl.bindVertexArray(m.vaoInst);
       const off = start * 80;
       for (let col = 0; col < 4; ++col) gl.vertexAttribPointer(4 + col, 4, gl.FLOAT, false, 80, off + col * 16);

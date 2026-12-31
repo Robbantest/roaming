@@ -158,7 +158,7 @@ struct MeshLibrary {
     uint32_t overflowCount = 0;
 };
 
-void buildAllMeshes(MeshLibrary& lib, Arena& arena);
-void rebuildRealmTerrainAndWater(MeshLibrary& lib, uint32_t realm);
+void buildAllMeshes(MeshLibrary& lib, Arena& arena, const WorldData* world = nullptr);
+void rebuildRealmTerrainAndWater(MeshLibrary& lib, uint32_t realm, const WorldData* world = nullptr);
 
 } // namespace ra

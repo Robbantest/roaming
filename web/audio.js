@@ -364,6 +364,10 @@ export class SoundEngine {
           this._pluck(f, 1.1, 0.085, (i - 1.5) * 0.2);
         });
         break;
+      case 29: // AUDIO_SWIM: soft rhythmic water stroke splash
+        this._noiseBurst(0.22, 680 * j, 0.065, 0.85);
+        this._tone(160 * j, 0.14, 'sine', 0.032, 95 * j, 0.02);
+        break;
     }
   }
 

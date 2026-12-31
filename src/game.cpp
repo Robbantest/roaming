@@ -129,7 +129,7 @@ void GameState::init(uint8_t* permMem, size_t permCap, uint8_t* bagMem, size_t b
     memset(discoveredZones, 0, sizeof(discoveredZones));
 
     populateWorld(world);
-    buildAllMeshes(meshes, permArena);
+    buildAllMeshes(meshes, permArena, &world);
     meshes.count = MESH_COUNT;
     renderer.init(permArena);
 
@@ -154,6 +154,9 @@ void GameState::init(uint8_t* permMem, size_t permCap, uint8_t* bagMem, size_t b
     wildDriftTimer = 0.0f;
     wildDriftDir = 0.0f;
     hasSword = hasAxe = hasMug = mugFilled = hasGlider = gliding = false;
+    swimming = false;
+    swimPhase = 0.0f;
+    swimSplashTimer = 0.0f;
     airTime = 0.0f;
     equippedTool = TOOL_NONE;
     fishingDockIdx = -1;
@@ -206,7 +209,7 @@ void GameState::startNewGame() {
     memset(discoveredZones, 0, sizeof(discoveredZones));
     populateWorld(world);
     if (prevRealm != 0) {
-        rebuildRealmTerrainAndWater(meshes, 0);
+        rebuildRealmTerrainAndWater(meshes, 0, &world);
         worldMeshVersion++;
     }
 
@@ -216,6 +219,9 @@ void GameState::startNewGame() {
     mugFilled = false;
     hasGlider = false;
     gliding = false;
+    swimming = false;
+    swimPhase = 0.0f;
+    swimSplashTimer = 0.0f;
     airTime = 0.0f;
     equippedTool = TOOL_NONE;
     mountedAnimalIdx = -1;
@@ -285,6 +291,9 @@ void GameState::respawnHilltop() {
     patAnimTimer = 0.0f;
     sneakAmount = 0.0f;
     gliding = false;
+    swimming = false;
+    swimPhase = 0.0f;
+    swimSplashTimer = 0.0f;
     caveFactor = 0.0f;
     playerPos = {world.spawnPos.x, world.spawnPos.y + 0.1f, world.spawnPos.z};
     playerVel = {0, 0, 0};
@@ -322,7 +331,7 @@ void GameState::switchRealm(uint32_t targetRealm) {
     activeRealm = targetRealm;
     setActiveRealm(activeRealm);
     populateWorld(world);
-    rebuildRealmTerrainAndWater(meshes, activeRealm);
+    rebuildRealmTerrainAndWater(meshes, activeRealm, &world);
     worldMeshVersion++;
 
     for (uint32_t i = 0; i < world.zoneCount && i < MAX_DISCOVERY_ZONES; ++i) {
@@ -346,6 +355,9 @@ void GameState::switchRealm(uint32_t targetRealm) {
     grounded = true;
     prevGrounded = true;
     gliding = false;
+    swimming = false;
+    swimPhase = 0.0f;
+    swimSplashTimer = 0.0f;
     airTime = 0.0f;
     caveFactor = 0.65f;
     realmFadeTimer = 0.90f;
@@ -1178,6 +1190,29 @@ void GameState::updatePlayer(float dt, const InputState& in) {
                 pushAudio(AUDIO_JUMP);
             }
         }
+    } else if (swimming) {
+        sneakAmount = 0.0f;
+        gliding = false;
+        airTime = 0.0f;
+        float swimSpd = (in.sprint && wishLen > 0.1f) ? 5.8f : 4.4f;
+        Vec3 targetVel = wishDir * swimSpd;
+        playerVel.x = m_lerp(playerVel.x, targetVel.x, m_clampf(5.5f * dt, 0.0f, 1.0f));
+        playerVel.z = m_lerp(playerVel.z, targetVel.z, m_clampf(5.5f * dt, 0.0f, 1.0f));
+        if (wishLen > 0.08f) {
+            float desiredYaw = m_atan2f(wishDir.x, wishDir.z);
+            float yawDiff = desiredYaw - playerYaw;
+            while (yawDiff > PI) yawDiff -= TWO_PI;
+            while (yawDiff < -PI) yawDiff += TWO_PI;
+            turnLean = m_lerp(turnLean, m_clampf(-yawDiff * 1.1f, -0.16f, 0.16f), m_clampf(6.5f * dt, 0.0f, 1.0f));
+            playerYaw = m_lerpAngle(playerYaw, desiredYaw, m_clampf(7.5f * dt, 0.0f, 1.0f));
+        } else {
+            turnLean = m_lerp(turnLean, 0.0f, m_clampf(6.0f * dt, 0.0f, 1.0f));
+        }
+        if (in.jump && !prevInput.jump) {
+            playerVel.y = 6.2f;
+            pushAudio(AUDIO_SWIM);
+        }
+        hud.mountGait = 0;
     } else {
         // Unmounted knight movement + sneak crouch + Hang Glider flight
         if (!grounded && hasGlider && in.jump && !prevInput.jump && airTime > 0.12f) {
@@ -1239,12 +1274,15 @@ void GameState::updatePlayer(float dt, const InputState& in) {
 
     if (gliding) {
         playerVel.y = m_maxf(-1.65f, playerVel.y - 4.2f * dt);
+    } else if (swimming) {
+        // Gentle vertical damping while buoyancy handles water surface equilibrium below
+        playerVel.y = m_lerp(playerVel.y, 0.0f, m_clampf(4.5f * dt, 0.0f, 1.0f));
     } else {
         playerVel.y -= 21.5f * dt;
     }
 
     // Updraft buoyancy & Realm 0 volcano thermal lift!
-    if (!grounded) {
+    if (!grounded && !swimming) {
         bool lifted = false;
         for (uint32_t u = 0; u < world.updraftCount; ++u) {
             const Updraft& up = world.updrafts[u];
@@ -1274,7 +1312,64 @@ void GameState::updatePlayer(float dt, const InputState& in) {
     groundY = m_maxf(groundY, dockDeckHeightAt(world, playerPos.x, playerPos.z));
     groundY = m_maxf(groundY, rockTopHeightAt(world, playerPos.x, playerPos.z, playerPos.y));
 
-    if (playerPos.y <= groundY) {
+    bool hasW = false;
+    float waterY = waterLevelAt(playerPos.x, playerPos.z, hasW);
+    float waterDepth = hasW ? (waterY - groundY) : 0.0f;
+
+    if (!isMounted) {
+        if (!swimming) {
+            if (hasW && waterDepth > 0.82f && playerPos.y <= waterY - 0.55f) {
+                swimming = true;
+                grounded = false;
+                gliding = false;
+                airTime = 0.0f;
+                swimSplashTimer = 0.12f;
+                pushAudio(AUDIO_SWIM);
+                for (int k = 0; k < 6; ++k) {
+                    renderer.spawnParticle(
+                        Vec3{playerPos.x + rng.range(-0.35f, 0.35f), waterY + 0.08f, playerPos.z + rng.range(-0.35f, 0.35f)},
+                        {rng.range(-1.4f, 1.4f), rng.range(1.2f, 2.5f), rng.range(-1.4f, 1.4f)},
+                        0.22f, 0.48f, {0.86f, 0.95f, 1.0f}, 0.72f, 8.0f, 0.04f);
+                }
+            }
+        } else {
+            if (!hasW || waterDepth < 0.62f || (playerPos.y > waterY - 0.22f && playerVel.y > 1.0f)) {
+                swimming = false;
+            }
+        }
+    } else {
+        swimming = false;
+        // Keep mounted animals swimming smoothly with head above deep water
+        if (hasW && waterDepth > 1.35f && playerPos.y < waterY - 1.35f) {
+            playerPos.y = m_lerp(playerPos.y, waterY - 1.35f, m_clampf(6.5f * dt, 0.0f, 1.0f));
+            if (playerVel.y < 0.0f) playerVel.y = 0.0f;
+        }
+    }
+
+    if (swimming) {
+        float targetY = waterY - 0.95f + m_sinf(time * 2.6f) * 0.05f;
+        if (playerVel.y < 1.2f) {
+            playerPos.y = m_lerp(playerPos.y, targetY, m_clampf(6.2f * dt, 0.0f, 1.0f));
+        }
+        if (playerPos.y < groundY) playerPos.y = groundY;
+        grounded = false;
+        gliding = false;
+        airTime = 0.0f;
+        float hSpdSw = m_sqrtf(playerVel.x * playerVel.x + playerVel.z * playerVel.z);
+        swimPhase += dt * (2.6f + hSpdSw * 0.85f);
+        swimSplashTimer -= dt;
+        if (swimSplashTimer <= 0.0f) {
+            swimSplashTimer = (hSpdSw > 0.6f) ? 0.58f : 1.35f;
+            if (hSpdSw > 0.6f) pushAudio(AUDIO_SWIM);
+            int nDrop = (hSpdSw > 0.6f) ? 4 : 2;
+            for (int k = 0; k < nDrop; ++k) {
+                renderer.spawnParticle(
+                    Vec3{playerPos.x + rng.range(-0.42f, 0.42f), waterY + 0.06f, playerPos.z + rng.range(-0.42f, 0.42f)},
+                    {rng.range(-0.9f, 0.9f), rng.range(0.6f, 1.4f), rng.range(-0.9f, 0.9f)},
+                    0.18f, 0.42f, {0.88f, 0.96f, 1.0f}, 0.55f, 6.0f, 0.03f);
+            }
+        }
+    } else if (playerPos.y <= groundY) {
         playerPos.y = groundY;
         if (!prevGrounded && playerVel.y < -3.5f) {
             landSquash = 1.0f;
@@ -1971,6 +2066,9 @@ void GameState::updateFishing(float dt, const InputState& in) {
         return;
     }
     const FishingDock& dk = world.docks[fishingDockIdx];
+    // Always keep angler cleanly perched at pier end facing open water!
+    playerPos = {dk.pos.x + dk.waterDir.x * 5.2f, dk.pos.y + 0.52f, dk.pos.z + dk.waterDir.z * 5.2f};
+    playerYaw = m_atan2f(dk.waterDir.x, dk.waterDir.z);
     bool reelHeld = (in.reel != 0);
     bool reelPrev = (fishingPrevReel > 0.5f);
     fishingPrevReel = reelHeld ? 1.0f : 0.0f;
@@ -2296,6 +2394,7 @@ void GameState::computeKnightTransforms(Mat4& outRoot, Mat4& outTorso, Mat4& out
 
     float pelvisDrop = sneakDrop;
     float torsoLean = fwdLean;
+    float headPitch = 0.0f;
     float lThighX = 0.0f, rThighX = 0.0f, lShinX = 0.0f, rShinX = 0.0f;
     float lArmX = 0.0f, rArmX = 0.0f, lForeX = -0.22f, rForeX = -0.22f;
     float lArmZ = 0.0f, rArmZ = 0.0f;
@@ -2346,6 +2445,50 @@ void GameState::computeKnightTransforms(Mat4& outRoot, Mat4& outTorso, Mat4& out
             lArmX = -0.52f; lForeX = -0.48f;
             rArmX = (patAnimTimer > 0.0f) ? (-1.25f + m_sinf(patAnimTimer * 28.0f) * 0.18f) : -0.42f;
             rForeX = (patAnimTimer > 0.0f) ? -0.35f : -0.44f;
+        } else if (swimming) {
+            float swMove = m_clampf(hSpeed / 4.2f, 0.0f, 1.0f);
+            torsoLean = m_lerp(0.32f, 1.18f, swMove);
+            headPitch = -torsoLean * 0.72f;
+            pelvisDrop = m_lerp(0.14f, 0.08f, swMove);
+            headIdleYaw = 0.0f;
+            float stroke = m_sinf(swimPhase);
+            float kick = m_sinf(swimPhase * 2.1f);
+            if (swMove > 0.12f) {
+                // Smooth forward breaststroke/crawl arms + flutter kick
+                lArmX = -1.65f + stroke * 0.75f;
+                rArmX = -1.65f - stroke * 0.75f;
+                lArmZ = -0.55f - m_cosf(swimPhase) * 0.38f;
+                rArmZ =  0.55f + m_cosf(swimPhase) * 0.38f;
+                lForeX = -0.35f - m_maxf(0.0f, -stroke) * 0.45f;
+                rForeX = -0.35f - m_maxf(0.0f,  stroke) * 0.45f;
+                lThighX = 0.85f + kick * 0.28f;
+                rThighX = 0.85f - kick * 0.28f;
+                lShinX  = 0.38f + m_maxf(0.0f, -kick) * 0.32f;
+                rShinX  = 0.38f + m_maxf(0.0f,  kick) * 0.32f;
+            } else {
+                // Treading water gently
+                float tr = m_sinf(swimPhase * 0.8f);
+                lArmX = -0.68f + tr * 0.20f;
+                rArmX = -0.68f - tr * 0.20f;
+                lArmZ = -0.58f - m_cosf(swimPhase * 0.8f) * 0.22f;
+                rArmZ =  0.58f + m_cosf(swimPhase * 0.8f) * 0.22f;
+                lForeX = -0.52f; rForeX = -0.52f;
+                lThighX = -0.35f + tr * 0.25f;
+                rThighX = -0.35f - tr * 0.25f;
+                lShinX  = 0.65f; rShinX = 0.65f;
+            }
+        } else if (fishingPhase > 0) {
+            // Angler stands facing straight out over open water holding rod forward with both hands
+            headIdleYaw = 0.0f;
+            torsoLean = 0.12f - rodBend * 0.14f;
+            lArmX = -0.92f - rodBend * 0.12f;
+            lArmZ = 0.22f;
+            lForeX = -0.44f;
+            rArmX = -0.98f - rodBend * 0.22f;
+            rArmZ = -0.20f;
+            rForeX = -0.48f;
+            lThighX = -0.06f; rThighX = 0.06f;
+            lShinX = 0.08f;   rShinX = 0.04f;
         } else if (gliding) {
             lArmX = -2.45f; rArmX = -2.45f;
             lArmZ = -0.42f; rArmZ =  0.42f;
@@ -2382,7 +2525,7 @@ void GameState::computeKnightTransforms(Mat4& outRoot, Mat4& outTorso, Mat4& out
             }
         }
 
-        if (actionAnimTimer > 0.0f && !gliding) {
+        if (actionAnimTimer > 0.0f && !gliding && !swimming && fishingPhase == 0) {
             float p = 1.0f - (actionAnimTimer / 0.4f);
             if (actionKind == 1 || actionKind == 2) {
                 float swingCurve = (p < 0.25f) ? m_lerp(-0.35f, -2.0f, p / 0.25f) : m_lerp(-2.0f, 0.95f, m_smoothstep(0.25f, 0.82f, p));
@@ -2399,7 +2542,7 @@ void GameState::computeKnightTransforms(Mat4& outRoot, Mat4& outTorso, Mat4& out
     // Pivot pelvis cleanly at y=0.68 so standing boots rest right at y=0.00!
     Mat4 hipBase = outRoot * Mat4::translate(0.0f, 0.68f - pelvisDrop, 0.0f);
     outTorso = hipBase * Mat4::rotateX(torsoLean) * Mat4::rotateY(torsoTwist) * Mat4::translate(0.0f, -0.68f, 0.0f) * Mat4::scale(1.0f, 1.0f + breath * 0.8f, 1.0f);
-    outHead  = outTorso * Mat4::translate(0.0f, 1.38f + breath * 0.4f, 0.0f) * Mat4::rotateY(headIdleYaw);
+    outHead  = outTorso * Mat4::translate(0.0f, 1.38f + breath * 0.4f, 0.0f) * Mat4::rotateY(headIdleYaw) * Mat4::rotateX(headPitch);
 
     outLArm  = outTorso * Mat4::translate(-0.34f, 1.26f, 0.0f) * Mat4::rotateZ(lArmZ) * Mat4::rotateX(lArmX);
     outLFore = outLArm  * Mat4::translate( 0.00f, -0.24f, 0.0f) * Mat4::rotateX(lForeX);
@@ -2557,6 +2700,11 @@ void GameState::updateCape(float dt) {
             if (isMounted) p = pushOutCapsule(p, mountA, mountB, mountR);
 
             float gy = terrainHeight(p.x, p.z) + 0.08f;
+            if (swimming) {
+                bool hasWc = false;
+                float wc = waterLevelAt(p.x, p.z, hasWc);
+                if (hasWc) gy = m_maxf(gy, wc - 0.14f);
+            }
             if (p.y < gy) p.y = gy;
             if (!gliding && playerVel.y > -4.0f) {
                 float maxY = kPinAnchorW[col].y + 0.04f;
@@ -2647,9 +2795,10 @@ void GameState::submitWorldVisuals() {
         const Building& b = world.buildings[i];
         uint16_t mid = MESH_COTTAGE;
         Vec3 tint{1, 1, 1};
+        float bSeed = 0.0f;
         switch (b.kind) {
-            case BLD_COTTAGE:       mid = MESH_COTTAGE; tint = (b.variant == 2) ? Vec3{0.96f, 0.88f, 0.78f} : Vec3{1,1,1}; break;
-            case BLD_MILL_CABIN:    mid = MESH_MILL_CABIN; break;
+            case BLD_COTTAGE:       mid = MESH_COTTAGE; tint = (b.variant == 2) ? Vec3{0.96f, 0.88f, 0.78f} : Vec3{1,1,1}; bSeed = m_fract(static_cast<float>(i) * 0.371f + static_cast<float>(b.variant) * 0.29f); break;
+            case BLD_MILL_CABIN:    mid = MESH_MILL_CABIN; bSeed = m_fract(static_cast<float>(i) * 0.371f + static_cast<float>(b.variant) * 0.29f); break;
             case BLD_WELL:          mid = MESH_WELL; break;
             case BLD_BRIDGE_WOOD:   mid = MESH_BRIDGE_WOOD; break;
             case BLD_BRIDGE_STONE:  mid = MESH_BRIDGE_STONE; break;
@@ -2676,20 +2825,22 @@ void GameState::submitWorldVisuals() {
                 }
                 break;
             case BLD_CAVE_TUNNEL:   mid = MESH_CAVE_TUNNEL; break;
-            case BLD_TROLL_COTTAGE: mid = MESH_TROLL_COTTAGE; break;
+            case BLD_TROLL_COTTAGE: mid = MESH_TROLL_COTTAGE; bSeed = m_fract(static_cast<float>(i) * 0.371f + static_cast<float>(b.variant) * 0.29f); break;
             case BLD_GLACIER_SPIRE: mid = MESH_GLACIER_SPIRE; break;
             case BLD_FISHING_DOCK:  mid = MESH_FISHING_DOCK; break;
             case BLD_VIKING_MENHIR: mid = MESH_VIKING_MENHIR; tint = isRealm1 ? Vec3{1.10f, 0.86f, 0.72f} : Vec3{1,1,1}; break;
             case BLD_FOREST_COTTAGE_A:
                 mid = MESH_FOREST_COTTAGE_A;
                 tint = (b.variant == 1) ? Vec3{1.06f, 0.96f, 0.86f} : (b.variant == 2 ? Vec3{0.90f, 0.96f, 0.92f} : Vec3{1,1,1});
+                bSeed = m_fract(static_cast<float>(i) * 0.371f + static_cast<float>(b.variant) * 0.29f);
                 break;
             case BLD_FOREST_COTTAGE_B:
                 mid = MESH_FOREST_COTTAGE_B;
                 tint = (b.variant == 1) ? Vec3{1.05f, 0.97f, 0.88f} : (b.variant == 2 ? Vec3{0.88f, 0.94f, 0.92f} : Vec3{1,1,1});
+                bSeed = m_fract(static_cast<float>(i) * 0.371f + static_cast<float>(b.variant) * 0.29f);
                 break;
         }
-        renderer.submitInstance(mid, trs(b.pos, b.yaw, b.scale), tint);
+        renderer.submitInstance(mid, trs(b.pos, b.yaw, b.scale), tint, bSeed);
     }
 
     // Resting non-collectible fishing rods perched on each dock (hidden on active dock while player holds it)
@@ -3262,11 +3413,13 @@ void GameState::buildRenderFrame(float aspect) {
     };
     for (uint32_t b = 0; b < world.buildingCount; ++b) {
         const Building& bld = world.buildings[b];
-        if (bld.kind == BLD_LANTERN_POST) pushCand(bld.pos + Vec3{0.0f, 2.9f, 0.0f}, 16.0f);
+        if (bld.kind == BLD_LANTERN_POST) pushCand(bld.pos + Vec3{0.0f, 2.9f, 0.0f}, 14.0f);
         else if (bld.kind == BLD_COTTAGE || bld.kind == BLD_MILL_CABIN || bld.kind == BLD_TROLL_COTTAGE) {
-            pushCand(bld.pos + Vec3{0.0f, 2.2f, 0.0f}, 20.0f);
+            Vec3 fwd{m_sinf(bld.yaw), 0.0f, m_cosf(bld.yaw)};
+            pushCand(bld.pos + fwd * 2.8f + Vec3{0.0f, 2.0f, 0.0f}, 11.5f);
         } else if (bld.kind == BLD_FOREST_COTTAGE_A || bld.kind == BLD_FOREST_COTTAGE_B) {
-            pushCand(bld.pos + Vec3{0.0f, 2.4f, 0.0f}, 22.0f);
+            Vec3 fwd{m_sinf(bld.yaw), 0.0f, m_cosf(bld.yaw)};
+            pushCand(bld.pos + fwd * 2.8f + Vec3{0.0f, 2.0f, 0.0f}, 11.5f);
         } else if (bld.kind == BLD_SHRINECAIRN) {
             pushCand(bld.pos + Vec3{0.0f, 1.5f, 0.0f}, 14.0f);
         } else if (bld.kind == BLD_RUIN_ARCH) {

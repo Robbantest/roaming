@@ -7,6 +7,7 @@
 
 ra::GameState& debug_get_game_state();
 extern "C" void game_init();
+extern "C" const char* get_shader(uint32_t id);
 
 static bool near(float a, float b, float eps = 1e-3f) {
     return std::fabs(a - b) <= eps;
@@ -1272,6 +1273,149 @@ int main() {
             tc.vertCount, tcMaxY, camDistToHouse, tcBld->collRadius, y0, y1, minSc, maxSc, minSpd, maxSpd);
     }
 
-    std::printf("\nALL 31 TESTS PASSED!\n");
+    // 32. 11-part polish: waterfall spring & volumetric mesh, cottage shaders 16/17 & materials,
+    //     all docks facing open water (locked during fishing), swimming buoyancy (never on bridges/docks),
+    //     baked terrain cast shadows, submerged caustics vs dry shore glitter encoding, and smooth trail junctions
+    {
+        const char* cotVS = get_shader(16);
+        const char* cotFS = get_shader(17);
+        assert(cotVS && cotVS[0] != '\0' && cotFS && cotFS[0] != '\0');
+        assert(gs.meshes.overflowCount == 0);
+
+        // Verify upper spring pool & rocky waterfall escarpment
+        gs.switchRealm(0u);
+        bool hasSp = false;
+        float spY = ra::waterLevelAt(-205.0f, -185.0f, hasSp);
+        float spBed = ra::terrainHeight(-205.0f, -185.0f);
+        assert(hasSp && std::fabs(spY - 36.2f) < 0.35f && spBed < 35.0f);
+        ra::BiomeSample bwLip = ra::sampleBiome(-192.5f, -172.5f);
+        assert(bwLip.rock > 0.7f);
+
+        // Verify volumetric MESH_WATERFALL contains pool (0), spillway (1), and column (2)
+        const ra::MeshData& wf = gs.meshes.meshes[ra::MESH_WATERFALL];
+        bool wf0 = false, wf1 = false, wf2 = false;
+        for (uint32_t i = 0; i < wf.vertCount; ++i) {
+            int mt = static_cast<int>(wf.verts[i].matType + 0.5f);
+            if (mt == 0) wf0 = true;
+            else if (mt == 1) wf1 = true;
+            else if (mt == 2) wf2 = true;
+        }
+        assert(wf.vertCount > 400 && wf0 && wf1 && wf2);
+
+        // Verify cottage meshes carry glowing window (15) + cobble/plaster/oak/thatch/moss sub-materials
+        const ra::MeshId cotMeshes[5] = {
+            ra::MESH_COTTAGE, ra::MESH_MILL_CABIN, ra::MESH_TROLL_COTTAGE,
+            ra::MESH_FOREST_COTTAGE_A, ra::MESH_FOREST_COTTAGE_B
+        };
+        for (ra::MeshId cm : cotMeshes) {
+            const ra::MeshData& m = gs.meshes.meshes[cm];
+            bool hasWin = false, hasShell = false;
+            for (uint32_t i = 0; i < m.vertCount; ++i) {
+                int mt = static_cast<int>(m.verts[i].matType + 0.5f);
+                if (mt == 15) hasWin = true;
+                if (mt == 2 || mt == 11 || mt == 12 || mt == 13 || mt == 14) hasShell = true;
+            }
+            if (!hasWin || !hasShell) {
+                std::printf("[FAIL] Cottage mesh %u missing materials: win=%d shell=%d\n",
+                    static_cast<unsigned>(cm), hasWin ? 1 : 0, hasShell ? 1 : 0);
+                assert(false);
+            }
+        }
+
+        // Verify ALL docks in BOTH realms face open water & lock angler yaw toward water during fishing
+        for (uint32_t realm : {0u, 1u}) {
+            gs.switchRealm(realm);
+            for (uint32_t d = 0; d < gs.world.dockCount; ++d) {
+                const ra::FishingDock& dk = gs.world.docks[d];
+                bool openW = false;
+                ra::waterLevelAt(dk.pos.x + dk.waterDir.x * 10.0f, dk.pos.z + dk.waterDir.z * 10.0f, openW);
+                if (!openW) {
+                    std::printf("[FAIL] R%u dock %u does not face open water at +10m!\n", realm, d);
+                    assert(false);
+                }
+                gs.mode = ra::MODE_PLAYING;
+                gs.mountedAnimalIdx = -1;
+                gs.fishingPhase = 0;
+                gs.playerPos = dk.rodPos;
+                gs.playerPos.y = dk.pos.y + 0.5f;
+                assert(gs.tryToggleFishing());
+                ra::Vec3 facing{std::sin(gs.playerYaw), 0.0f, std::cos(gs.playerYaw)};
+                assert(ra::dot(facing, dk.waterDir) > 0.99f);
+                // Force wrong yaw & run 20 fishing ticks -> stays locked toward water!
+                gs.playerYaw += 2.4f;
+                ra::InputState turnIn{}; turnIn.moveX = 1.0f; turnIn.lookDX = 0.5f;
+                for (int t = 0; t < 20; ++t) gs.update(0.03f, turnIn);
+                facing = {std::sin(gs.playerYaw), 0.0f, std::cos(gs.playerYaw)};
+                assert(ra::dot(facing, dk.waterDir) > 0.99f);
+                assert(gs.tryToggleFishing());
+            }
+        }
+
+        // Verify swimming buoyancy in deep lagoon water, exit on dry land, and NEVER on dock/bridge
+        gs.switchRealm(0u);
+        gs.mode = ra::MODE_PLAYING;
+        gs.mountedAnimalIdx = -1;
+        gs.swimming = false;
+        const ra::FishingDock& dk0 = gs.world.docks[0];
+        ra::Vec3 deepPt = dk0.pos + dk0.waterDir * 11.0f;
+        bool hasDw = false;
+        float dwY = ra::waterLevelAt(deepPt.x, deepPt.z, hasDw);
+        assert(hasDw);
+        gs.playerPos = {deepPt.x, dwY - 1.1f, deepPt.z};
+        gs.playerVel = {0, 0, 0};
+        for (int t = 0; t < 25; ++t) gs.update(0.03f, empty);
+        assert(gs.swimming);
+        assert(std::fabs(gs.playerPos.y - (dwY - 0.95f)) < 0.25f);
+        // Move to dry hilltop -> exits swimming
+        gs.playerPos = {gs.world.spawnPos.x, gs.world.spawnPos.y, gs.world.spawnPos.z};
+        gs.update(0.03f, empty);
+        assert(!gs.swimming);
+        // Stand directly on dock deck above water -> does NOT swim
+        gs.playerPos = {dk0.pos.x + dk0.waterDir.x * 4.5f, dk0.pos.y + 0.55f, dk0.pos.z + dk0.waterDir.z * 4.5f};
+        gs.playerVel = {0, 0, 0};
+        for (int t = 0; t < 10; ++t) gs.update(0.03f, empty);
+        assert(!gs.swimming);
+        // Stand on a bridge deck -> does NOT swim
+        for (uint32_t b = 0; b < gs.world.buildingCount; ++b) {
+            const ra::Building& bld = gs.world.buildings[b];
+            if (bld.kind == ra::BLD_BRIDGE_WOOD || bld.kind == ra::BLD_BRIDGE_STONE) {
+                float bh = ra::bridgeDeckHeightAt(gs.world, bld.pos.x, bld.pos.z);
+                if (bh > -1e8f) {
+                    gs.playerPos = {bld.pos.x, bh + 0.05f, bld.pos.z};
+                    gs.playerVel = {0, 0, 0};
+                    for (int t = 0; t < 6; ++t) gs.update(0.03f, empty);
+                    assert(!gs.swimming);
+                    break;
+                }
+            }
+        }
+
+        // Verify baked terrain cast shadows (ao < 0.72), submerged caustics (windWeight < -0.05),
+        // and dry shore glitter (windWeight > 0.05)
+        float minAo = 1.0f;
+        int nSubmerged = 0, nShoreGlitter = 0;
+        for (uint32_t c = 0; c < ra::CHUNK_GRID * ra::CHUNK_GRID; ++c) {
+            const ra::MeshData& m = gs.meshes.meshes[ra::MESH_TERRAIN_START + c];
+            for (uint32_t i = 0; i < m.vertCount; ++i) {
+                const ra::Vertex& v = m.verts[i];
+                if (v.ao < minAo) minAo = v.ao;
+                if (v.windWeight < -0.05f) ++nSubmerged;
+                else if (v.windWeight > 0.05f) ++nShoreGlitter;
+            }
+        }
+        assert(minAo < 0.72f && nSubmerged > 20 && nShoreGlitter > 20);
+
+        // Smooth trail junctions check (continuous main trail mask + zero rocks on trails)
+        float mainZ0 = ra::mainTrailZ(0u, 0.0f);
+        assert(ra::trailMask(0.0f, mainZ0) > 0.85f);
+        for (uint32_t i = 0; i < gs.world.rockCount; ++i) {
+            assert(ra::trailMask(gs.world.rocks[i].pos.x, gs.world.rocks[i].pos.z) < 0.06f);
+        }
+
+        std::printf("[PASS] 11-part polish (spring=%.1fm bed=%.1fm rock=%.2f, wfV=%u, cottage shaders 16/17, docks water-facing, swim OK, minAO=%.2f sub=%d glitter=%d)\n",
+            spY, spBed, bwLip.rock, wf.vertCount, minAo, nSubmerged, nShoreGlitter);
+    }
+
+    std::printf("\nALL 32 TESTS PASSED!\n");
     return 0;
 }

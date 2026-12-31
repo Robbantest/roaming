@@ -584,13 +584,39 @@ struct MeshBuilder {
     }
 };
 
-static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm) {
+static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm, const WorldData* world = nullptr) {
     constexpr int N = 44;
     float x0 = -WORLD_HALF + cx * CHUNK_SIZE;
     float z0 = -WORLD_HALF + cz * CHUNK_SIZE;
+    float x1 = x0 + CHUNK_SIZE;
+    float z1 = z0 + CHUNK_SIZE;
     float step = CHUNK_SIZE / N;
-    Vec3 sunD = normalize({-0.66f, 0.42f, 0.62f});
+    Vec3 sunD = normalize({-0.66f, 0.35f, 0.62f});
     const float shDists[5] = {10.0f, 24.0f, 48.0f, 90.0f, 150.0f};
+
+    // Gather chunk-local trees & solid buildings so distant silhouettes cast grounded soft shadows on hills!
+    struct ShadowCaster { float x, z, r, h, str; };
+    ShadowCaster casters[220];
+    int casterCount = 0;
+    if (world) {
+        for (uint32_t i = 0; i < world->treeCount && casterCount < 220; ++i) {
+            const Tree& t = world->trees[i];
+            if (t.state == 2) continue;
+            if (t.pos.x < x0 - 26.0f || t.pos.x > x1 + 26.0f || t.pos.z < z0 - 26.0f || t.pos.z > z1 + 26.0f) continue;
+            float r = (t.kind == TREE_HERO_OAK ? 4.8f : (t.kind == TREE_ANCIENT_PINE ? 3.2f : (t.kind == TREE_OAK ? 3.0f : 2.3f))) * t.scale;
+            float h = (t.kind == TREE_HERO_OAK ? 10.5f : (t.kind == TREE_ANCIENT_PINE ? 11.0f : 6.8f)) * t.scale;
+            casters[casterCount++] = {t.pos.x, t.pos.z, r, h, 0.44f};
+        }
+        for (uint32_t i = 0; i < world->buildingCount && casterCount < 220; ++i) {
+            const Building& b = world->buildings[i];
+            if (b.kind == BLD_BUSH || b.kind == BLD_FISHING_DOCK || b.kind == BLD_BRIDGE_WOOD || b.kind == BLD_BRIDGE_STONE
+                || b.kind == BLD_CAVE_TUNNEL || b.kind == BLD_FENCE || b.kind == BLD_LANTERN_POST || b.kind == BLD_CHOPPING_BLOCK) continue;
+            if (b.pos.x < x0 - 24.0f || b.pos.x > x1 + 24.0f || b.pos.z < z0 - 24.0f || b.pos.z > z1 + 24.0f) continue;
+            float r = m_maxf(2.0f, b.collRadius * 1.15f);
+            float h = 5.4f * b.scale;
+            casters[casterCount++] = {b.pos.x, b.pos.z, r, h, 0.48f};
+        }
+    }
 
     Vec3 mn{1e9f, 1e9f, 1e9f}, mx{-1e9f, -1e9f, -1e9f};
     uint32_t cursor = 0;
@@ -613,6 +639,30 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
                 float diff = shH - rayH;
                 if (diff > 0.6f) {
                     maxOcc = m_maxf(maxOcc, m_clampf((diff - 0.6f) / (6.0f + d * 0.14f), 0.0f, 1.0f));
+                }
+            }
+            // Soft directional tree & cottage cast shadow footprint (keeps far trees visually grounded!)
+            float castOcc = 0.0f;
+            for (int c = 0; c < casterCount; ++c) {
+                const ShadowCaster& sc = casters[c];
+                // Offset shadow down-sun (away from sunD.xz) by ~0.55x caster height
+                float sx = sc.x - sunD.x * (sc.h * 0.85f);
+                float sz = sc.z - sunD.z * (sc.h * 0.85f);
+                float dx = x - sx, dz = z - sz;
+                float rr = sc.r * 1.45f;
+                float d2 = dx * dx + dz * dz;
+                if (d2 < rr * rr) {
+                    float fall = 1.0f - m_smoothstep(sc.r * 0.35f, rr, m_sqrtf(d2));
+                    castOcc = m_maxf(castOcc, fall * sc.str);
+                } else {
+                    // Direct base contact AO under canopy/cottage
+                    float bx = x - sc.x, bz = z - sc.z;
+                    float br = sc.r * 1.05f;
+                    float bd2 = bx * bx + bz * bz;
+                    if (bd2 < br * br) {
+                        float bFall = 1.0f - m_smoothstep(sc.r * 0.25f, br, m_sqrtf(bd2));
+                        castOcc = m_maxf(castOcc, bFall * (sc.str * 0.68f));
+                    }
                 }
             }
 
@@ -653,13 +703,13 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
                 Vec3 trailR1 = lerp(lerp({0.90f, 0.76f, 0.36f}, {0.72f, 0.42f, 0.24f}, tY), {0.48f, 0.22f, 0.24f}, tW);
                 col = lerp(col, trailR1, tm * (1.0f - m_maxf(bs.rock * 0.5f, bs.snow * 0.75f)));
             } else {
-                // Gröna dalen: emerald hills, mossy alpine turf, ochre trails, icy Everest, dark caldera Volcano + glowing magma channels!
-                Vec3 meadowCol = lerp({0.14f, 0.36f, 0.09f}, {0.30f, 0.54f, 0.13f}, fbm2(x * 0.025f, z * 0.025f, 3));
-                Vec3 forestCol{0.09f, 0.24f, 0.10f};
-                Vec3 marshCol{0.13f, 0.30f, 0.14f};
-                Vec3 sandCol{0.58f, 0.49f, 0.33f};
-                Vec3 alpineTurf{0.23f, 0.36f, 0.16f};
-                Vec3 rockCol = lerp({0.25f, 0.34f, 0.44f}, {0.52f, 0.44f, 0.38f}, fbm2(x * 0.032f, z * 0.032f, 3));
+                // Gröna dalen: richer darker emerald hills harmonizing seamlessly with nearby grass blades!
+                Vec3 meadowCol = lerp({0.095f, 0.255f, 0.068f}, {0.185f, 0.375f, 0.095f}, fbm2(x * 0.025f, z * 0.025f, 3));
+                Vec3 forestCol{0.07f, 0.19f, 0.08f};
+                Vec3 marshCol{0.10f, 0.24f, 0.11f};
+                Vec3 sandCol{0.52f, 0.44f, 0.30f};
+                Vec3 alpineTurf{0.18f, 0.30f, 0.13f};
+                Vec3 rockCol = lerp({0.24f, 0.33f, 0.42f}, {0.50f, 0.42f, 0.36f}, fbm2(x * 0.032f, z * 0.032f, 3));
                 Vec3 snowCol{0.92f, 0.95f, 0.99f};
                 Vec3 iceCol{0.46f, 0.78f, 0.97f};
                 Vec3 basaltCol = lerp({0.12f, 0.10f, 0.11f}, {0.26f, 0.17f, 0.14f}, fbm2(x * 0.045f, z * 0.045f, 3));
@@ -674,7 +724,7 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
                 col = lerp(col, snowCol, bs.snow);
                 col = lerp(col, iceCol, bs.ice * 0.88f);
                 col = lerp(col, basaltCol, bs.volcano);
-                Vec3 trailCol = lerp({0.60f, 0.50f, 0.34f}, {0.42f, 0.43f, 0.46f}, m_smoothstep(26.0f, 48.0f, y));
+                Vec3 trailCol = lerp({0.54f, 0.44f, 0.29f}, {0.40f, 0.41f, 0.44f}, m_smoothstep(26.0f, 48.0f, y));
                 col = lerp(col, trailCol, tm * (1.0f - m_maxf(bs.rock * 0.62f, bs.snow * 0.78f)));
             }
 
@@ -702,9 +752,38 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
                 mat = 9.0f + m_clampf(bs.rock, 0.0f, 1.0f);
             }
 
+            // Encode genuine underwater depth (<0) vs dry shore-glitter proximity (>0) in vertex windWeight!
+            float waterInfo = 0.0f;
+            bool hasW = false;
+            float wl = waterLevelAt(x, z, hasW);
+            if (hasW && y < wl - 0.03f) {
+                waterInfo = -m_clampf(wl - y, 0.05f, 4.0f);
+            } else {
+                float glitter = 0.0f;
+                float rwy = 0.0f, bDist = 100.0f;
+                if (isInRiver(x, z, rwy, bDist) || bDist < 3.4f) {
+                    if (bDist > -0.5f && bDist < 3.4f && y >= rwy - 0.03f && y - rwy < 1.5f) {
+                        glitter = m_maxf(glitter, (1.0f - m_smoothstep(0.0f, 3.4f, m_maxf(0.0f, bDist))) * (1.0f - m_smoothstep(0.25f, 1.5f, y - rwy)));
+                    }
+                }
+                float dMarsh = m_sqrtf((x + 132.0f) * (x + 132.0f) + (z - 122.0f) * (z - 122.0f));
+                if (dMarsh > 18.0f && dMarsh < 27.5f && y >= 5.22f && y < 6.7f) {
+                    glitter = m_maxf(glitter, (1.0f - m_smoothstep(20.0f, 27.5f, dMarsh)) * (1.0f - m_smoothstep(5.45f, 6.7f, y)));
+                }
+                float dLag = m_sqrtf((x + 178.0f) * (x + 178.0f) + (z + 158.0f) * (z + 158.0f));
+                if (dLag > 18.0f && dLag < 28.5f && y >= 10.57f && y < 12.1f) {
+                    glitter = m_maxf(glitter, (1.0f - m_smoothstep(20.5f, 28.5f, dLag)) * (1.0f - m_smoothstep(10.8f, 12.1f, y)));
+                }
+                float dSp = m_sqrtf((x + 205.0f) * (x + 205.0f) + (z + 185.0f) * (z + 185.0f));
+                if (dSp > 8.0f && dSp < 14.5f && y >= 36.15f && y < 37.8f) {
+                    glitter = m_maxf(glitter, (1.0f - m_smoothstep(9.5f, 14.5f, dSp)) * (1.0f - m_smoothstep(36.3f, 37.8f, y)));
+                }
+                waterInfo = m_clampf(glitter, 0.0f, 1.0f);
+            }
+
             float baseAo = m_clampf(0.84f + n.y * 0.20f - bs.waterDepth * 0.12f - tm * 0.06f, 0.55f, 1.05f);
-            float ao = m_clampf(baseAo * (1.0f - maxOcc * 0.56f), 0.40f, 1.05f);
-            mesh.verts[cursor++] = {x, y, z, n.x, n.y, n.z, col.x, col.y, col.z, mat, 0.0f, ao};
+            float ao = m_clampf(baseAo * (1.0f - maxOcc * 0.56f) * (1.0f - castOcc), 0.36f, 1.05f);
+            mesh.verts[cursor++] = {x, y, z, n.x, n.y, n.z, col.x, col.y, col.z, mat, waterInfo, ao};
 
             mn.x = m_minf(mn.x, x); mn.y = m_minf(mn.y, y); mn.z = m_minf(mn.z, z);
             mx.x = m_maxf(mx.x, x); mx.y = m_maxf(mx.y, y); mx.z = m_maxf(mx.z, z);
@@ -714,7 +793,7 @@ static void fillTerrainChunkVerts(MeshData& mesh, int cx, int cz, uint32_t realm
     mesh.boundRadius = (mx - mn).len() * 0.5f;
 }
 
-void buildTerrainChunk(MeshLibrary& lib, Arena& arena, Arena& scratch, int cx, int cz) {
+void buildTerrainChunk(MeshLibrary& lib, Arena& arena, Arena& scratch, int cx, int cz, const WorldData* world) {
     constexpr int N = 44;
     MeshBuilder mb;
     scratch.reset();
@@ -730,7 +809,7 @@ void buildTerrainChunk(MeshLibrary& lib, Arena& arena, Arena& scratch, int cx, i
         }
     }
     MeshData md = mb.finalize(arena);
-    fillTerrainChunkVerts(md, cx, cz, getActiveRealm());
+    fillTerrainChunkVerts(md, cx, cz, getActiveRealm(), world);
     lib.meshes[MESH_TERRAIN_START + cz * CHUNK_GRID + cx] = md;
 }
 
@@ -738,10 +817,10 @@ static void fillWaterAndUpdraftVerts(MeshLibrary& lib, uint32_t realm) {
     Vec3 riverCol = (realm == 1u) ? Vec3{0.24f, 0.50f, 0.52f} : Vec3{0.10f, 0.52f, 0.68f};
     Vec3 marshCol = (realm == 1u) ? Vec3{0.34f, 0.48f, 0.34f} : Vec3{0.14f, 0.44f, 0.42f};
     Vec3 lagCol   = (realm == 1u) ? Vec3{0.24f, 0.56f, 0.58f} : Vec3{0.10f, 0.60f, 0.76f};
-    Vec3 fallCol  = (realm == 1u) ? Vec3{0.92f, 0.78f, 0.52f} : Vec3{0.62f, 0.88f, 0.96f};
+    Vec3 fallCol  = (realm == 1u) ? Vec3{0.92f, 0.78f, 0.52f} : Vec3{0.58f, 0.86f, 0.96f};
     Vec3 updCol   = (realm == 1u) ? Vec3{1.0f, 0.82f, 0.46f}  : Vec3{0.90f, 0.96f, 1.0f};
 
-    // River ribbon (mesh 64) — subdivided cross-stream for realistic Gerstner waves & ripples!
+    // River ribbon (mesh 64) — tightened cross-stream width prevents blue slivers on grassy banks!
     {
         MeshData& m = lib.meshes[MESH_WATER_RIVER];
         constexpr int COLS = 8;
@@ -752,7 +831,7 @@ static void fillWaterAndUpdraftVerts(MeshLibrary& lib, uint32_t realm) {
                 float t = static_cast<float>(i) / SEGS;
                 float z = m_lerp(zStart, zEnd, t);
                 float cx = riverCenterX(z);
-                float hw = riverHalfWidth(z) + 1.8f;
+                float hw = riverHalfWidth(z) + 0.55f;
                 float y = riverWaterHeight(z);
                 float rapid = (z > 45.0f && z < 98.0f) ? 1.0f : 0.0f;
                 for (int c = 0; c <= COLS; ++c) {
@@ -772,7 +851,16 @@ static void fillWaterAndUpdraftVerts(MeshLibrary& lib, uint32_t realm) {
     };
     tintMeshCol(MESH_WATER_MARSH, marshCol);
     tintMeshCol(MESH_WATER_LAGOON, lagCol);
-    tintMeshCol(MESH_WATERFALL, fallCol);
+    // Tint MESH_WATERFALL per sub-material (spring=calm, spillway=rapids, cascade=waterfall) without touching matType!
+    {
+        MeshData& m = lib.meshes[MESH_WATERFALL];
+        if (m.verts) {
+            for (uint32_t i = 0; i < m.vertCount; ++i) {
+                Vec3 c = (m.verts[i].matType < 1.5f) ? lagCol : fallCol;
+                m.verts[i].r = c.x; m.verts[i].g = c.y; m.verts[i].b = c.z;
+            }
+        }
+    }
 
     // Updraft ribbons (mesh 116) synced via getUpdraftSite!
     {
@@ -861,50 +949,127 @@ void buildWaterMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch) {
     buildDisc(MESH_WATER_MARSH,  {-132.0f, 5.25f, 122.0f}, 24.0f, 22.0f, {0.14f, 0.44f, 0.42f});
     buildDisc(MESH_WATER_LAGOON, {-178.0f, 10.6f, -158.0f}, 24.5f, 21.5f, {0.10f, 0.60f, 0.76f});
 
-    // Multi-ribbon natural cascade waterfall + foaming plunge disc at lagoon surface!
+    // Complete Waterfall System: Upper Mountain Spring Pool (mat=0) + Spillway Channel (mat=1)
+    // + Volumetric 3D Curved Cascade Column (front/back/sides + veils, mat=2) + Soft Radial Plunge Pool!
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 360, 1100);
-        Vec3 top{-192.0f, 38.5f, -172.0f};
-        Vec3 bot{-179.0f, 10.4f, -159.0f};
-        Vec3 right = normalize(cross(bot - top, {0, 1, 0}));
-        Vec3 nFace = normalize({0.7f, 0.2f, 0.7f});
+        mb.init(scratch, 2400, 7200);
+        const Vec3 waterCol{0.58f, 0.86f, 0.96f};
+        const Vec3 poolCol{0.10f, 0.60f, 0.76f};
 
-        struct RibbonSpec { float xOff; float halfW; float arcOut; float lipOff; };
-        const RibbonSpec ribbons[3] = {
-            { 0.0f, 6.2f, 2.8f, 0.0f },
-            {-3.8f, 2.6f, 3.6f, 0.6f },
-            { 3.8f, 2.4f, 3.4f, 0.5f },
-        };
-        constexpr int ROWS = 18;
-        for (int rb = 0; rb < 3; ++rb) {
-            const RibbonSpec& rs = ribbons[rb];
-            uint32_t start = mb.verts.count;
-            for (int r = 0; r <= ROWS; ++r) {
-                float t = static_cast<float>(r) / ROWS;
-                Vec3 p = lerp(top, bot, t) + right * rs.xOff;
-                float bulge = m_sinf(t * PI) * rs.arcOut + m_sinf(t * PI * 3.0f + rb * 1.2f) * 0.35f + (1.0f - t) * rs.lipOff * 0.25f;
-                p.x += bulge;
-                p.z += bulge;
-                float hw = rs.halfW * m_lerp(0.88f, 1.18f, t);
-                mb.addV(p - right * hw, nFace, {0.62f, 0.88f, 0.96f}, 2.0f, 0.0f, t);
-                mb.addV(p + right * hw, nFace, {0.62f, 0.88f, 0.96f}, 2.0f, 1.0f, t);
+        // 1. Upper Mountain Spring Pool Disc ("Källsjön", mat=0 calm Gerstner water)
+        {
+            Vec3 sc{-205.0f, 36.2f, -185.0f};
+            constexpr int RINGS = 4;
+            constexpr int SEGS = 28;
+            uint32_t ctr = mb.addV(sc, {0, 1, 0}, poolCol, 0.0f, 0.5f, 0.5f);
+            for (int r = 1; r <= RINGS; ++r) {
+                float frac = static_cast<float>(r) / RINGS;
+                for (int i = 0; i <= SEGS; ++i) {
+                    float a = static_cast<float>(i) / SEGS * TWO_PI;
+                    float sa, ca; m_sincosf(a, sa, ca);
+                    mb.addV({sc.x + ca * 11.2f * frac, sc.y, sc.z + sa * 10.6f * frac}, {0, 1, 0}, poolCol, 0.0f, ca * 0.5f * frac + 0.5f, sa * 0.5f * frac + 0.5f);
+                }
             }
-            for (int r = 0; r < ROWS; ++r) {
-                uint32_t a = start + r * 2;
+            for (int i = 0; i < SEGS; ++i) mb.addTri(ctr, ctr + 1 + i + 1, ctr + 1 + i);
+            int stride = SEGS + 1;
+            for (int r = 0; r < RINGS - 1; ++r) {
+                uint32_t r0 = ctr + 1 + r * stride, r1 = r0 + stride;
+                for (int i = 0; i < SEGS; ++i) mb.addQuad(r0 + i, r0 + i + 1, r1 + i + 1, r1 + i);
+            }
+        }
+
+        Vec3 top{-192.5f, 36.0f, -172.5f};
+        Vec3 bot{-179.0f, 10.2f, -159.0f};
+        Vec3 fwdHor = normalize({bot.x - top.x, 0.0f, bot.z - top.z});
+        Vec3 right = normalize(cross(fwdHor, {0, 1, 0}));
+
+        // 2. Rushing Rock Spillway Channel connecting spring pool to cliff lip (mat=1 rapids water)
+        {
+            Vec3 ch0{-200.5f, 36.18f, -180.5f};
+            Vec3 ch1{-191.5f, 35.92f, -171.5f};
+            constexpr int CSEGS = 8;
+            uint32_t baseV = mb.verts.count;
+            for (int r = 0; r <= CSEGS; ++r) {
+                float t = static_cast<float>(r) / CSEGS;
+                Vec3 p = lerp(ch0, ch1, t);
+                float hw = m_lerp(3.2f, 4.9f, t);
+                mb.addV(p - right * hw, {0, 1, 0}, poolCol, 1.0f, 0.0f, t);
+                mb.addV(p + right * hw, {0, 1, 0}, poolCol, 1.0f, 1.0f, t);
+            }
+            for (int r = 0; r < CSEGS; ++r) {
+                uint32_t a = baseV + r * 2;
                 mb.addQuad(a, a + 2, a + 3, a + 1);
             }
         }
-        // Foaming plunge pool disc sitting cleanly on lagoon surface (vMeta.z >= 0.92 triggers heavy churning froth!)
-        Vec3 pc{-179.0f, 10.68f, -159.0f};
-        uint32_t pCenter = mb.addV(pc, {0, 1, 0}, {0.92f, 0.98f, 1.0f}, 2.0f, 0.5f, 0.98f);
-        constexpr int PSEGS = 20;
+
+        // 3. Volumetric 3D Curved Waterfall Curtain Column (front, back, left/right side sheets + 2 foaming veils)
+        // Always pushes strictly in front of underlying cliff terrain so waterfall NEVER disappears!
+        constexpr int ROWS = 24;
+        auto emitSheet = [&](float xOff, float halfW, float arcOut, float depthOff, const Vec3& faceN, bool flipWinding) {
+            uint32_t start = mb.verts.count;
+            for (int r = 0; r <= ROWS; ++r) {
+                float t = static_cast<float>(r) / ROWS;
+                Vec3 p = lerp(top, bot, t) + right * xOff;
+                float arc = m_sinf(t * PI) * arcOut + m_smoothstep(0.0f, 0.25f, t) * 2.2f + m_sinf(t * PI * 3.5f + xOff * 0.6f) * 0.28f;
+                p += fwdHor * (arc + depthOff);
+                // Keep column proud of cliff surface behind it
+                float th = terrainHeight(p.x, p.z);
+                if (p.y < th + 0.35f && t < 0.88f) {
+                    float push = m_minf(4.5f, (th + 0.35f - p.y) * 0.6f + 0.8f);
+                    p += fwdHor * push;
+                }
+                float hw = halfW * m_lerp(0.86f, 1.18f, t);
+                mb.addV(p - right * hw, faceN, waterCol, 2.0f, 0.0f, t);
+                mb.addV(p + right * hw, faceN, waterCol, 2.0f, 1.0f, t);
+            }
+            for (int r = 0; r < ROWS; ++r) {
+                uint32_t a = start + r * 2;
+                if (flipWinding) mb.addQuad(a, a + 1, a + 3, a + 2);
+                else mb.addQuad(a, a + 2, a + 3, a + 1);
+            }
+        };
+        Vec3 nFront = normalize(fwdHor + Vec3{0.0f, 0.28f, 0.0f});
+        Vec3 nBack  = normalize(fwdHor * -1.0f + Vec3{0.0f, 0.20f, 0.0f});
+        // Solid main waterfall front & back + outer cascade veil ribbons
+        emitSheet( 0.0f, 5.2f, 3.2f,  1.2f, nFront, false);
+        emitSheet( 0.0f, 5.0f, 3.2f, -0.4f, nBack,  true);
+        emitSheet(-3.1f, 2.3f, 4.0f,  1.8f, nFront, false);
+        emitSheet( 3.1f, 2.2f, 3.8f,  1.6f, nFront, false);
+
+        // Left & right volumetric side sheets closing the waterfall column from side angles
+        auto emitSide = [&](float sideSign, float baseHalfW, float arcOut) {
+            uint32_t start = mb.verts.count;
+            Vec3 nSide = right * sideSign;
+            for (int r = 0; r <= ROWS; ++r) {
+                float t = static_cast<float>(r) / ROWS;
+                Vec3 c = lerp(top, bot, t);
+                float arc = m_sinf(t * PI) * arcOut + m_smoothstep(0.0f, 0.25f, t) * 2.2f;
+                float hw = baseHalfW * m_lerp(0.86f, 1.18f, t);
+                Vec3 pFront = c + right * (sideSign * hw) + fwdHor * (arc + 1.2f);
+                Vec3 pBack  = c + right * (sideSign * hw) + fwdHor * (arc - 0.4f);
+                mb.addV(pBack,  nSide, waterCol, 2.0f, 0.0f, t);
+                mb.addV(pFront, nSide, waterCol, 2.0f, 1.0f, t);
+            }
+            for (int r = 0; r < ROWS; ++r) {
+                uint32_t a = start + r * 2;
+                if (sideSign > 0) mb.addQuad(a, a + 2, a + 3, a + 1);
+                else mb.addQuad(a, a + 1, a + 3, a + 2);
+            }
+        };
+        emitSide(-1.0f, 5.0f, 3.2f);
+        emitSide( 1.0f, 5.0f, 3.2f);
+
+        // 4. Soft radial foaming plunge pool disc sitting cleanly on lagoon surface (vMeta.y = radial 0..1 fade!)
+        Vec3 pc{-178.0f, 10.68f, -158.0f};
+        uint32_t pCenter = mb.addV(pc, {0, 1, 0}, {0.92f, 0.98f, 1.0f}, 2.0f, 0.0f, 0.96f);
+        constexpr int PSEGS = 24;
         for (int i = 0; i <= PSEGS; ++i) {
             float a = static_cast<float>(i) / PSEGS * TWO_PI;
             float sa, ca; m_sincosf(a, sa, ca);
-            float rad = 7.8f + m_sinf(a * 5.0f) * 0.8f;
-            mb.addV({pc.x + ca * rad, pc.y, pc.z + sa * rad}, {0, 1, 0}, {0.88f, 0.96f, 1.0f}, 2.0f, static_cast<float>(i) / PSEGS, 0.94f);
+            float rad = 9.2f + m_sinf(a * 5.0f) * 0.9f;
+            mb.addV({pc.x + ca * rad, pc.y, pc.z + sa * rad}, {0, 1, 0}, {0.88f, 0.96f, 1.0f}, 2.0f, 1.0f, 0.94f);
         }
         for (int i = 0; i < PSEGS; ++i) mb.addTri(pCenter, pCenter + 1 + i + 1, pCenter + 1 + i);
 
@@ -1136,33 +1301,33 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         MeshBuilder mb;
         mb.init(scratch, 1100, 2600);
         mb.addBox({0, 0.35f, 0}, {3.22f, 0.36f, 2.52f}, {0.40f, 0.42f, 0.42f}, 2.0f);
-        mb.addBox({0, 1.95f, 0}, {2.9f, 1.35f, 2.2f}, {0.76f, 0.67f, 0.52f}, 3.0f);
+        mb.addBox({0, 1.95f, 0}, {2.9f, 1.35f, 2.2f}, {0.78f, 0.70f, 0.54f}, 11.0f);
         for (int sx = -1; sx <= 1; sx += 2) {
             for (int sz = -1; sz <= 1; sz += 2) {
-                mb.addCapsule({sx * 2.92f, 0.65f, sz * 2.22f}, {sx * 2.92f, 3.30f, sz * 2.22f}, 0.17f, 0.16f, 8, 4, {0.28f, 0.20f, 0.13f}, {0.32f, 0.22f, 0.14f}, 3.0f);
+                mb.addCapsule({sx * 2.92f, 0.65f, sz * 2.22f}, {sx * 2.92f, 3.30f, sz * 2.22f}, 0.17f, 0.16f, 8, 4, {0.28f, 0.20f, 0.13f}, {0.32f, 0.22f, 0.14f}, 12.0f);
             }
         }
-        // Overhanging shingled roof
-        mb.addRotatedBox({0, 3.82f,  1.52f}, {3.62f, 0.19f, 2.12f},  0.65f, 0.0f, {0.48f, 0.23f, 0.15f}, 3.0f);
-        mb.addRotatedBox({0, 3.82f, -1.52f}, {3.62f, 0.19f, 2.12f}, -0.65f, 0.0f, {0.48f, 0.23f, 0.15f}, 3.0f);
+        // Overhanging layered thatched roof
+        mb.addRotatedBox({0, 3.82f,  1.52f}, {3.62f, 0.22f, 2.14f},  0.65f, 0.0f, {0.56f, 0.43f, 0.24f}, 13.0f);
+        mb.addRotatedBox({0, 3.82f, -1.52f}, {3.62f, 0.22f, 2.14f}, -0.65f, 0.0f, {0.50f, 0.38f, 0.21f}, 13.0f);
         // Rounded ridge beam
-        mb.addCapsule({-3.6f, 5.18f, 0}, {3.6f, 5.18f, 0}, 0.18f, 0.18f, 8, 4, {0.34f, 0.18f, 0.12f}, {0.34f, 0.18f, 0.12f}, 3.0f);
-        Vec3 wallCol{0.72f, 0.62f, 0.48f};
+        mb.addCapsule({-3.6f, 5.18f, 0}, {3.6f, 5.18f, 0}, 0.20f, 0.20f, 8, 4, {0.42f, 0.31f, 0.18f}, {0.46f, 0.34f, 0.20f}, 13.0f);
+        Vec3 wallCol{0.76f, 0.68f, 0.52f};
         for (int sx = -1; sx <= 1; sx += 2) {
             float x = sx * 2.9f;
             Vec3 n{static_cast<float>(sx), 0, 0};
-            uint32_t a = mb.addV({x, 3.3f, -2.2f}, n, wallCol, 3.0f);
-            uint32_t b = mb.addV({x, 3.3f,  2.2f}, n, wallCol, 3.0f);
-            uint32_t c = mb.addV({x, 5.12f, 0.0f}, n, wallCol, 3.0f);
+            uint32_t a = mb.addV({x, 3.3f, -2.2f}, n, wallCol, 11.0f);
+            uint32_t b = mb.addV({x, 3.3f,  2.2f}, n, wallCol, 11.0f);
+            uint32_t c = mb.addV({x, 5.12f, 0.0f}, n, wallCol, 11.0f);
             if (sx > 0) mb.addTri(b, a, c); else mb.addTri(a, b, c);
         }
         mb.addCapsule({1.8f, 3.2f, -0.8f}, {1.8f, 5.65f, -0.8f}, 0.56f, 0.46f, 10, 4, {0.42f, 0.42f, 0.42f}, {0.48f, 0.47f, 0.45f}, 2.0f);
-        mb.addBox({0.0f, 1.25f, 2.24f}, {0.56f, 0.92f, 0.09f}, {0.31f, 0.19f, 0.11f}, 3.0f);
-        Vec3 glow{1.0f, 0.80f, 0.36f};
-        Vec3 trim{0.30f, 0.20f, 0.12f};
+        mb.addBox({0.0f, 1.25f, 2.24f}, {0.56f, 0.92f, 0.09f}, {0.31f, 0.19f, 0.11f}, 12.0f);
+        Vec3 glow{1.0f, 0.78f, 0.38f};
+        Vec3 trim{0.26f, 0.18f, 0.11f};
         auto addWindow = [&](const Vec3& p) {
-            mb.addBox(p, {0.50f, 0.50f, 0.05f}, trim, 3.0f);
-            mb.addBox(p + Vec3{0, 0, p.z > 0 ? 0.03f : -0.03f}, {0.39f, 0.39f, 0.04f}, glow, 5.0f);
+            mb.addBox(p, {0.50f, 0.50f, 0.05f}, trim, 12.0f);
+            mb.addBox(p + Vec3{0, 0, p.z > 0 ? 0.03f : -0.03f}, {0.39f, 0.39f, 0.04f}, glow, 15.0f);
         };
         addWindow({ 1.55f, 2.0f, 2.22f});
         addWindow({-1.55f, 2.0f, 2.22f});
@@ -1176,12 +1341,12 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
         MeshBuilder mb;
         mb.init(scratch, 1200, 2800);
         mb.addBox({0, 0.4f, 0}, {3.6f, 0.4f, 2.7f}, {0.40f, 0.42f, 0.42f}, 2.0f);
-        mb.addBox({0, 2.2f, 0}, {3.3f, 1.6f, 2.4f}, {0.54f, 0.41f, 0.29f}, 3.0f);
-        mb.addRotatedBox({0, 4.35f,  1.58f}, {3.95f, 0.19f, 2.18f},  0.66f, 0.0f, {0.30f, 0.25f, 0.22f}, 3.0f);
-        mb.addRotatedBox({0, 4.35f, -1.58f}, {3.95f, 0.19f, 2.18f}, -0.66f, 0.0f, {0.30f, 0.25f, 0.22f}, 3.0f);
+        mb.addBox({0, 2.2f, 0}, {3.3f, 1.6f, 2.4f}, {0.46f, 0.34f, 0.23f}, 12.0f);
+        mb.addRotatedBox({0, 4.35f,  1.58f}, {3.95f, 0.22f, 2.20f},  0.66f, 0.0f, {0.26f, 0.32f, 0.18f}, 14.0f);
+        mb.addRotatedBox({0, 4.35f, -1.58f}, {3.95f, 0.22f, 2.20f}, -0.66f, 0.0f, {0.24f, 0.30f, 0.16f}, 14.0f);
         mb.addCapsule({-2.0f, 3.6f, -0.7f}, {-2.0f, 6.0f, -0.7f}, 0.52f, 0.44f, 10, 4, {0.42f, 0.42f, 0.42f}, {0.48f, 0.48f, 0.46f}, 2.0f);
-        mb.addBox({ 0.0f, 1.35f, 2.44f}, {0.6f, 0.95f, 0.08f}, {0.29f, 0.19f, 0.11f}, 3.0f);
-        mb.addBox({ 1.65f, 2.15f, 2.44f}, {0.46f, 0.42f, 0.06f}, {1.0f, 0.80f, 0.36f}, 5.0f);
+        mb.addBox({ 0.0f, 1.35f, 2.44f}, {0.6f, 0.95f, 0.08f}, {0.29f, 0.19f, 0.11f}, 12.0f);
+        mb.addBox({ 1.65f, 2.15f, 2.44f}, {0.46f, 0.42f, 0.06f}, {1.0f, 0.78f, 0.38f}, 15.0f);
         for (int i = 0; i < 6; ++i) {
             float a = i * (PI / 3.0f);
             mb.addRotatedBox({3.75f, 1.3f, 0.0f}, {0.22f, 1.85f, 0.18f}, a, 0.0f, {0.36f, 0.25f, 0.15f}, 3.0f);
@@ -1788,27 +1953,27 @@ void buildBuildingsAndProps(MeshLibrary& lib, Arena& arena, Arena& scratch) {
             float sa, ca; m_sincosf(a, sa, ca);
             mb.addCragRock({ca * 2.55f, 0.42f, sa * 2.40f}, 0.92f, 0.68f, 0.84f, {0.31f, 0.36f, 0.30f}, 401u + i * 19u, 0.0f, 2.0f, 6, 8);
         }
-        // Squat curved bark-and-plaster walls (capped solidly & sunk into terrain so slopes never expose gaps)
-        mb.addCylinder({0, -0.65f, 0}, 2.75f, 2.48f, 3.30f, 14, {0.32f, 0.25f, 0.17f}, {0.42f, 0.34f, 0.24f}, 3.0f, 0, 0, true, true);
+        // Squat curved plaster-and-cobble walls (capped solidly & sunk into terrain so slopes never expose gaps)
+        mb.addCylinder({0, -0.65f, 0}, 2.75f, 2.48f, 3.30f, 14, {0.42f, 0.36f, 0.28f}, {0.54f, 0.46f, 0.34f}, 11.0f, 0, 0, true, true);
         // Gnarled timber framing beams
         for (int i = 0; i < 6; ++i) {
             float a = i * (TWO_PI / 6.0f) + 0.2f;
             float sa, ca; m_sincosf(a, sa, ca);
-            mb.addCapsule({ca * 2.76f, 0.25f, sa * 2.76f}, {ca * 2.44f, 2.75f, sa * 2.44f}, 0.18f, 0.14f, 7, 4, {0.22f, 0.15f, 0.10f}, {0.26f, 0.18f, 0.12f}, 3.0f);
+            mb.addCapsule({ca * 2.76f, 0.25f, sa * 2.76f}, {ca * 2.44f, 2.75f, sa * 2.44f}, 0.18f, 0.14f, 7, 4, {0.22f, 0.15f, 0.10f}, {0.26f, 0.18f, 0.12f}, 12.0f);
         }
-        // Lush overhanging rounded mossy turf roof dome
-        mb.addSphere({0.0f, 2.65f, 0.0f}, 3.45f, 2.10f, 3.28f, 9, 14, {0.14f, 0.36f, 0.13f}, 1.0f, 0.12f, 0.16f, 521u);
-        mb.addSphere({-1.1f, 3.45f, 0.6f}, 1.65f, 0.95f, 1.45f, 6, 10, {0.18f, 0.42f, 0.14f}, 1.0f, 0.10f, 0.14f, 541u);
-        mb.addSphere({ 1.2f, 3.25f,-0.5f}, 1.45f, 0.85f, 1.55f, 6, 10, {0.12f, 0.32f, 0.12f}, 1.0f, 0.10f, 0.14f, 563u);
+        // Lush overhanging rounded mossy carpet roof dome (dedicated cottage moss shader mat=14)
+        mb.addSphere({0.0f, 2.65f, 0.0f}, 3.45f, 2.10f, 3.28f, 9, 14, {0.16f, 0.34f, 0.13f}, 14.0f, 0.12f, 0.16f, 521u);
+        mb.addSphere({-1.1f, 3.45f, 0.6f}, 1.65f, 0.95f, 1.45f, 6, 10, {0.20f, 0.40f, 0.15f}, 14.0f, 0.10f, 0.14f, 541u);
+        mb.addSphere({ 1.2f, 3.25f,-0.5f}, 1.45f, 0.85f, 1.55f, 6, 10, {0.14f, 0.30f, 0.12f}, 14.0f, 0.10f, 0.14f, 563u);
         // Crooked stone chimney
         mb.addCapsule({1.35f, 3.2f, -0.75f}, {1.62f, 5.25f, -0.92f}, 0.56f, 0.44f, 9, 4, {0.34f, 0.36f, 0.34f}, {0.42f, 0.43f, 0.40f}, 2.0f);
-        // Round arched troll door + glowing ember porthole window
-        mb.addSphere({0.0f, 1.15f, 2.62f}, 0.88f, 1.00f, 0.24f, 6, 10, {0.26f, 0.16f, 0.10f}, 3.0f);
-        mb.addSphere({0.0f, 1.15f, 2.74f}, 0.74f, 0.86f, 0.18f, 6, 10, {0.36f, 0.22f, 0.12f}, 3.0f);
-        mb.addSphere({0.0f, 1.42f, 2.90f}, 0.26f, 0.26f, 0.08f, 5, 8, {1.0f, 0.72f, 0.26f}, 5.0f);
-        // Cozy glowing round side windows
-        mb.addSphere({-2.05f, 1.65f, 1.65f}, 0.36f, 0.36f, 0.14f, 5, 8, {1.0f, 0.76f, 0.28f}, 5.0f);
-        mb.addSphere({ 2.05f, 1.65f, 1.65f}, 0.36f, 0.36f, 0.14f, 5, 8, {1.0f, 0.76f, 0.28f}, 5.0f);
+        // Round arched troll door + softly glowing ember porthole window
+        mb.addSphere({0.0f, 1.15f, 2.62f}, 0.88f, 1.00f, 0.24f, 6, 10, {0.26f, 0.16f, 0.10f}, 12.0f);
+        mb.addSphere({0.0f, 1.15f, 2.74f}, 0.74f, 0.86f, 0.18f, 6, 10, {0.36f, 0.22f, 0.12f}, 12.0f);
+        mb.addSphere({0.0f, 1.42f, 2.90f}, 0.26f, 0.26f, 0.08f, 5, 8, {1.0f, 0.74f, 0.34f}, 15.0f);
+        // Cozy softly glowing round side windows
+        mb.addSphere({-2.05f, 1.65f, 1.65f}, 0.36f, 0.36f, 0.14f, 5, 8, {1.0f, 0.76f, 0.36f}, 15.0f);
+        mb.addSphere({ 2.05f, 1.65f, 1.65f}, 0.36f, 0.36f, 0.14f, 5, 8, {1.0f, 0.76f, 0.36f}, 15.0f);
         // Giant red-capped forest mushrooms sprouting beside the doorway
         auto addMushroom = [&](float mx, float mz, float h, float capR) {
             mb.addCapsule({mx, 0.0f, mz}, {mx, h, mz}, capR * 0.26f, capR * 0.18f, 7, 3, {0.86f, 0.80f, 0.68f}, {0.92f, 0.87f, 0.76f}, 6.0f);
@@ -2872,10 +3037,10 @@ void buildGrassAndQuad(MeshLibrary& lib, Arena& arena, Arena& scratch) {
             float t[4] = {0.0f, 0.34f, 0.69f, 1.0f};
             float w[4] = {wBase, wBase * 0.78f, wBase * 0.42f, 0.0f};
             Vec3 col[4] = {
-                {0.14f, 0.35f, 0.09f}, // meadow-matched soft root blending seamlessly into ground!
-                {0.22f, 0.48f, 0.11f}, // lush mid blade
-                {0.40f, 0.62f, 0.16f}, // sunlit olive-emerald upper blade
-                {0.70f, 0.74f, 0.24f}, // sun-kissed golden-wheat tip!
+                {0.065f, 0.195f, 0.055f}, // deep meadow-matched root blending invisibly into shaded ground
+                {0.115f, 0.285f, 0.075f}, // rich natural emerald mid blade
+                {0.210f, 0.390f, 0.105f}, // sunlit olive-emerald upper blade
+                {0.380f, 0.480f, 0.150f}, // soft warm sun-touched tip
             };
 
             uint32_t rowL[3], rowR[3];
@@ -3079,67 +3244,80 @@ void buildFishingAndSeaweedMeshes(MeshLibrary& lib, Arena& arena, Arena& scratch
 } // namespace
 
 static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Arena& scratch) {
-    // MESH_FOREST_COTTAGE_A (151): Half-timbered thatched woodland cottage w/ dormer, stone chimney, table & lily/koi pond (bild.png!)
+    // MESH_FOREST_COTTAGE_A (151): Half-timbered thatched woodland cottage w/ dormer, stone chimney, table, flowerboxes & koi pond (bild.png!)
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 18000, 56000);
+        mb.init(scratch, 22000, 68000);
         const Vec3 stoneD{0.34f, 0.36f, 0.35f};
         const Vec3 stoneM{0.44f, 0.46f, 0.43f};
         const Vec3 plaster{0.78f, 0.72f, 0.58f};
         const Vec3 oakD{0.25f, 0.17f, 0.11f};
         const Vec3 thatchD{0.46f, 0.35f, 0.19f};
         const Vec3 thatchL{0.62f, 0.49f, 0.28f};
-        const Vec3 glow{1.0f, 0.78f, 0.36f};
-        const Vec3 moss{0.18f, 0.42f, 0.14f};
+        const Vec3 glow{1.0f, 0.78f, 0.38f};
+        const Vec3 moss{0.18f, 0.40f, 0.14f};
+        const Vec3 bloom{0.92f, 0.44f, 0.32f};
 
-        // Stone foundation plinth + cream plaster main hall
-        mb.addBox({0.0f, 0.28f, 0.0f}, {3.65f, 0.32f, 2.55f}, stoneD, 2.0f);
-        mb.addBox({0.0f, 1.85f, 0.0f}, {3.40f, 1.35f, 2.28f}, plaster, 3.0f);
+        // Stone foundation plinth + cream wattle-and-daub plaster main hall (sunk slightly for slopes)
+        mb.addBox({0.0f, 0.16f, 0.0f}, {3.65f, 0.46f, 2.55f}, stoneD, 2.0f);
+        mb.addBox({0.0f, 1.85f, 0.0f}, {3.40f, 1.35f, 2.28f}, plaster, 11.0f);
 
         // Dark oak half-timber framing posts, horizontal rails & diagonal braces
         for (int ix = -1; ix <= 1; ++ix) {
             float x = ix * 3.36f;
             for (int iz = -1; iz <= 1; iz += 2) {
-                mb.addBox({x, 1.85f, iz * 2.28f}, {0.14f, 1.38f, 0.14f}, oakD, 3.0f);
+                mb.addBox({x, 1.85f, iz * 2.28f}, {0.14f, 1.38f, 0.14f}, oakD, 12.0f);
             }
         }
         for (int iz = -1; iz <= 1; iz += 2) {
             float z = iz * 2.30f;
-            mb.addBox({0.0f, 0.62f, z}, {3.46f, 0.11f, 0.11f}, oakD, 3.0f);
-            mb.addBox({0.0f, 1.88f, z}, {3.46f, 0.11f, 0.11f}, oakD, 3.0f);
-            mb.addBox({0.0f, 3.12f, z}, {3.46f, 0.12f, 0.12f}, oakD, 3.0f);
-            mb.addBox({-1.68f, 1.85f, z}, {0.11f, 1.34f, 0.11f}, oakD, 3.0f);
-            mb.addBox({ 1.68f, 1.85f, z}, {0.11f, 1.34f, 0.11f}, oakD, 3.0f);
-            // Warm glowing mullioned cottage windows
-            mb.addBox({-1.05f, 1.68f, iz * 2.31f}, {0.42f, 0.44f, 0.08f}, glow, 5.0f);
-            mb.addBox({ 2.45f, 1.68f, iz * 2.31f}, {0.42f, 0.44f, 0.08f}, glow, 5.0f);
-            // Window framing cross-mullions
-            mb.addBox({-1.05f, 1.68f, iz * 2.36f}, {0.04f, 0.46f, 0.04f}, oakD, 3.0f);
-            mb.addBox({ 2.45f, 1.68f, iz * 2.36f}, {0.04f, 0.46f, 0.04f}, oakD, 3.0f);
+            mb.addBox({0.0f, 0.62f, z}, {3.46f, 0.11f, 0.11f}, oakD, 12.0f);
+            mb.addBox({0.0f, 1.88f, z}, {3.46f, 0.11f, 0.11f}, oakD, 12.0f);
+            mb.addBox({0.0f, 3.12f, z}, {3.46f, 0.12f, 0.12f}, oakD, 12.0f);
+            mb.addBox({-1.68f, 1.85f, z}, {0.11f, 1.34f, 0.11f}, oakD, 12.0f);
+            mb.addBox({ 1.68f, 1.85f, z}, {0.11f, 1.34f, 0.11f}, oakD, 12.0f);
+            // Softly glowing leaded-glass mullioned cottage windows (mat=15)
+            mb.addBox({-1.05f, 1.68f, iz * 2.31f}, {0.42f, 0.44f, 0.08f}, glow, 15.0f);
+            mb.addBox({ 2.45f, 1.68f, iz * 2.31f}, {0.42f, 0.44f, 0.08f}, glow, 15.0f);
+            // Window framing cross-mullions & outer timber frames
+            mb.addBox({-1.05f, 1.68f, iz * 2.36f}, {0.04f, 0.46f, 0.04f}, oakD, 12.0f);
+            mb.addBox({ 2.45f, 1.68f, iz * 2.36f}, {0.04f, 0.46f, 0.04f}, oakD, 12.0f);
+            // Window flower boxes w/ leafy tufts
+            mb.addBox({-1.05f, 1.18f, iz * 2.44f}, {0.46f, 0.09f, 0.14f}, oakD, 12.0f);
+            mb.addSphere({-1.05f, 1.31f, iz * 2.46f}, 0.44f, 0.12f, 0.16f, 4, 7, moss, 1.0f);
+            mb.addBox({ 2.45f, 1.18f, iz * 2.44f}, {0.46f, 0.09f, 0.14f}, oakD, 12.0f);
+            mb.addSphere({ 2.45f, 1.31f, iz * 2.46f}, 0.44f, 0.12f, 0.16f, 4, 7, moss, 1.0f);
         }
+        // Subtle flower blossoms in front windowboxes
+        mb.addSphere({-1.18f, 1.39f, 2.48f}, 0.08f, 0.07f, 0.08f, 4, 6, bloom, 1.0f);
+        mb.addSphere({-0.88f, 1.40f, 2.48f}, 0.07f, 0.06f, 0.07f, 4, 6, {0.98f, 0.84f, 0.34f}, 1.0f);
+        mb.addSphere({ 2.35f, 1.39f, 2.48f}, 0.08f, 0.07f, 0.08f, 4, 6, bloom, 1.0f);
+        // Side gable glowing windows
+        mb.addBox({-3.42f, 1.82f, 0.0f}, {0.07f, 0.40f, 0.38f}, glow, 15.0f);
+        mb.addBox({ 3.42f, 1.82f, 0.0f}, {0.07f, 0.40f, 0.38f}, glow, 15.0f);
         // Diagonal timber braces on front corners
-        mb.addOrientedBox({-2.55f, 2.45f, 2.31f}, {0.72f, 0.08f, 0.08f}, normalize({0.78f, 0.62f, 0.0f}), {0, 0, 1}, normalize({-0.62f, 0.78f, 0.0f}), oakD, 3.0f);
-        mb.addOrientedBox({ 2.55f, 1.25f, 2.31f}, {0.72f, 0.08f, 0.08f}, normalize({-0.78f, 0.62f, 0.0f}), {0, 0, 1}, normalize({-0.62f, -0.78f, 0.0f}), oakD, 3.0f);
+        mb.addOrientedBox({-2.55f, 2.45f, 2.31f}, {0.72f, 0.08f, 0.08f}, normalize({0.78f, 0.62f, 0.0f}), {0, 0, 1}, normalize({-0.62f, 0.78f, 0.0f}), oakD, 12.0f);
+        mb.addOrientedBox({ 2.55f, 1.25f, 2.31f}, {0.72f, 0.08f, 0.08f}, normalize({-0.78f, 0.62f, 0.0f}), {0, 0, 1}, normalize({-0.62f, -0.78f, 0.0f}), oakD, 12.0f);
 
         // Front projecting entrance porch wing + arched wooden door
-        mb.addBox({0.92f, 1.48f, 2.95f}, {1.05f, 1.25f, 0.78f}, plaster, 3.0f);
-        mb.addBox({0.92f, 1.18f, 3.74f}, {0.48f, 0.88f, 0.08f}, {0.34f, 0.22f, 0.12f}, 3.0f);
-        mb.addBox({0.92f, 2.15f, 3.74f}, {0.52f, 0.10f, 0.12f}, oakD, 3.0f);
+        mb.addBox({0.92f, 1.48f, 2.95f}, {1.05f, 1.25f, 0.78f}, plaster, 11.0f);
+        mb.addBox({0.92f, 1.18f, 3.74f}, {0.48f, 0.88f, 0.08f}, {0.34f, 0.22f, 0.12f}, 12.0f);
+        mb.addBox({0.92f, 2.15f, 3.74f}, {0.52f, 0.10f, 0.12f}, oakD, 12.0f);
 
-        // Steep sculpted overhanging golden-brown thatched gable roof (2 pitched planes + ridge roll)
-        mb.addOrientedBox({0.0f, 4.18f,  1.45f}, {3.95f, 0.26f, 2.08f}, {1, 0, 0}, normalize({0, 0.78f, -0.62f}), normalize({0, 0.62f, 0.78f}), thatchL, 3.0f);
-        mb.addOrientedBox({0.0f, 4.18f, -1.45f}, {3.95f, 0.26f, 2.08f}, {1, 0, 0}, normalize({0, 0.78f,  0.62f}), normalize({0,-0.62f, 0.78f}), thatchD, 3.0f);
-        mb.addCapsule({-3.95f, 5.26f, 0.0f}, {3.95f, 5.26f, 0.0f}, 0.34f, 0.34f, 8, 3, thatchD, thatchL, 3.0f);
+        // Steep sculpted overhanging layered golden-brown thatched gable roof (mat=13)
+        mb.addOrientedBox({0.0f, 4.18f,  1.45f}, {4.02f, 0.30f, 2.18f}, {1, 0, 0}, normalize({0, 0.78f, -0.62f}), normalize({0, 0.62f, 0.78f}), thatchL, 13.0f);
+        mb.addOrientedBox({0.0f, 4.18f, -1.45f}, {4.02f, 0.30f, 2.18f}, {1, 0, 0}, normalize({0, 0.78f,  0.62f}), normalize({0,-0.62f, 0.78f}), thatchD, 13.0f);
+        mb.addCapsule({-4.02f, 5.26f, 0.0f}, {4.02f, 5.26f, 0.0f}, 0.38f, 0.38f, 8, 3, thatchD, thatchL, 13.0f);
         // Solid triangular gable fill blocks
-        mb.addOrientedBox({-3.36f, 3.65f, 0.0f}, {0.14f, 1.15f, 1.15f}, {1, 0, 0}, normalize({0, 0.707f, 0.707f}), normalize({0, -0.707f, 0.707f}), plaster, 3.0f);
-        mb.addOrientedBox({ 3.36f, 3.65f, 0.0f}, {0.14f, 1.15f, 1.15f}, {1, 0, 0}, normalize({0, 0.707f, 0.707f}), normalize({0, -0.707f, 0.707f}), plaster, 3.0f);
+        mb.addOrientedBox({-3.36f, 3.65f, 0.0f}, {0.14f, 1.15f, 1.15f}, {1, 0, 0}, normalize({0, 0.707f, 0.707f}), normalize({0, -0.707f, 0.707f}), plaster, 11.0f);
+        mb.addOrientedBox({ 3.36f, 3.65f, 0.0f}, {0.14f, 1.15f, 1.15f}, {1, 0, 0}, normalize({0, 0.707f, 0.707f}), normalize({0, -0.707f, 0.707f}), plaster, 11.0f);
 
         // Porch thatched roof & charming front dormer window
-        mb.addOrientedBox({0.92f, 3.10f, 3.05f}, {1.28f, 0.22f, 1.05f}, {1, 0, 0}, normalize({0, 0.86f, -0.50f}), normalize({0, 0.50f, 0.86f}), thatchL, 3.0f);
-        mb.addBox({-1.15f, 3.92f, 1.68f}, {0.58f, 0.52f, 0.62f}, plaster, 3.0f);
-        mb.addBox({-1.15f, 3.92f, 2.31f}, {0.32f, 0.30f, 0.06f}, glow, 5.0f);
-        mb.addOrientedBox({-1.15f, 4.46f, 1.72f}, {0.72f, 0.16f, 0.72f}, {1, 0, 0}, normalize({0, 0.90f, -0.44f}), normalize({0, 0.44f, 0.90f}), thatchL, 3.0f);
+        mb.addOrientedBox({0.92f, 3.10f, 3.05f}, {1.32f, 0.24f, 1.10f}, {1, 0, 0}, normalize({0, 0.86f, -0.50f}), normalize({0, 0.50f, 0.86f}), thatchL, 13.0f);
+        mb.addBox({-1.15f, 3.92f, 1.68f}, {0.58f, 0.52f, 0.62f}, plaster, 11.0f);
+        mb.addBox({-1.15f, 3.92f, 2.31f}, {0.32f, 0.30f, 0.06f}, glow, 15.0f);
+        mb.addOrientedBox({-1.15f, 4.46f, 1.72f}, {0.74f, 0.18f, 0.74f}, {1, 0, 0}, normalize({0, 0.90f, -0.44f}), normalize({0, 0.44f, 0.90f}), thatchL, 13.0f);
 
         // Tall craggy fieldstone chimney on right back edge
         mb.addCragRock({2.05f, 3.65f, -1.65f}, 0.68f, 1.95f, 0.68f, stoneD, 1101u, 0.0f, 2.0f, 6, 8);
@@ -3147,12 +3325,19 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
         mb.addBox({2.05f, 6.28f, -1.65f}, {0.56f, 0.12f, 0.56f}, stoneD, 2.0f);
 
         // Outdoor wooden garden table & benches beside porch
-        mb.addBox({-1.15f, 0.72f, 3.85f}, {0.92f, 0.06f, 0.52f}, {0.42f, 0.29f, 0.17f}, 3.0f);
-        mb.addBox({-1.85f, 0.36f, 3.85f}, {0.09f, 0.36f, 0.42f}, oakD, 3.0f);
-        mb.addBox({-0.45f, 0.36f, 3.85f}, {0.09f, 0.36f, 0.42f}, oakD, 3.0f);
-        mb.addBox({-1.15f, 0.42f, 4.58f}, {0.82f, 0.06f, 0.18f}, {0.42f, 0.29f, 0.17f}, 3.0f);
+        mb.addBox({-1.15f, 0.72f, 3.85f}, {0.92f, 0.06f, 0.52f}, {0.42f, 0.29f, 0.17f}, 12.0f);
+        mb.addBox({-1.85f, 0.36f, 3.85f}, {0.09f, 0.36f, 0.42f}, oakD, 12.0f);
+        mb.addBox({-0.45f, 0.36f, 3.85f}, {0.09f, 0.36f, 0.42f}, oakD, 12.0f);
+        mb.addBox({-1.15f, 0.42f, 4.58f}, {0.82f, 0.06f, 0.18f}, {0.42f, 0.29f, 0.17f}, 12.0f);
 
-        // Charming stone-ringed garden lily/koi pond right in front!
+        // Flagstone garden stepping stones curving from porch past koi pond
+        for (int s = 0; s < 5; ++s) {
+            float sx = 1.05f + (s > 2 ? (s - 2) * 0.22f : 0.0f);
+            float sz = 4.15f + s * 0.72f;
+            mb.addCragRock({sx, 0.05f, sz}, 0.46f, 0.10f, 0.34f, (s & 1) ? stoneM : stoneD, 1181u + s * 7u, 0.4f, 2.0f, 6, 8);
+        }
+
+        // Charming stone-ringed garden lily/koi pond right in front (mat=4 animated water!)
         mb.addCylinder({-0.65f, 0.01f, 5.95f}, 1.38f, 1.38f, 0.08f, 12, {0.08f, 0.30f, 0.34f}, {0.12f, 0.42f, 0.46f}, 4.0f, 0, 0, true, true);
         for (int i = 0; i < 10; ++i) {
             float a = i * (TWO_PI / 10.0f);
@@ -3165,9 +3350,9 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
         mb.addSphere({-0.55f, 0.10f, 5.65f}, 0.10f, 0.04f, 0.05f, 4, 6, {0.98f, 0.48f, 0.14f}, 5.0f);
         mb.addSphere({-0.88f, 0.10f, 6.25f}, 0.09f, 0.04f, 0.05f, 4, 6, {0.98f, 0.72f, 0.20f}, 5.0f);
 
-        // Roof edge moss accents
-        mb.addSphere({-2.25f, 4.95f,  0.42f}, 0.65f, 0.22f, 0.48f, 5, 8, moss, 1.0f, 0.0f, 0.18f, 1151u);
-        mb.addSphere({ 1.85f, 4.88f, -0.52f}, 0.72f, 0.24f, 0.52f, 5, 8, moss * 1.06f, 1.0f, 0.0f, 0.18f, 1153u);
+        // Roof edge moss accents (mat=14 lush velvet moss)
+        mb.addSphere({-2.25f, 4.95f,  0.42f}, 0.65f, 0.22f, 0.48f, 5, 8, moss, 14.0f, 0.0f, 0.18f, 1151u);
+        mb.addSphere({ 1.85f, 4.88f, -0.52f}, 0.72f, 0.24f, 0.52f, 5, 8, moss * 1.06f, 14.0f, 0.0f, 0.18f, 1153u);
         lib.meshes[MESH_FOREST_COTTAGE_A] = mb.finalize(arena);
     }
 
@@ -3175,7 +3360,7 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
     {
         scratch.reset();
         MeshBuilder mb;
-        mb.init(scratch, 18000, 56000);
+        mb.init(scratch, 22000, 68000);
         const Vec3 stoneD{0.34f, 0.37f, 0.38f};
         const Vec3 stoneM{0.48f, 0.50f, 0.48f};
         const Vec3 woodD{0.28f, 0.19f, 0.12f};
@@ -3183,10 +3368,10 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
         const Vec3 mossD{0.16f, 0.34f, 0.12f};
         const Vec3 mossL{0.25f, 0.48f, 0.16f};
         const Vec3 bark{0.26f, 0.21f, 0.15f};
-        const Vec3 glow{1.0f, 0.76f, 0.34f};
+        const Vec3 glow{1.0f, 0.76f, 0.36f};
 
-        // Solid cobblestone masonry core wrapped in protruding cleaved fieldstone blocks
-        mb.addBox({0.0f, 1.95f, 0.0f}, {2.65f, 1.95f, 2.35f}, stoneD, 2.0f);
+        // Solid cobblestone masonry core (sunk slightly for slopes) wrapped in protruding cleaved fieldstone blocks
+        mb.addBox({0.0f, 1.80f, 0.0f}, {2.65f, 2.15f, 2.35f}, stoneD, 2.0f);
         for (int i = 0; i < 10; ++i) {
             float sx = -2.45f + (i % 5) * 1.22f;
             float sy = 0.75f + (i / 5) * 1.45f;
@@ -3198,35 +3383,40 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
         mb.addOrientedBox({0.0f, 4.15f, -2.22f}, {1.62f, 1.62f, 0.24f}, normalize({0.707f, 0.707f, 0.0f}), normalize({-0.707f, 0.707f, 0.0f}), {0, 0, 1}, stoneM, 2.0f);
 
         // Recessed warm arched wooden door framed by rough granite voussoirs
-        mb.addBox({0.58f, 1.15f, 2.40f}, {0.58f, 1.12f, 0.14f}, woodM, 3.0f);
+        mb.addBox({0.58f, 1.15f, 2.40f}, {0.58f, 1.12f, 0.14f}, woodM, 12.0f);
         for (int a = 0; a < 7; ++a) {
             float ang = static_cast<float>(a) / 6.0f * PI;
             mb.addCragRock({0.58f + m_cosf(ang) * 0.78f, 1.55f + m_sinf(ang) * 0.85f, 2.48f}, 0.26f, 0.26f, 0.22f, stoneM, 1277u + a * 5u, 0.0f, 2.0f, 6, 8);
         }
-        // Warm glowing lower & upper gable windows
-        mb.addBox({-1.15f, 1.58f, 2.42f}, {0.48f, 0.48f, 0.09f}, glow, 5.0f);
-        mb.addBox({-1.15f, 1.58f, 2.48f}, {0.04f, 0.50f, 0.04f}, woodD, 3.0f);
-        mb.addBox({-1.15f, 1.58f, 2.48f}, {0.50f, 0.04f, 0.04f}, woodD, 3.0f);
-        mb.addBox({ 0.0f,  4.05f, 2.42f}, {0.36f, 0.46f, 0.09f}, glow, 5.0f);
-        mb.addBox({ 0.0f,  4.05f, 2.48f}, {0.04f, 0.48f, 0.04f}, woodD, 3.0f);
+        // Softly glowing leaded mullioned lower, rear & upper gable windows (mat=15)
+        mb.addBox({-1.15f, 1.58f, 2.42f}, {0.48f, 0.48f, 0.09f}, glow, 15.0f);
+        mb.addBox({-1.15f, 1.58f, 2.48f}, {0.04f, 0.50f, 0.04f}, woodD, 12.0f);
+        mb.addBox({-1.15f, 1.58f, 2.48f}, {0.50f, 0.04f, 0.04f}, woodD, 12.0f);
+        mb.addBox({ 0.0f,  4.05f, 2.42f}, {0.36f, 0.46f, 0.09f}, glow, 15.0f);
+        mb.addBox({ 0.0f,  4.05f, 2.48f}, {0.04f, 0.48f, 0.04f}, woodD, 12.0f);
+        mb.addBox({ 0.0f,  1.65f,-2.42f}, {0.44f, 0.44f, 0.08f}, glow, 15.0f);
+        // Lush base fern & shrub border hugging cobblestone walls
+        mb.addSphere({-1.85f, 0.45f,  2.72f}, 0.92f, 0.48f, 0.56f, 5, 8, mossL, 1.0f, 0.0f, 0.14f, 1291u);
+        mb.addSphere({-2.75f, 0.52f,  1.25f}, 0.58f, 0.52f, 0.96f, 5, 8, mossD, 1.0f, 0.0f, 0.14f, 1293u);
+        mb.addSphere({-2.75f, 0.48f, -1.40f}, 0.56f, 0.46f, 0.92f, 5, 8, mossL, 1.0f, 0.0f, 0.14f, 1297u);
 
-        // Steep sweeping saddle gable roof thickly carpeted in lush moss (mat=1)
-        mb.addOrientedBox({-1.65f, 4.78f, 0.0f}, {2.45f, 0.28f, 2.95f}, normalize({0.58f, 0.81f, 0.0f}), normalize({-0.81f, 0.58f, 0.0f}), {0, 0, 1}, woodD, 3.0f);
-        mb.addOrientedBox({ 1.65f, 4.78f, 0.0f}, {2.45f, 0.28f, 2.95f}, normalize({-0.58f, 0.81f, 0.0f}), normalize({-0.81f, -0.58f, 0.0f}), {0, 0, 1}, woodD, 3.0f);
-        mb.addCapsule({0.0f, 6.42f, -3.05f}, {0.0f, 6.42f, 3.05f}, 0.26f, 0.26f, 8, 3, mossD, mossL, 1.0f);
+        // Steep sweeping saddle gable roof thickly carpeted in fairytale moss (mat=14)
+        mb.addOrientedBox({-1.65f, 4.78f, 0.0f}, {2.45f, 0.30f, 3.00f}, normalize({0.58f, 0.81f, 0.0f}), normalize({-0.81f, 0.58f, 0.0f}), {0, 0, 1}, mossD, 14.0f);
+        mb.addOrientedBox({ 1.65f, 4.78f, 0.0f}, {2.45f, 0.30f, 3.00f}, normalize({-0.58f, 0.81f, 0.0f}), normalize({-0.81f, -0.58f, 0.0f}), {0, 0, 1}, mossD, 14.0f);
+        mb.addCapsule({0.0f, 6.42f, -3.08f}, {0.0f, 6.42f, 3.08f}, 0.28f, 0.28f, 8, 3, mossD, mossL, 14.0f);
         // Thick mossy roof carpet puffs draped along both slopes
         for (int i = 0; i < 6; ++i) {
             float z = -2.2f + i * 0.88f;
-            mb.addSphere({-1.35f, 5.25f, z}, 0.92f, 0.34f, 0.78f, 5, 8, (i & 1) ? mossL : mossD, 1.0f, 0.0f, 0.18f, 1301u + i * 5u);
-            mb.addSphere({ 1.35f, 5.25f, z}, 0.92f, 0.34f, 0.78f, 5, 8, (i & 1) ? mossD : mossL, 1.0f, 0.0f, 0.18f, 1327u + i * 5u);
+            mb.addSphere({-1.35f, 5.25f, z}, 0.92f, 0.34f, 0.78f, 5, 8, (i & 1) ? mossL : mossD, 14.0f, 0.0f, 0.18f, 1301u + i * 5u);
+            mb.addSphere({ 1.35f, 5.25f, z}, 0.92f, 0.34f, 0.78f, 5, 8, (i & 1) ? mossD : mossL, 14.0f, 0.0f, 0.18f, 1327u + i * 5u);
         }
 
         // Massive gnarled woodland tree trunk with flaring mossy roots hugging the right side!
-        mb.addCapsule({2.95f, -0.2f, 0.55f}, {3.15f, 4.8f, 0.35f}, 0.78f, 0.52f, 10, 4, bark, bark * 1.15f, 3.0f);
-        mb.addCapsule({3.15f, 4.6f, 0.35f}, {3.85f, 7.6f, -0.15f}, 0.44f, 0.24f, 8, 3, bark, bark * 1.12f, 3.0f);
-        mb.addCapsule({3.05f, 4.5f, 0.45f}, {2.15f, 7.2f, 0.85f}, 0.36f, 0.18f, 8, 3, bark, bark * 1.10f, 3.0f);
-        mb.addCapsule({2.95f, 0.45f, 0.55f}, {2.05f, -0.1f, 1.85f}, 0.32f, 0.14f, 6, 3, bark, mossD, 3.0f);
-        mb.addCapsule({3.05f, 0.55f, 0.55f}, {3.95f, -0.1f, 1.65f}, 0.34f, 0.16f, 6, 3, bark, mossD, 3.0f);
+        mb.addCapsule({2.95f, -0.2f, 0.55f}, {3.15f, 4.8f, 0.35f}, 0.78f, 0.52f, 10, 4, bark, bark * 1.15f, 12.0f);
+        mb.addCapsule({3.15f, 4.6f, 0.35f}, {3.85f, 7.6f, -0.15f}, 0.44f, 0.24f, 8, 3, bark, bark * 1.12f, 12.0f);
+        mb.addCapsule({3.05f, 4.5f, 0.45f}, {2.15f, 7.2f, 0.85f}, 0.36f, 0.18f, 8, 3, bark, bark * 1.10f, 12.0f);
+        mb.addCapsule({2.95f, 0.45f, 0.55f}, {2.05f, -0.1f, 1.85f}, 0.32f, 0.14f, 6, 3, bark, mossD, 12.0f);
+        mb.addCapsule({3.05f, 0.55f, 0.55f}, {3.95f, -0.1f, 1.65f}, 0.34f, 0.16f, 6, 3, bark, mossD, 12.0f);
         // Painterly multi-puff crown with strictly outward smooth normals
         uint32_t fV = mb.verts.count, fI = mb.indices.count;
         mb.addSphere({3.25f, 7.80f,  0.25f}, 2.15f, 1.48f, 1.98f, 7, 10, mossL, 1.0f, 0.20f, 0.09f, 1361u);
@@ -3241,8 +3431,8 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
             float sy = 0.08f + m_sinf(s / 4.0f * PI) * 0.24f;
             mb.addCragRock({0.58f, sy, sz}, 0.88f, 0.18f, 0.36f, (s & 1) ? stoneM : stoneD, 1373u + s * 7u, 0.55f, 2.0f, 6, 8);
         }
-        mb.addSphere({-0.38f, 0.28f, 4.10f}, 0.48f, 0.22f, 0.75f, 5, 8, mossL, 1.0f, 0.0f, 0.18f, 1381u);
-        mb.addSphere({ 1.54f, 0.28f, 4.10f}, 0.48f, 0.22f, 0.75f, 5, 8, mossD, 1.0f, 0.0f, 0.18f, 1399u);
+        mb.addSphere({-0.38f, 0.28f, 4.10f}, 0.48f, 0.22f, 0.75f, 5, 8, mossL, 14.0f, 0.0f, 0.18f, 1381u);
+        mb.addSphere({ 1.54f, 0.28f, 4.10f}, 0.48f, 0.22f, 0.75f, 5, 8, mossD, 14.0f, 0.0f, 0.18f, 1399u);
         lib.meshes[MESH_FOREST_COTTAGE_B] = mb.finalize(arena);
     }
 
@@ -3484,7 +3674,7 @@ static void buildForestCottagesAndCreatures(MeshLibrary& lib, Arena& arena, Aren
     }
 }
 
-void buildAllMeshes(MeshLibrary& lib, Arena& arena) {
+void buildAllMeshes(MeshLibrary& lib, Arena& arena, const WorldData* world) {
     g_meshOverflowCount = 0;
     uint8_t* scratchBuf = arena.alloc<uint8_t>(2 * 1024 * 1024, 16);
     Arena scratch;
@@ -3492,7 +3682,7 @@ void buildAllMeshes(MeshLibrary& lib, Arena& arena) {
 
     for (int cz = 0; cz < CHUNK_GRID; ++cz) {
         for (int cx = 0; cx < CHUNK_GRID; ++cx) {
-            buildTerrainChunk(lib, arena, scratch, cx, cz);
+            buildTerrainChunk(lib, arena, scratch, cx, cz, world);
         }
     }
     buildWaterMeshes(lib, arena, scratch);
@@ -3508,10 +3698,10 @@ void buildAllMeshes(MeshLibrary& lib, Arena& arena) {
     lib.overflowCount = g_meshOverflowCount;
 }
 
-void rebuildRealmTerrainAndWater(MeshLibrary& lib, uint32_t realm) {
+void rebuildRealmTerrainAndWater(MeshLibrary& lib, uint32_t realm, const WorldData* world) {
     for (int cz = 0; cz < CHUNK_GRID; ++cz) {
         for (int cx = 0; cx < CHUNK_GRID; ++cx) {
-            fillTerrainChunkVerts(lib.meshes[MESH_TERRAIN_START + cz * CHUNK_GRID + cx], cx, cz, realm);
+            fillTerrainChunkVerts(lib.meshes[MESH_TERRAIN_START + cz * CHUNK_GRID + cx], cx, cz, realm, world);
         }
     }
     fillWaterAndUpdraftVerts(lib, realm);

@@ -43,7 +43,8 @@ enum AudioEventType : uint32_t {
     AUDIO_FISH_CAST,
     AUDIO_FISH_BITE,
     AUDIO_FISH_REEL,
-    AUDIO_FISH_CATCH
+    AUDIO_FISH_CATCH,
+    AUDIO_SWIM
 };
 
 struct BagSlot {
@@ -196,6 +197,9 @@ struct GameState {
     bool mugFilled = false;
     bool hasGlider = false;
     bool gliding = false;
+    bool swimming = false;
+    float swimPhase = 0.0f;
+    float swimSplashTimer = 0.0f;
     float actionAnimTimer = 0.0f;
     float actionCooldown = 0.0f;
     uint8_t actionKind = 0; // 1=sword, 2=axe, 3=dig, 4=fill, 5=drink

@@ -13,7 +13,7 @@ static constexpr float CUT_WORLD_SPAN = 768.0f; // [-384, +384] dense playable c
 static constexpr float CUT_CELL_SIZE = CUT_WORLD_SPAN / CUT_GRID_RES; // 3.0m
 
 static constexpr int MAX_DISCOVERY_ZONES = 16;
-static constexpr int MAX_BUILDINGS = 340;
+static constexpr int MAX_BUILDINGS = 380;
 static constexpr int MAX_WELLS = 8;
 static constexpr int MAX_TREES = 900;
 static constexpr int MAX_ROCKS = 420;
@@ -326,6 +326,8 @@ float riverCenterX(float z);
 float riverHalfWidth(float z);
 float riverWaterHeight(float z);
 bool  isInRiver(float x, float z, float& outWaterY, float& outBankDist);
+bool  isInUpperSpring(float x, float z, float& outWaterY);
+float mainTrailZ(uint32_t realm, float x);
 float terrainHeight(float x, float z);
 Vec3  terrainNormal(float x, float z);
 BiomeSample sampleBiome(float x, float z);

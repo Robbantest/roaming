@@ -131,19 +131,54 @@ static void evalRimHighlands(float x, float z, float wx, float wz, uint32_t real
     }
 }
 
-static float evalTrailPolyline(float x, float z, const Vec2* pts, int count, float halfW) {
+static float smaxTrail(float a, float b) {
+    if (a <= 0.001f) return b;
+    if (b <= 0.001f) return a;
+    float k = 0.34f;
+    float h = m_maxf(0.0f, k - m_fabsf(a - b)) / k;
+    return m_clampf(m_maxf(a, b) + h * h * k * 0.16f, 0.0f, 1.0f);
+}
+
+static float evalDistToSeg(float x, float z, const Vec2& a, const Vec2& b) {
+    float abx = b.x - a.x;
+    float abz = b.y - a.y;
+    float len2 = abx * abx + abz * abz;
+    float t = len2 > 1e-5f ? m_clampf(((x - a.x) * abx + (z - a.y) * abz) / len2, 0.0f, 1.0f) : 0.0f;
+    float px = a.x + abx * t;
+    float pz = a.y + abz * t;
+    return m_sqrtf((x - px) * (x - px) + (z - pz) * (z - pz));
+}
+
+static float evalSmoothTrail(float x, float z, const Vec2* pts, int count, float halfW, bool fadeEnd = false) {
+    if (count < 2) return 0.0f;
     float minD = 1e9f;
     for (int i = 0; i < count - 1; ++i) {
-        float abx = pts[i + 1].x - pts[i].x;
-        float abz = pts[i + 1].y - pts[i].y;
-        float len2 = abx * abx + abz * abz;
-        float t = len2 > 1e-5f ? m_clampf(((x - pts[i].x) * abx + (z - pts[i].y) * abz) / len2, 0.0f, 1.0f) : 0.0f;
-        float px = pts[i].x + abx * t;
-        float pz = pts[i].y + abz * t;
-        float d = m_sqrtf((x - px) * (x - px) + (z - pz) * (z - pz));
-        if (d < minD) minD = d;
+        const Vec2& p0 = pts[i > 0 ? i - 1 : i];
+        const Vec2& p1 = pts[i];
+        const Vec2& p2 = pts[i + 1];
+        const Vec2& p3 = pts[i + 2 < count ? i + 2 : i + 1];
+        Vec2 prev = p1;
+        for (int s = 1; s <= 4; ++s) {
+            float t = static_cast<float>(s) * 0.25f;
+            float t2 = t * t, t3 = t2 * t;
+            Vec2 cur{
+                0.5f * ((2.0f * p1.x) + (-p0.x + p2.x) * t + (2.0f * p0.x - 5.0f * p1.x + 4.0f * p2.x - p3.x) * t2 + (-p0.x + 3.0f * p1.x - 3.0f * p2.x + p3.x) * t3),
+                0.5f * ((2.0f * p1.y) + (-p0.y + p2.y) * t + (2.0f * p0.y - 5.0f * p1.y + 4.0f * p2.y - p3.y) * t2 + (-p0.y + 3.0f * p1.y - 3.0f * p2.y + p3.y) * t3)
+            };
+            float d = evalDistToSeg(x, z, prev, cur);
+            if (d < minD) minD = d;
+            prev = cur;
+        }
     }
-    return 1.0f - m_smoothstep(halfW * 0.45f, halfW, minD);
+    if (minD > halfW + 1.8f) return 0.0f;
+    float rough = (fbm2(x * 0.11f + 3.7f, z * 0.11f - 2.3f, 2) - 0.5f) * 0.72f;
+    float m = 1.0f - m_smoothstep(halfW * 0.34f, halfW * 1.12f, minD + rough);
+    if (fadeEnd) {
+        const Vec2& last = pts[count - 1];
+        float dl = m_sqrtf((x - last.x) * (x - last.x) + (z - last.y) * (z - last.y));
+        m *= m_smoothstep(0.0f, 3.8f, dl + 2.2f);
+    }
+    return m;
 }
 
 static void applyBridgeApproach(float x, float z, float& h, float brX, float brZ, float brYaw, float halfSpan, float deckEndY) {
@@ -178,6 +213,35 @@ static void applyUpdraftPad(float x, float z, float& h, uint32_t realm) {
 }
 
 } // namespace
+
+float mainTrailZ(uint32_t realm, float x) {
+    if (realm == 1u) {
+        float tz = -24.0f + m_smoothstep(290.0f, 80.0f, x) * 16.0f + 12.0f * m_sinf(x * 0.018f);
+        float cavePull = m_smoothstep(245.0f, 286.0f, x);
+        return m_lerp(tz, -24.0f, cavePull);
+    }
+    float tz = 14.0f * m_sinf(x * 0.022f + 0.15f) - 2.0f + m_smoothstep(-8.0f, -150.0f, x) * -18.0f;
+    float cavePull = m_smoothstep(-235.0f, -284.0f, x);
+    return m_lerp(tz, -24.0f, cavePull);
+}
+
+bool isInUpperSpring(float x, float z, float& outWaterY) {
+    outWaterY = 36.2f;
+    float dPool = m_sqrtf((x + 205.0f) * (x + 205.0f) + (z + 185.0f) * (z + 185.0f));
+    if (dPool < 10.6f) return true;
+    // Narrow rock overflow spillway channel from (-205,-185) straight to waterfall cliff lip (-192.5,-172.5)
+    float abx = 12.5f, abz = 12.5f;
+    float len2 = abx * abx + abz * abz;
+    float t = m_clampf(((x + 205.0f) * abx + (z + 185.0f) * abz) / len2, 0.0f, 1.0f);
+    float px = -205.0f + abx * t;
+    float pz = -185.0f + abz * t;
+    float dCh = m_sqrtf((x - px) * (x - px) + (z - pz) * (z - pz));
+    if (dCh < 3.6f && t >= 0.0f && t <= 1.04f) {
+        outWaterY = m_lerp(36.2f, 35.8f, t);
+        return true;
+    }
+    return false;
+}
 
 void setActiveRealm(uint32_t realm) {
     g_activeRealm = (realm == 1u) ? 1u : 0u;
@@ -364,8 +428,8 @@ static float terrainHeightR1(float x, float z) {
         h += terrace * m_smoothstep(19.0f, 28.0f, h) * (1.0f - m_smoothstep(48.0f, 58.0f, h));
     }
 
-    // Waterfall cliff wall north-west of Gyllenfallet
-    h += gaussianHill(x, z, -206.0f, -198.0f, 32.0f, 28.0f, 28.0f);
+    // Sculpted rocky plateau supporting upper mountain spring pool ("Källsjön") feeding Gyllenfallet!
+    h += gaussianHill(x, z, -208.0f, -196.0f, 34.0f, 30.0f, 30.5f);
 
     // 3 wide open sunlit Troll/Dino meadows across Glöddalen
     applyOpenField(x, z, -345.0f,   62.0f, 40.0f, 16.5f, h);
@@ -385,13 +449,18 @@ static float terrainHeightR1(float x, float z) {
     }
     applyUpdraftPad(x, z, h, 1u);
 
-    // Carve deep transparent Bärnstensfloden river channel (2.25m deep in center)
+    // Carve deep transparent Bärnstensfloden river channel w/ crisp bank walls (zero blue slivers on grass!)
     float wy = 0.0f, bankDist = 100.0f;
     isInRiver(x, z, wy, bankDist);
     if (bankDist < 12.0f) {
-        float carve = 1.0f - m_smoothstep(-3.0f, 12.0f, bankDist);
-        float bedTarget = wy - 2.25f + (bankDist > 0.0f ? bankDist * 0.22f : 0.0f);
-        h = m_lerp(h, m_minf(h, bedTarget), carve);
+        float carve = 1.0f - m_smoothstep(-2.0f, 12.0f, bankDist);
+        float bedTarget = (bankDist <= 0.4f)
+            ? m_minf(wy - 0.38f, wy - 2.25f + m_maxf(0.0f, bankDist + 2.5f) * 0.48f)
+            : (wy + 0.35f + (bankDist - 1.2f) * 0.36f);
+        if (bankDist > 0.4f && bankDist < 1.2f) {
+            bedTarget = m_lerp(wy - 0.38f, wy + 0.38f, (bankDist - 0.4f) / 0.8f);
+        }
+        h = m_lerp(h, (bankDist <= 0.4f) ? m_minf(h, bedTarget) : m_maxf(h, bedTarget), carve * (bankDist <= 1.2f ? 1.0f : 0.65f));
     }
 
     // Carve deep Saffranskällan geothermal oasis (3.0m bed under 5.25m water)
@@ -408,6 +477,23 @@ static float terrainHeightR1(float x, float z) {
         float t = 1.0f - m_smoothstep(12.0f, 30.0f, dLag);
         float target = dLag < 18.0f ? 7.4f : 9.4f;
         h = m_lerp(h, m_minf(h, target), t * 0.98f);
+    }
+
+    // Carve upper spring pool ("Källsjön") & rocky overflow spillway AFTER flat pads & lagoon carve
+    {
+        float dSp = m_sqrtf((x + 205.0f) * (x + 205.0f) + (z + 185.0f) * (z + 185.0f));
+        if (dSp < 17.5f) {
+            float t = 1.0f - m_smoothstep(9.0f, 17.5f, dSp);
+            float rimTarget = (dSp < 10.0f) ? 33.8f : 37.8f;
+            h = m_lerp(h, rimTarget, t * 0.98f);
+        }
+        float tCh = m_clampf(((x + 205.0f) * 12.5f + (z + 185.0f) * 12.5f) / (2.0f * 12.5f * 12.5f), 0.0f, 1.0f);
+        float cpx = -205.0f + 12.5f * tCh, cpz = -185.0f + 12.5f * tCh;
+        float dCh = m_sqrtf((x - cpx) * (x - cpx) + (z - cpz) * (z - cpz));
+        if (dCh < 5.8f) {
+            float ct = 1.0f - m_smoothstep(2.4f, 5.8f, dCh);
+            h = m_lerp(h, m_lerp(34.6f, 35.1f, tCh), ct * 0.98f);
+        }
     }
 
     // Level bank approaches for Bärnstensfloden stone bridge
@@ -488,7 +574,8 @@ float terrainHeight(float x, float z) {
         h += terrace * m_smoothstep(22.0f, 32.0f, h) * (1.0f - m_smoothstep(44.0f, 54.0f, h));
     }
 
-    h += gaussianHill(x, z, -206.0f, -198.0f, 32.0f, 28.0f, 28.0f); // Silverfallet cliff wall
+    // Sculpted rocky plateau supporting upper mountain spring pool ("Källsjön") feeding Silverfallet!
+    h += gaussianHill(x, z, -208.0f, -196.0f, 34.0f, 30.0f, 30.5f);
     h += gaussianHill(x, z,  248.0f,   12.0f, 34.0f, 48.0f, 22.0f); // Djupskymningsgruvan bluff
 
     // 3 wide open sunlit meadows for peaceful Valheim Forest Trolls
@@ -516,13 +603,18 @@ float terrainHeight(float x, float z) {
     }
     applyUpdraftPad(x, z, h, 0u);
 
-    // Carve deep transparent winding river channel (2.25m deep in center)
+    // Carve deep transparent winding river channel w/ crisp bank walls (zero blue slivers on grass!)
     float wy = 0.0f, bankDist = 100.0f;
     isInRiver(x, z, wy, bankDist);
     if (bankDist < 12.0f) {
-        float carve = 1.0f - m_smoothstep(-3.0f, 12.0f, bankDist);
-        float bedTarget = wy - 2.25f + (bankDist > 0.0f ? bankDist * 0.22f : 0.0f);
-        h = m_lerp(h, m_minf(h, bedTarget), carve);
+        float carve = 1.0f - m_smoothstep(-2.0f, 12.0f, bankDist);
+        float bedTarget = (bankDist <= 0.4f)
+            ? m_minf(wy - 0.38f, wy - 2.25f + m_maxf(0.0f, bankDist + 2.5f) * 0.48f)
+            : (wy + 0.35f + (bankDist - 1.2f) * 0.36f);
+        if (bankDist > 0.4f && bankDist < 1.2f) {
+            bedTarget = m_lerp(wy - 0.38f, wy + 0.38f, (bankDist - 0.4f) / 0.8f);
+        }
+        h = m_lerp(h, (bankDist <= 0.4f) ? m_minf(h, bedTarget) : m_maxf(h, bedTarget), carve * (bankDist <= 1.2f ? 1.0f : 0.65f));
     }
 
     // Carve deep Smaragdträsket marsh pond basin (3.0m bed under 5.25m water)
@@ -539,6 +631,23 @@ float terrainHeight(float x, float z) {
         float t = 1.0f - m_smoothstep(12.0f, 30.0f, dLag);
         float target = dLag < 18.0f ? 7.4f : 9.4f;
         h = m_lerp(h, m_minf(h, target), t * 0.98f);
+    }
+
+    // Carve upper spring pool ("Källsjön") & rocky overflow spillway AFTER flat pads & lagoon carve
+    {
+        float dSp = m_sqrtf((x + 205.0f) * (x + 205.0f) + (z + 185.0f) * (z + 185.0f));
+        if (dSp < 17.5f) {
+            float t = 1.0f - m_smoothstep(9.0f, 17.5f, dSp);
+            float rimTarget = (dSp < 10.0f) ? 33.8f : 37.8f;
+            h = m_lerp(h, rimTarget, t * 0.98f);
+        }
+        float tCh = m_clampf(((x + 205.0f) * 12.5f + (z + 185.0f) * 12.5f) / (2.0f * 12.5f * 12.5f), 0.0f, 1.0f);
+        float cpx = -205.0f + 12.5f * tCh, cpz = -185.0f + 12.5f * tCh;
+        float dCh = m_sqrtf((x - cpx) * (x - cpx) + (z - cpz) * (z - cpz));
+        if (dCh < 5.8f) {
+            float ct = 1.0f - m_smoothstep(2.4f, 5.8f, dCh);
+            h = m_lerp(h, m_lerp(34.6f, 35.1f, tCh), ct * 0.98f);
+        }
     }
 
     // Level bank approaches on BOTH sides of Spegelbäcken wood bridge & Trollbron stone bridge!
@@ -574,108 +683,93 @@ float terrainHeight(float x, float z) {
 
 float trailMask(float x, float z) {
     float mask = 0.0f;
+    float edgeRough = (fbm2(x * 0.11f + 3.7f, z * 0.11f - 2.3f, 2) - 0.5f) * 0.68f;
     if (g_activeRealm == 1u) {
         // Golden highway sweeping west from the Glöddalen cave exit toward Saffransslätten & Soltemplet
-        if (x < 306.0f && x > -170.0f) {
-            float tz = -24.0f + m_smoothstep(290.0f, 80.0f, x) * 16.0f + 12.0f * m_sinf(x * 0.018f);
-            float cavePull = m_smoothstep(245.0f, 286.0f, x);
-            tz = m_lerp(tz, -24.0f, cavePull);
-            float d = m_fabsf(z - tz);
-            float w = 3.4f + 0.7f * m_sinf(x * 0.06f);
-            float fadeEnd = (1.0f - m_smoothstep(-140.0f, -170.0f, x)) * m_smoothstep(306.0f, 286.0f, x);
-            mask = m_maxf(mask, (1.0f - m_smoothstep(w * 0.45f, w, d)) * fadeEnd);
+        if (x < 306.0f && x > -172.0f) {
+            float tz = mainTrailZ(1u, x);
+            float d = m_fabsf(z - tz) + edgeRough;
+            float w = 3.4f + 0.6f * m_sinf(x * 0.055f);
+            float fadeEnd = (1.0f - m_smoothstep(-142.0f, -172.0f, x)) * m_smoothstep(306.0f, 286.0f, x);
+            mask = smaxTrail(mask, (1.0f - m_smoothstep(w * 0.36f, w * 1.12f, d)) * fadeEnd);
         }
-        // Approach trails reaching both ends of Bärnstensfloden stone bridge (z=56)
+        // Continuous curved approach across Bärnstensfloden stone bridge (z=56) peeling gently from highway
         {
             float brZ = 56.0f;
             float brX = riverCenterX(brZ);
-            if (x > brX - 30.0f && x < brX + 36.0f && m_fabsf(z - brZ) < 12.0f) {
-                float d = m_fabsf(z - brZ);
-                float endFade = m_smoothstep(brX - 30.0f, brX - 20.0f, x) * (1.0f - m_smoothstep(brX + 26.0f, brX + 36.0f, x));
-                mask = m_maxf(mask, (1.0f - m_smoothstep(1.6f, 3.6f, d)) * endFade);
-            }
-            // Branch connecting main highway down to Bärnstensfloden east approach
-            float eastX = brX + 18.0f;
-            if (z > -22.0f && z < brZ + 2.0f && m_fabsf(x - eastX) < 14.0f) {
-                float t = m_clampf((z + 20.0f) / (brZ + 20.0f), 0.0f, 1.0f);
-                float bx = m_lerp(eastX + 8.0f, eastX, t);
-                float d = m_fabsf(x - bx);
-                mask = m_maxf(mask, (1.0f - m_smoothstep(1.4f, 3.2f, d)) * m_smoothstep(0.0f, 0.1f, t));
-            }
+            float jX = brX + 26.0f;
+            float jZ = mainTrailZ(1u, jX);
+            const Vec2 kR1Bridge[] = {
+                {jX, jZ},
+                {brX + 22.0f, m_lerp(jZ, brZ, 0.58f)},
+                {brX + 16.0f, brZ},
+                {brX - 18.0f, brZ},
+                {brX - 30.0f, brZ + 2.0f}
+            };
+            mask = smaxTrail(mask, evalSmoothTrail(x, z, kR1Bridge, 5, 3.0f, true));
         }
-        // 3 winding branch trails to secluded forest cottages in Glöddalen
+        // 3 smooth tangent-aligned Y-fork trails to secluded forest cottages in Glöddalen
         {
-            static const Vec2 kR1B0[] = {{-120.0f, -18.0f}, {-165.0f, -72.0f}, {-198.0f, -128.0f}, {-224.0f, -176.0f}};
-            static const Vec2 kR1B1[] = {{-155.0f, -12.0f}, {-198.0f,  42.0f}, {-234.0f,  98.0f}, {-262.0f,  146.0f}};
-            static const Vec2 kR1B2[] = {{  46.0f,  56.0f}, {  98.0f,  98.0f}, { 142.0f, 148.0f}, { 178.0f,  188.0f}};
-            mask = m_maxf(mask, evalTrailPolyline(x, z, kR1B0, 4, 3.0f));
-            mask = m_maxf(mask, evalTrailPolyline(x, z, kR1B1, 4, 3.0f));
-            mask = m_maxf(mask, evalTrailPolyline(x, z, kR1B2, 4, 3.0f));
+            const Vec2 kR1B0[] = {{-120.0f, mainTrailZ(1u, -120.0f)}, {-156.0f, -56.0f}, {-196.0f, -124.0f}, {-224.0f, -176.0f}};
+            const Vec2 kR1B1[] = {{-148.0f, mainTrailZ(1u, -148.0f)}, {-188.0f,  26.0f}, {-230.0f,   94.0f}, {-262.0f,  146.0f}};
+            const Vec2 kR1B2[] = {{  46.0f, 56.0f},                    {  88.0f,  84.0f}, { 138.0f,  142.0f}, { 178.0f,  188.0f}};
+            mask = smaxTrail(mask, evalSmoothTrail(x, z, kR1B0, 4, 2.9f));
+            mask = smaxTrail(mask, evalSmoothTrail(x, z, kR1B1, 4, 2.9f));
+            mask = smaxTrail(mask, evalSmoothTrail(x, z, kR1B2, 4, 2.9f));
         }
         return m_clampf(mask, 0.0f, 1.0f);
     }
 
     // Main winding sunlit trail heading west from Solängskullen all the way to Tvillinggrottan entrance!
-    if (x < 4.0f && x > -296.0f) {
-        float tz = 14.0f * m_sinf(x * 0.022f + 0.15f) - 2.0f + m_smoothstep(-8.0f, -150.0f, x) * -18.0f;
-        float cavePull = m_smoothstep(-235.0f, -284.0f, x);
-        tz = m_lerp(tz, -24.0f, cavePull);
-        float d = m_fabsf(z - tz);
-        float w = 3.2f + 0.8f * m_sinf(x * 0.07f);
-        float fadeEnd = (1.0f - m_smoothstep(-288.0f, -296.0f, x)) * m_smoothstep(4.0f, -6.0f, x);
-        mask = m_maxf(mask, (1.0f - m_smoothstep(w * 0.45f, w, d)) * fadeEnd);
+    if (x < 6.0f && x > -296.0f) {
+        float tz = mainTrailZ(0u, x);
+        float d = m_fabsf(z - tz) + edgeRough;
+        float w = 3.2f + 0.7f * m_sinf(x * 0.06f);
+        float fadeEnd = (1.0f - m_smoothstep(-288.0f, -296.0f, x)) * m_smoothstep(6.0f, -6.0f, x);
+        mask = smaxTrail(mask, (1.0f - m_smoothstep(w * 0.36f, w * 1.12f, d)) * fadeEnd);
     }
-    // Branch curving north-west to Vindbrunnens Gård (-54, -64)
-    if (z < 2.0f && z > -68.0f && x < -10.0f && x > -72.0f) {
-        float t = m_clampf((-z) / 64.0f, 0.0f, 1.0f);
-        float bx = m_lerp(-18.0f, -52.0f, t) + m_sinf(t * PI) * 8.0f;
-        float d = m_fabsf(x - bx);
-        mask = m_maxf(mask, (1.0f - m_smoothstep(1.2f, 2.8f, d)) * m_smoothstep(0.0f, 0.12f, t) * (1.0f - m_smoothstep(0.88f, 1.0f, t)));
-    }
-    // 5 winding branch trails connecting main highway to secluded dense-forest cottages!
-    {
-        static const Vec2 kR0B0[] = {{-56.0f, -9.0f},  {-66.0f,  38.0f}, {-74.0f,  88.0f}, {-82.0f, 134.0f}};
-        static const Vec2 kR0B1[] = {{-118.0f, -17.0f},{-132.0f,-56.0f}, {-146.0f,-104.0f}};
-        static const Vec2 kR0B2[] = {{ 62.0f, -48.0f}, {128.0f, -72.0f}, {194.0f, -98.0f}, {248.0f, -118.0f}};
-        static const Vec2 kR0B3[] = {{ 48.0f,  34.0f}, {112.0f,  74.0f}, {178.0f, 122.0f}, {238.0f,  166.0f}};
-        static const Vec2 kR0B4[] = {{-210.0f, -21.0f},{-214.0f,-56.0f}, {-218.0f, -94.0f}};
-        mask = m_maxf(mask, evalTrailPolyline(x, z, kR0B0, 4, 3.0f));
-        mask = m_maxf(mask, evalTrailPolyline(x, z, kR0B1, 3, 3.0f));
-        mask = m_maxf(mask, evalTrailPolyline(x, z, kR0B2, 4, 3.0f));
-        mask = m_maxf(mask, evalTrailPolyline(x, z, kR0B3, 4, 3.0f));
-        mask = m_maxf(mask, evalTrailPolyline(x, z, kR0B4, 3, 3.0f));
-    }
-    // Approach trails on BOTH sides of Spegelbäcken wood bridge (z=34) + curving down from Solängskullen
+    // Single continuous curving spline from Solängskullen smoothly across Spegelbäcken wood bridge (z=34)
     {
         float brZ = 34.0f;
         float brX = riverCenterX(brZ);
-        if (x > -2.0f && x < brX + 32.0f && m_fabsf(z - brZ) < 12.0f) {
-            float tz = brZ - m_smoothstep(brX - 18.0f, -2.0f, x) * 28.0f;
-            float d = m_fabsf(z - tz);
-            float endFade = m_smoothstep(-2.0f, 6.0f, x) * (1.0f - m_smoothstep(brX + 22.0f, brX + 32.0f, x));
-            mask = m_maxf(mask, (1.0f - m_smoothstep(1.5f, 3.4f, d)) * endFade);
-        }
-        // Straight level crossing pad on both banks of Spegelbäcken
-        if (x > brX - 24.0f && x < brX + 24.0f && m_fabsf(z - brZ) < 8.0f) {
-            float d = m_fabsf(z - brZ);
-            float endFade = m_smoothstep(brX - 24.0f, brX - 16.0f, x) * (1.0f - m_smoothstep(brX + 16.0f, brX + 24.0f, x));
-            mask = m_maxf(mask, (1.0f - m_smoothstep(1.6f, 3.4f, d)) * endFade);
-        }
+        const Vec2 kR0Bridge[] = {
+            {-2.0f, mainTrailZ(0u, -2.0f)},
+            {brX - 24.0f, 24.0f},
+            {brX - 16.0f, brZ},
+            {brX + 16.0f, brZ},
+            {brX + 32.0f, brZ + 2.0f}
+        };
+        mask = smaxTrail(mask, evalSmoothTrail(x, z, kR0Bridge, 5, 3.0f, true));
     }
-    // Approach trails on BOTH sides of Trollbron stone bridge (z=-218)
+    // Smooth Y-fork curving north-west to Vindbrunnens Gård (-54, -64)
+    {
+        const Vec2 kR0Vind[] = {{-22.0f, mainTrailZ(0u, -22.0f)}, {-32.0f, -26.0f}, {-44.0f, -48.0f}, {-52.0f, -62.0f}};
+        mask = smaxTrail(mask, evalSmoothTrail(x, z, kR0Vind, 4, 2.7f));
+    }
+    // 5 smooth Y-fork branch trails connecting main highway / eastern approach to secluded forest cottages!
+    {
+        const Vec2 kR0B0[] = {{-56.0f, mainTrailZ(0u, -56.0f)},   {-62.0f,  26.0f}, {-72.0f,  84.0f}, {-82.0f, 134.0f}};
+        const Vec2 kR0B1[] = {{-118.0f, mainTrailZ(0u, -118.0f)}, {-128.0f,-48.0f}, {-146.0f,-104.0f}};
+        const Vec2 kR0B2[] = {{ 62.0f, -48.0f},                   {124.0f, -68.0f}, {190.0f, -96.0f}, {248.0f, -118.0f}};
+        const Vec2 kR0B3[] = {{ 48.0f,  34.0f},                   {106.0f,  68.0f}, {174.0f, 118.0f}, {238.0f,  166.0f}};
+        const Vec2 kR0B4[] = {{-210.0f, mainTrailZ(0u, -210.0f)}, {-214.0f,-52.0f}, {-218.0f, -94.0f}};
+        mask = smaxTrail(mask, evalSmoothTrail(x, z, kR0B0, 4, 2.9f));
+        mask = smaxTrail(mask, evalSmoothTrail(x, z, kR0B1, 3, 2.9f));
+        mask = smaxTrail(mask, evalSmoothTrail(x, z, kR0B2, 4, 2.9f));
+        mask = smaxTrail(mask, evalSmoothTrail(x, z, kR0B3, 4, 2.9f));
+        mask = smaxTrail(mask, evalSmoothTrail(x, z, kR0B4, 3, 2.9f));
+    }
+    // Smooth approach trail on BOTH sides of Trollbron stone bridge (z=-218)
     {
         float tbZ = -218.0f;
         float tbX = riverCenterX(tbZ);
-        if (x > tbX - 28.0f && x < tbX + 28.0f && m_fabsf(z - tbZ) < 9.0f) {
-            float d = m_fabsf(z - tbZ);
-            float endFade = m_smoothstep(tbX - 28.0f, tbX - 18.0f, x) * (1.0f - m_smoothstep(tbX + 18.0f, tbX + 28.0f, x));
-            mask = m_maxf(mask, (1.0f - m_smoothstep(1.6f, 3.6f, d)) * endFade);
-        }
+        const Vec2 kR0TB[] = {{tbX - 28.0f, tbZ + 1.0f}, {tbX - 16.0f, tbZ}, {tbX + 16.0f, tbZ}, {tbX + 28.0f, tbZ - 1.0f}};
+        mask = smaxTrail(mask, evalSmoothTrail(x, z, kR0TB, 4, 3.0f, true));
     }
     // Visible alpine switchback trail climbing Everesttoppen
     float trailD = 1e9f, trailY = 0.0f;
     if (everestTrailEval(x, z, trailD, trailY)) {
-        mask = m_maxf(mask, 1.0f - m_smoothstep(1.8f, 3.8f, trailD));
+        mask = smaxTrail(mask, 1.0f - m_smoothstep(1.8f, 3.8f, trailD + edgeRough * 0.5f));
     }
     return m_clampf(mask, 0.0f, 1.0f);
 }
@@ -692,7 +786,7 @@ Vec3 terrainNormal(float x, float z) {
 float waterLevelAt(float x, float z, bool& outHasWater) {
     outHasWater = false;
     float wy = 0.0f, bankDist = 100.0f;
-    if (isInRiver(x, z, wy, bankDist) && bankDist < 1.8f) {
+    if (isInRiver(x, z, wy, bankDist) && bankDist < 0.85f) {
         outHasWater = true;
         return wy;
     }
@@ -705,6 +799,11 @@ float waterLevelAt(float x, float z, bool& outHasWater) {
     if (dLag < 23.5f) {
         outHasWater = true;
         return 10.6f;
+    }
+    float spWy = 36.2f;
+    if (isInUpperSpring(x, z, spWy)) {
+        outHasWater = true;
+        return spWy;
     }
     return -100.0f;
 }
@@ -750,6 +849,14 @@ BiomeSample sampleBiome(float x, float z) {
         float elevRock = m_smoothstep(28.0f, 58.0f, h + rN * 18.0f) * 0.85f;
         b.rock = m_clampf(m_maxf(slopeRock, elevRock), 0.0f, 1.0f);
         b.rock = m_maxf(b.rock, b.volcano * 0.96f);
+    }
+    // Force rugged wet cliff rock around waterfall escarpment & upper mountain spring rim (never bare grass!)
+    {
+        float dFall = m_sqrtf((x + 196.0f) * (x + 196.0f) + (z + 176.0f) * (z + 176.0f));
+        if (dFall < 28.0f && h > 11.2f) {
+            float cliffMask = (1.0f - m_smoothstep(16.0f, 28.0f, dFall)) * m_smoothstep(11.2f, 16.5f, h);
+            b.rock = m_maxf(b.rock, cliffMask * 0.98f);
+        }
     }
 
     // Symmetrical Mount Everest snow & icy summit glacier in BOTH realms so the Twin Peaks match!
@@ -1250,13 +1357,13 @@ void populateWorld(WorldData& world) {
 
     auto plantDenseGrove = [&](float cx, float cz, float innerR, float outerR, int count) {
         int placed = 0, tries = 0;
-        while (placed < count && tries < count * 8 && world.treeCount < MAX_TREES) {
+        while (placed < count && tries < count * 10 && world.treeCount < MAX_TREES) {
             ++tries;
             float ang = rng.range(0.0f, TWO_PI);
             float rad = rng.range(innerR, outerR);
             float tx = cx + m_cosf(ang) * rad;
             float tz = cz + m_sinf(ang) * rad;
-            if (trailMask(tx, tz) > 0.12f) continue;
+            if (trailMask(tx, tz) > 0.08f) continue;
             bool hasW = false; waterLevelAt(tx, tz, hasW);
             if (hasW) continue;
             float th = terrainHeight(tx, tz);
@@ -1264,14 +1371,27 @@ void populateWorld(WorldData& world) {
             bool overlap = false;
             for (uint32_t t = 0; t < world.treeCount; ++t) {
                 float dx = tx - world.trees[t].pos.x, dz = tz - world.trees[t].pos.z;
-                if (dx * dx + dz * dz < 4.2f * 4.2f) { overlap = true; break; }
+                if (dx * dx + dz * dz < 3.6f * 3.6f) { overlap = true; break; }
             }
             if (overlap) continue;
             float rs = rng.next01();
-            TreeKind tk = (rs < 0.34f) ? TREE_PINE : (rs < 0.60f ? TREE_ANCIENT_PINE : (rs < 0.82f ? TREE_OAK : TREE_BIRCH));
-            float sc = (tk == TREE_ANCIENT_PINE) ? rng.range(1.22f, 1.98f) : rng.range(0.88f, 1.75f);
+            TreeKind tk = (rs < 0.36f) ? TREE_PINE : (rs < 0.64f ? TREE_ANCIENT_PINE : (rs < 0.84f ? TREE_OAK : TREE_BIRCH));
+            float sc = (tk == TREE_ANCIENT_PINE) ? rng.range(1.24f, 2.02f) : rng.range(0.90f, 1.82f);
             addTree(tk, tx, tz, sc);
             ++placed;
+        }
+        // Add lush undergrowth bushes hugging cottage flanks & rear (leaving trail approach open!)
+        int bushes = 0;
+        for (int bt = 0; bt < 24 && bushes < 5 && world.buildingCount < MAX_BUILDINGS; ++bt) {
+            float ang = rng.range(0.0f, TWO_PI);
+            float rad = rng.range(6.8f, 11.4f);
+            float bx = cx + m_cosf(ang) * rad;
+            float bz = cz + m_sinf(ang) * rad;
+            if (trailMask(bx, bz) > 0.08f) continue;
+            bool hasW = false; waterLevelAt(bx, bz, hasW);
+            if (hasW) continue;
+            addBld(BLD_BUSH, bx, bz, rng.range(0.0f, TWO_PI), rng.range(0.95f, 1.45f), static_cast<uint8_t>(bushes & 1), 0, 0.0f);
+            ++bushes;
         }
     };
 
@@ -1302,7 +1422,7 @@ void populateWorld(WorldData& world) {
 
         world.spawnPos = {215.0f, terrainHeight(215.0f, -24.0f), -24.0f};
         world.heroTreePos = {206.0f, terrainHeight(206.0f, -14.0f), -14.0f};
-        world.waterfallTop = {-192.0f, 38.5f, -172.0f};
+        world.waterfallTop = {-192.5f, 36.0f, -172.5f};
         world.waterfallBottom = {-179.0f, 10.6f, -159.0f};
         world.minePos = {308.0f, terrainHeight(308.0f, -24.0f), -24.0f};
         world.caveEntryPos = {308.0f, terrainHeight(308.0f, -24.0f), -24.0f};
@@ -1314,15 +1434,21 @@ void populateWorld(WorldData& world) {
         addBld(BLD_LANTERN_POST, 283.5f, -28.6f, 0.0f, 1.15f, 0, 0, 0.4f);
         addBld(BLD_LANTERN_POST, 283.5f, -19.4f, 0.0f, 1.15f, 0, 0, 0.4f);
 
+        // Framing craggy cliff boulders flanking upper spring pool & waterfall lip
+        addRock(-199.5f, -166.5f, 3.6f, 2.8f, 3.2f, 0, 0.6f);
+        addRock(-186.5f, -179.5f, 3.8f, 3.0f, 3.4f, 2, 1.4f);
+        addRock(-203.0f, -171.0f, 2.8f, 2.2f, 2.6f, 3, 2.1f);
+        addRock(-191.0f, -183.0f, 3.0f, 2.4f, 2.8f, 4, 0.9f);
+
         world.waterBodies[world.waterBodyCount++] = {{-132.0f, 5.25f, 122.0f}, 24.0f, 22.0f, 5.25f, 0};
         world.waterBodies[world.waterBodyCount++] = {{-178.0f, 10.6f, -158.0f}, 24.5f, 21.5f, 10.6f, 1};
 
-        // 2 Fishing Docks in Glöddalen with resting fishing rods
+        // 2 Fishing Docks in Glöddalen aimed clearly into broad open water!
         {
-            float dz = -18.0f;
+            float dz = 92.0f;
             float rx = riverCenterX(dz);
             float hw = riverHalfWidth(dz);
-            addDockAim(rx - hw - 0.6f, dz, rx, dz, riverWaterHeight(dz));
+            addDockAim(rx - hw - 0.5f, dz, riverCenterX(dz + 14.0f) + 1.5f, dz + 14.0f, riverWaterHeight(dz));
             addDockAim(-158.0f, -152.0f, -178.0f, -158.0f, 10.6f);
         }
         populateSeaweeds();
@@ -1441,10 +1567,10 @@ void populateWorld(WorldData& world) {
             addRock(x, z, sc * rng.range(0.85f, 1.4f), sc * rng.range(0.55f, 1.25f), sc * rng.range(0.8f, 1.35f), static_cast<uint8_t>(rng.rangeInt(0, 4)));
         }
 
-        // Dense woodland groves encircling each secluded cottage
-        plantDenseGrove(-224.0f, -182.0f, 11.5f, 28.0f, 16);
-        plantDenseGrove(-264.0f,  152.0f, 12.0f, 29.0f, 16);
-        plantDenseGrove( 182.0f,  194.0f, 11.5f, 28.0f, 16);
+        // Dense woodland groves tightly encircling each secluded cottage
+        plantDenseGrove(-224.0f, -182.0f, 8.6f, 25.0f, 22);
+        plantDenseGrove(-264.0f,  152.0f, 9.0f, 26.0f, 22);
+        plantDenseGrove( 182.0f,  194.0f, 8.6f, 25.0f, 22);
 
         // Full expanded forest density (~640 trees across yellow/red/wine-red Glöddalen, keeping open Troll fields clear!)
         int attempts = 0;
@@ -1548,7 +1674,7 @@ void populateWorld(WorldData& world) {
     // Landmarks & spawn
     world.spawnPos = {0.0f, terrainHeight(0.0f, 0.0f), 0.0f};
     world.heroTreePos = {0.4f, terrainHeight(0.4f, 2.8f) - 0.2f, 2.8f};
-    world.waterfallTop = {-192.0f, 38.5f, -172.0f};
+    world.waterfallTop = {-192.5f, 36.0f, -172.5f};
     world.waterfallBottom = {-179.0f, 10.6f, -159.0f};
     world.minePos = {216.0f, terrainHeight(216.0f, 12.0f), 12.0f};
     world.volcanoPos = {-312.0f, terrainHeight(-312.0f, -52.0f), -52.0f};
@@ -1558,16 +1684,22 @@ void populateWorld(WorldData& world) {
     // Hero starting oak tree (knight naps right underneath it!)
     world.trees[world.treeCount++] = {TREE_HERO_OAK, world.heroTreePos, 0.6f, 1.55f, 99, 0, 0.0f, 0.0f, 0.0f};
 
+    // Framing craggy cliff boulders flanking upper spring pool & Silverfallet lip
+    addRock(-199.5f, -166.5f, 3.6f, 2.8f, 3.2f, 0, 0.6f);
+    addRock(-186.5f, -179.5f, 3.8f, 3.0f, 3.4f, 2, 1.4f);
+    addRock(-203.0f, -171.0f, 2.8f, 2.2f, 2.6f, 3, 2.1f);
+    addRock(-191.0f, -183.0f, 3.0f, 2.4f, 2.8f, 4, 0.9f);
+
     // Water bodies for rendering (matching deepened waterLevelAt radii)
     world.waterBodies[world.waterBodyCount++] = {{-132.0f, 5.25f, 122.0f}, 24.0f, 22.0f, 5.25f, 0};
     world.waterBodies[world.waterBodyCount++] = {{-178.0f, 10.6f, -158.0f}, 24.5f, 21.5f, 10.6f, 1};
 
-    // 3 Fishing Docks in Gröna dalen with resting non-collectible rods
+    // 3 Fishing Docks in Gröna dalen aimed cleanly into broad open water!
     {
-        float dz = -26.0f;
+        float dz = 66.0f;
         float rx = riverCenterX(dz);
         float hw = riverHalfWidth(dz);
-        addDockAim(rx - hw - 0.6f, dz, rx, dz, riverWaterHeight(dz));
+        addDockAim(rx - hw - 0.5f, dz, riverCenterX(dz + 14.0f) + 1.5f, dz + 14.0f, riverWaterHeight(dz));
         addDockAim(-111.5f, 118.0f, -132.0f, 122.0f, 5.25f);
         addDockAim(-158.0f, -152.0f, -178.0f, -158.0f, 10.6f);
     }
@@ -1821,15 +1953,16 @@ void populateWorld(WorldData& world) {
     addTree(TREE_BIRCH,-26.0f,  16.0f, 1.12f);
     addTree(TREE_OAK,   19.0f,  18.0f, 0.88f);
 
-    // Dense woodland groves encircling all 5 secluded forest cottages ("tät skog")
-    plantDenseGrove( -82.0f,  140.0f, 12.0f, 29.0f, 18);
-    plantDenseGrove(-146.0f, -110.0f, 11.5f, 28.0f, 16);
-    plantDenseGrove( 254.0f, -120.0f, 12.0f, 29.0f, 16);
-    plantDenseGrove( 244.0f,  170.0f, 11.5f, 28.0f, 16);
-    plantDenseGrove(-218.0f, -100.0f, 11.5f, 26.0f, 14);
+    // Dense woodland groves tightly encircling all 5 secluded forest cottages & deep-forest troll cottage!
+    plantDenseGrove( -82.0f,  140.0f, 8.6f, 25.0f, 24);
+    plantDenseGrove(-146.0f, -110.0f, 8.6f, 25.0f, 22);
+    plantDenseGrove( 254.0f, -120.0f, 9.0f, 26.0f, 22);
+    plantDenseGrove( 244.0f,  170.0f, 8.6f, 25.0f, 22);
+    plantDenseGrove(-218.0f, -100.0f, 8.6f, 24.0f, 20);
+    plantDenseGrove(-176.0f,   16.0f, 9.5f, 24.0f, 14);
 
     int attempts = 0;
-    while (world.treeCount < 700 && attempts < 4800) {
+    while (world.treeCount < 760 && attempts < 5200) {
         ++attempts;
         float x = rng.range(-295.0f, 470.0f);
         float z = rng.range(-430.0f, 430.0f);

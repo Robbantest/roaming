@@ -13,30 +13,42 @@
   <!-- Main Menu overlaying live sunlit 3D valley -->
   <div id="main-menu" class="overlay menu-backdrop">
     <div class="menu-card">
-      <div class="title-ornament">ᛟ ✦ ᛟ</div>
+      <div class="title-ornament">✦ VANDRARENS KRÖNIKA ✦</div>
       <h1>Roaming</h1>
-      <div class="card-divider"><span>ᛉ</span></div>
-      <p class="subtitle">Utforska dalar, berg, skogar och gömda skatter</p>
+      <div class="card-divider">
+        <svg class="filigree-svg" viewBox="0 0 120 16" fill="none" aria-hidden="true">
+          <path d="M2 8h42M76 8h42M60 2l8 6-8 6-8-6 8-6z" stroke="#f2ca6b" stroke-width="1.4" stroke-linejoin="round"/>
+          <circle cx="60" cy="8" r="2.1" fill="#ffe6a0"/>
+          <circle cx="46" cy="8" r="1.4" fill="#d9a644"/>
+          <circle cx="74" cy="8" r="1.4" fill="#d9a644"/>
+        </svg>
+      </div>
+      <p class="subtitle">Följ vindarna över dalar, glaciärer, djupa skogar och glödda berg</p>
       <div class="menu-buttons">
-        <button id="btn-start" class="btn primary">Börja äventyret</button>
-        <button id="btn-main-controls" class="btn">Kontroller &amp; Inställningar</button>
+        <button id="btn-start" class="btn primary">Ge dig ut på färd</button>
+        <button id="btn-main-controls" class="btn">Kontroller &amp; Bindningar</button>
         <button id="btn-main-graphics" class="btn">Grafik &amp; Prestanda</button>
       </div>
-      <div class="hint-row">Tryck <kbd>Esc</kbd> eller <kbd>Start</kbd> när som helst för pausmeny</div>
+      <div class="hint-row">Tryck <kbd>Esc</kbd> eller <kbd>Start</kbd> när som helst för att vila vid lägerelden</div>
     </div>
   </div>
 
   <!-- Pause Menu -->
   <div id="pause-menu" class="overlay hidden">
     <div class="menu-card compact">
-      <div class="title-ornament compact">ᛟ ✦ ᛟ</div>
-      <h2>Pausmeny</h2>
-      <div class="card-divider"><span>✦</span></div>
+      <div class="title-ornament compact">✦ PAUS &amp; VILA ✦</div>
+      <h2>Vila vid lägerelden</h2>
+      <div class="card-divider">
+        <svg class="filigree-svg" viewBox="0 0 120 16" fill="none" aria-hidden="true">
+          <path d="M4 8h40M76 8h40M60 3l7 5-7 5-7-5 7-5z" stroke="#f2ca6b" stroke-width="1.3"/>
+          <circle cx="60" cy="8" r="1.8" fill="#ffe6a0"/>
+        </svg>
+      </div>
       <div class="menu-buttons">
-        <button id="btn-resume" class="btn primary">Fortsätt</button>
-        <button id="btn-pause-controls" class="btn">Kontroller &amp; Inställningar</button>
+        <button id="btn-resume" class="btn primary">Fortsätt färden</button>
+        <button id="btn-pause-controls" class="btn">Kontroller &amp; Bindningar</button>
         <button id="btn-pause-graphics" class="btn">Grafik &amp; Prestanda</button>
-        <button id="btn-pause-zones" class="btn">Upptäckter (<span id="pause-zones-count">1/16</span>)</button>
+        <button id="btn-pause-zones" class="btn">Krönika &amp; Upptäckter (<span id="pause-zones-count">1/16</span>)</button>
         <button id="btn-respawn" class="btn">Återvänd till Solängskullen</button>
         <button id="btn-to-main" class="btn subtle">Huvudmeny</button>
       </div>
@@ -47,7 +59,7 @@
   <div id="controls-modal" class="overlay hidden">
     <div class="modal-card wide">
       <div class="modal-head">
-        <h2>Kontroller &amp; Inställningar</h2>
+        <h2>Kontroller &amp; Bindningar</h2>
         <button id="btn-close-controls" class="icon-btn" aria-label="Stäng">✕</button>
       </div>
       <p class="modal-sub">Klicka på valfri knapp för att ändra bindning. Aktiv enhet: <strong id="active-device">Tangentbord &amp; Mus</strong></p>
@@ -78,7 +90,7 @@
 
       <div class="modal-foot">
         <button id="btn-reset-controls" class="btn subtle">Återställ standard</button>
-        <button id="btn-save-controls" class="btn primary">Klar</button>
+        <button id="btn-save-controls" class="btn primary">Bekräfta</button>
       </div>
     </div>
   </div>
@@ -97,7 +109,7 @@
         <button data-quality="2" class="btn quality-opt"><strong>Hög</strong><span>Extra tätt gräs</span></button>
       </div>
       <div class="modal-foot">
-        <button id="btn-done-graphics" class="btn primary">Klar</button>
+        <button id="btn-done-graphics" class="btn primary">Bekräfta</button>
       </div>
     </div>
   </div>
@@ -106,12 +118,12 @@
   <div id="zones-modal" class="overlay hidden">
     <div class="modal-card">
       <div class="modal-head">
-        <h2>Upptäckta områden</h2>
+        <h2>Krönika &amp; Upptäckter</h2>
         <button id="btn-close-zones" class="icon-btn">✕</button>
       </div>
       <div id="zones-list" class="zones-list"></div>
       <div class="modal-foot">
-        <button id="btn-done-zones" class="btn primary">Klar</button>
+        <button id="btn-done-zones" class="btn primary">Stäng krönika</button>
       </div>
     </div>
   </div>
@@ -121,7 +133,7 @@
     <div class="modal-card wide">
       <div class="modal-head">
         <div>
-          <h2>ᛟ Ryggsäck</h2>
+          <h2>ᛟ Vandrarens Ryggsäck</h2>
           <p class="modal-sub">Likadana och enfärgade saker stackas automatiskt i samma fack.</p>
         </div>
         <button id="btn-close-bag" class="icon-btn">✕</button>
@@ -132,7 +144,7 @@
           <span>💎 Skatter:<strong id="bag-cat-treasure">0</strong></span>
           <span>🐟 Fiskar:<strong id="bag-cat-fish">0</strong></span>
         </div>
-        <span class="bag-inf">∞ Obegränsad ryggsäck</span>
+        <span class="bag-inf">∞ Obegränsad packning</span>
       </div>
       <div id="bag-grid" class="bag-grid"></div>
       <div class="modal-foot">

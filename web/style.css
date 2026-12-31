@@ -1,30 +1,34 @@
 :root {
-  /* Valheim weathered oak & iron meets Enshrouded obsidian-glass & ember gold */
-  --panel-top: rgba(27, 23, 20, 0.94);
-  --panel-bot: rgba(15, 13, 12, 0.95);
-  --glass-bg: rgba(19, 17, 15, 0.90);
-  --glass-soft: rgba(19, 17, 15, 0.80);
-  --socket-bg: rgba(9, 8, 8, 0.78);
-  --glass-border: rgba(198, 150, 74, 0.56);
-  --border-subtle: rgba(168, 134, 86, 0.28);
-  --border-iron: rgba(96, 86, 72, 0.45);
-  --glass-sheen: inset 0 1px 0 rgba(255, 224, 156, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.58);
-  --gold: #eab95c;
-  --gold-bright: #ffd988;
-  --gold-dim: rgba(212, 162, 82, 0.62);
-  --amber: #e27f32;
-  --emerald: #6ee7b7;
-  --text: #f3ead6;
-  --muted: rgba(214, 198, 168, 0.76);
-  --shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 28px rgba(208, 128, 42, 0.10);
+  /* Valheim weathered grey-brown oak & slate meets Enshrouded carved filigree & warm gold */
+  --panel-top: rgba(71, 62, 54, 0.96);
+  --panel-mid: rgba(51, 44, 38, 0.96);
+  --panel-bot: rgba(38, 33, 28, 0.97);
+  --glass-bg: rgba(54, 46, 39, 0.92);
+  --glass-soft: rgba(48, 41, 35, 0.86);
+  --socket-bg: rgba(31, 26, 22, 0.86);
+  --glass-border: rgba(214, 170, 82, 0.66);
+  --border-subtle: rgba(182, 146, 86, 0.34);
+  --border-iron: rgba(114, 98, 80, 0.50);
+  --glass-sheen: inset 0 1px 0 rgba(255, 228, 162, 0.28), inset 0 -1px 0 rgba(18, 14, 10, 0.62);
+  --gold: #e6b850;
+  --gold-bright: #ffe08d;
+  --gold-dim: rgba(212, 168, 80, 0.66);
+  --amber: #d9822b;
+  --emerald: #7de8bd;
+  --text: #f5ecda;
+  --muted: rgba(224, 208, 178, 0.80);
+  --shadow: 0 26px 68px rgba(10, 7, 4, 0.72), 0 0 34px rgba(208, 146, 52, 0.14);
   --display: Georgia, 'Palatino Linotype', 'Book Antiqua', serif;
+  --oak-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.04 0.42' numOctaves='3' seed='7'/%3E%3CfeColorMatrix values='0 0 0 0 0.28  0 0 0 0 0.23  0 0 0 0 0.18  0 0 0 0.16 0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)'/%3E%3C/svg%3E");
+  --card-clip: polygon(16px 0, calc(100% - 16px) 0, 100% 16px, 100% calc(100% - 16px), calc(100% - 16px) 100%, 16px 100%, 0 calc(100% - 16px), 0 16px);
+  --btn-clip: polygon(10px 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 10px 100%, 0 50%);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
 
 html, body {
   width: 100%; height: 100%; overflow: hidden;
-  background: #12100e;
+  background: #1d1814;
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   color: var(--text);
 }
@@ -39,8 +43,19 @@ html, body {
 .hidden { display: none !important; }
 
 @keyframes uiPopIn {
-  from { opacity: 0; transform: translateY(10px) scale(0.975); }
+  from { opacity: 0; transform: translateY(12px) scale(0.97); }
   to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes btnSheenSweep {
+  0% { transform: translateX(-130%) skewX(-22deg); }
+  100% { transform: translateX(240%) skewX(-22deg); }
+}
+
+@keyframes btnEmberPulse {
+  0% { transform: scale(0.97); filter: brightness(1.28); }
+  55% { transform: scale(1.015); filter: brightness(1.12); }
+  100% { transform: scale(1); filter: brightness(1); }
 }
 
 @keyframes bannerSlideIn {
@@ -61,88 +76,104 @@ html, body {
 .overlay {
   position: fixed; inset: 0;
   display: flex; align-items: center; justify-content: center;
-  background: radial-gradient(circle at center, rgba(16, 12, 9, 0.34), rgba(6, 5, 4, 0.72));
+  background: radial-gradient(circle at center, rgba(34, 26, 20, 0.36), rgba(14, 11, 8, 0.72));
   backdrop-filter: blur(4px);
   z-index: 30;
 }
 
 /* Keep backdrop-filter off Main Menu for crisp live valley & smooth software WebGL2 */
 .menu-backdrop {
-  background: radial-gradient(circle at 50% 44%, rgba(20, 14, 8, 0.06) 0%, rgba(12, 10, 8, 0.38) 65%, rgba(6, 5, 4, 0.72) 100%);
+  background: radial-gradient(circle at 50% 44%, rgba(30, 22, 16, 0.08) 0%, rgba(22, 17, 13, 0.38) 65%, rgba(12, 9, 6, 0.70) 100%);
   backdrop-filter: none;
 }
 
-/* Valheim oak/iron frame + Enshrouded obsidian-ember depth */
+/* Non-boxy carved Valheim oak/slate frame with warm grey-brown grain & Enshrouded filigree */
 .menu-card, .modal-card {
   position: relative;
   background:
-    radial-gradient(ellipse at 50% -10%, rgba(212, 144, 52, 0.14), transparent 62%),
-    linear-gradient(180deg, var(--panel-top), var(--panel-bot));
-  border: 1px solid var(--glass-border);
-  border-radius: 6px;
-  padding: 34px 36px;
-  box-shadow:
-    var(--shadow),
-    var(--glass-sheen),
-    0 0 0 3px rgba(10, 9, 8, 0.72),
-    0 0 0 4px rgba(138, 104, 54, 0.28);
-  width: min(468px, 92vw);
+    var(--oak-grain),
+    radial-gradient(ellipse at 50% -12%, rgba(236, 184, 78, 0.16), transparent 60%),
+    linear-gradient(175deg, var(--panel-top) 0%, var(--panel-mid) 52%, var(--panel-bot) 100%);
+  border: 1.5px solid rgba(224, 178, 86, 0.68);
+  clip-path: var(--card-clip);
+  border-radius: 2px;
+  padding: 36px 40px;
+  filter: drop-shadow(0 24px 48px rgba(0, 0, 0, 0.68)) drop-shadow(0 0 18px rgba(212, 152, 54, 0.12));
+  box-shadow: var(--glass-sheen);
+  width: min(486px, 92vw);
   text-align: center;
-  animation: uiPopIn 0.22s ease-out both;
+  animation: uiPopIn 0.24s ease-out both;
 }
 
-/* Subtle forged corner brackets */
+/* Inner engraved brass rim & filigree accents */
 .menu-card::before, .modal-card::before {
   content: '';
   position: absolute;
-  inset: 5px;
-  border: 1px solid rgba(234, 185, 92, 0.16);
-  border-radius: 3px;
+  inset: 7px;
+  border: 1px solid rgba(234, 188, 92, 0.28);
+  clip-path: polygon(11px 0, calc(100% - 11px) 0, 100% 11px, 100% calc(100% - 11px), calc(100% - 11px) 100%, 11px 100%, 0 calc(100% - 11px), 0 11px);
+  pointer-events: none;
+}
+.menu-card::after, .modal-card::after {
+  content: '';
+  position: absolute;
+  left: 22px; right: 22px; top: 0; height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(255, 224, 140, 0.85), transparent);
   pointer-events: none;
 }
 
-.menu-card.compact { width: min(410px, 92vw); padding: 28px 32px; }
+.menu-card.compact { width: min(426px, 92vw); padding: 30px 34px; }
 .modal-card {
-  text-align: left; width: min(590px, 94vw); max-height: 88vh;
+  text-align: left; width: min(610px, 94vw); max-height: 88vh;
   display: flex; flex-direction: column; gap: 14px;
 }
-.modal-card.wide { width: min(820px, 94vw); }
+.modal-card.wide { width: min(830px, 94vw); }
 
 .title-ornament {
-  color: var(--gold);
-  font-size: 16px;
-  margin-bottom: 6px;
-  letter-spacing: 10px;
-  text-shadow: 0 0 14px rgba(234, 185, 92, 0.55);
+  color: var(--gold-bright);
+  font-family: var(--display);
+  font-size: 11.5px;
+  font-weight: 700;
+  margin-bottom: 8px;
+  letter-spacing: 3.4px;
+  text-transform: uppercase;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65), 0 0 14px rgba(238, 186, 78, 0.45);
 }
-.title-ornament.compact { font-size: 13px; margin-bottom: 4px; letter-spacing: 8px; }
+.title-ornament.compact { font-size: 11px; margin-bottom: 5px; letter-spacing: 2.8px; }
 
 .card-divider {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  color: var(--gold);
+  gap: 10px;
+  color: var(--gold-bright);
   font-size: 12px;
   margin: 8px 0 16px;
-  opacity: 0.90;
+  opacity: 0.94;
 }
 .card-divider::before,
 .card-divider::after {
   content: '';
   flex: 1;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(226, 174, 84, 0.65), transparent);
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, rgba(232, 182, 84, 0.78), transparent);
+}
+.filigree-svg {
+  width: 116px; height: 14px; flex-shrink: 0;
+  filter: drop-shadow(0 0 5px rgba(236, 184, 78, 0.40));
 }
 
 .menu-card h1 {
   font-family: var(--display);
   font-size: 48px;
   font-weight: 700;
-  letter-spacing: 4px;
+  letter-spacing: 5px;
   text-transform: uppercase;
-  color: #fff6de;
-  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.72), 0 0 24px rgba(234, 185, 92, 0.30);
+  background: linear-gradient(180deg, #fff5d6 0%, #f0ca72 58%, #b9832c 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.72));
 }
 .menu-card h2, .modal-head h2 {
   font-family: var(--display);
@@ -150,71 +181,87 @@ html, body {
   font-weight: 700;
   letter-spacing: 1.8px;
   text-transform: uppercase;
-  color: #fdf0d2;
+  color: #fcefd2;
   text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
 }
 .menu-card h2 { margin-bottom: 2px; }
-.subtitle { color: var(--muted); margin: 4px 0 22px; font-size: 14px; line-height: 1.4; letter-spacing: 0.25px; }
+.subtitle { color: var(--muted); margin: 4px 0 22px; font-size: 14px; line-height: 1.45; letter-spacing: 0.25px; }
 
-.menu-buttons { display: flex; flex-direction: column; gap: 9px; }
+.menu-buttons { display: flex; flex-direction: column; gap: 10px; }
 
-/* Burnished iron / bronze Valheim × Enshrouded buttons */
+/* Golden carved buttons: primary sunlit gold, secondary antique brushed gold, subtle bronze-taupe gold */
 .btn {
   position: relative;
+  overflow: hidden;
   appearance: none;
-  border: 1px solid rgba(188, 146, 78, 0.42);
-  background: linear-gradient(180deg, rgba(48, 40, 32, 0.92), rgba(26, 22, 18, 0.94));
-  color: var(--text);
-  padding: 12px 18px;
-  border-radius: 4px;
+  border: 1.5px solid rgba(226, 182, 86, 0.74);
+  background:
+    var(--oak-grain),
+    linear-gradient(180deg, #b68d3e 0%, #8a6627 52%, #644818 100%);
+  color: #fff3d2;
+  padding: 12px 24px;
+  clip-path: var(--btn-clip);
+  border-radius: 2px;
   font-family: var(--display);
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 700;
-  letter-spacing: 0.9px;
+  letter-spacing: 1.1px;
   text-transform: uppercase;
   cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 224, 156, 0.16), inset 0 -1px 0 rgba(0, 0, 0, 0.55), 0 4px 14px rgba(0, 0, 0, 0.45);
-  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  text-shadow: 0 1px 2px rgba(28, 18, 6, 0.72);
+  box-shadow: inset 0 1px 0 rgba(255, 232, 168, 0.45), inset 0 -2px 0 rgba(36, 22, 6, 0.55);
+  transition: transform 0.14s ease, filter 0.16s ease, border-color 0.16s ease;
+}
+.btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 44%;
+  background: linear-gradient(90deg, transparent, rgba(255, 242, 198, 0.38), transparent);
+  transform: translateX(-140%) skewX(-22deg);
+  pointer-events: none;
 }
 .btn:hover {
-  background: linear-gradient(180deg, rgba(68, 54, 38, 0.95), rgba(38, 30, 22, 0.96));
-  border-color: rgba(234, 185, 92, 0.78);
-  color: #fff8e6;
-  box-shadow: inset 0 1px 0 rgba(255, 232, 174, 0.28), 0 0 16px rgba(226, 152, 52, 0.22), 0 6px 16px rgba(0, 0, 0, 0.52);
+  filter: brightness(1.13);
+  border-color: #ffe8a3;
   transform: translateY(-1px);
 }
-.btn:active { transform: translateY(0); }
+.btn:hover::after {
+  animation: btnSheenSweep 0.62s ease-out forwards;
+}
+.btn:active { transform: translateY(1px) scale(0.985); }
+.btn.btn-clicked {
+  animation: btnEmberPulse 0.30s ease-out both;
+}
 
 .btn.primary {
-  background: linear-gradient(180deg, #b8782c 0%, #834d18 55%, #653810 100%);
-  color: #fff6de;
-  border-color: rgba(255, 214, 128, 0.85);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 234, 176, 0.58),
-    inset 0 -2px 0 rgba(48, 22, 6, 0.68),
-    0 6px 20px rgba(0, 0, 0, 0.55),
-    0 0 18px rgba(226, 140, 42, 0.28);
+  background:
+    var(--oak-grain),
+    linear-gradient(180deg, #f0c45a 0%, #c9922b 52%, #986614 100%);
+  color: #24180b;
+  border-color: rgba(255, 234, 168, 0.94);
+  text-shadow: 0 1px 0 rgba(255, 244, 206, 0.46);
+  box-shadow: inset 0 1px 0 rgba(255, 246, 212, 0.72), inset 0 -2px 0 rgba(88, 52, 8, 0.55);
 }
 .btn.primary:hover {
-  background: linear-gradient(180deg, #d18d38 0%, #9b5d1e 55%, #764212 100%);
-  border-color: #ffe3a0;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 240, 198, 0.72),
-    0 0 24px rgba(238, 162, 56, 0.42),
-    0 8px 22px rgba(0, 0, 0, 0.62);
+  filter: brightness(1.10);
+  border-color: #fff4cc;
 }
-.btn.subtle {
-  background: rgba(24, 20, 18, 0.72);
-  color: var(--muted);
-  border-color: rgba(130, 114, 92, 0.34);
-}
-.btn.subtle:hover { color: var(--text); border-color: var(--glass-border); }
 
-.hint-row { margin-top: 18px; font-size: 12px; color: var(--muted); letter-spacing: 0.2px; }
+.btn.subtle {
+  background:
+    var(--oak-grain),
+    linear-gradient(180deg, #6e5940 0%, #50402d 56%, #3d3022 100%);
+  color: #ebd6ab;
+  border-color: rgba(188, 152, 86, 0.52);
+  text-shadow: 0 1px 2px rgba(18, 12, 6, 0.65);
+}
+.btn.subtle:hover { color: #fff4d6; border-color: rgba(232, 188, 96, 0.85); }
+
+.hint-row { margin-top: 18px; font-size: 12px; color: var(--muted); letter-spacing: 0.25px; }
 kbd {
-  background: rgba(234, 185, 92, 0.14);
-  border: 1px solid rgba(234, 185, 92, 0.48);
+  background: rgba(230, 184, 80, 0.18);
+  border: 1px solid rgba(230, 184, 80, 0.58);
   border-radius: 3px;
   padding: 1px 6px;
   font-family: inherit;
@@ -226,18 +273,19 @@ kbd {
 .modal-head {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
   padding-bottom: 10px;
-  border-bottom: 1px solid rgba(212, 162, 82, 0.28);
+  border-bottom: 1px solid rgba(224, 178, 86, 0.34);
 }
 .modal-sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
 .icon-btn {
-  border: 1px solid rgba(198, 150, 74, 0.42);
-  background: linear-gradient(180deg, rgba(44, 36, 28, 0.90), rgba(22, 18, 15, 0.92));
-  color: var(--gold);
-  width: 34px; height: 34px; border-radius: 4px; cursor: pointer; font-size: 15px;
-  box-shadow: inset 0 1px 0 rgba(255, 224, 156, 0.16);
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  border: 1.5px solid rgba(224, 178, 86, 0.65);
+  background: linear-gradient(180deg, #9a7430, #5e441a);
+  color: #fff2ce;
+  width: 34px; height: 34px; border-radius: 3px; cursor: pointer; font-size: 15px;
+  clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+  box-shadow: inset 0 1px 0 rgba(255, 232, 168, 0.35);
+  transition: filter 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
-.icon-btn:hover { background: rgba(212, 144, 52, 0.24); border-color: var(--gold-bright); color: #fff6de; }
+.icon-btn:hover { filter: brightness(1.18); border-color: var(--gold-bright); color: #fff8e2; }
 
 .settings-row {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;
@@ -578,16 +626,18 @@ kbd {
 }
 .bag-btn {
   display: flex; align-items: center; gap: 8px;
-  background: linear-gradient(180deg, rgba(36, 28, 22, 0.92), rgba(16, 13, 11, 0.95));
-  border: 1px solid var(--glass-border);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.50), var(--glass-sheen);
-  color: var(--text); border-radius: 4px; padding: 10px 16px;
-  font-family: var(--display); font-size: 13.5px; font-weight: 700; letter-spacing: 0.6px; cursor: pointer;
-  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  background: var(--oak-grain), linear-gradient(180deg, #5d4f41, #382f26);
+  border: 1.5px solid rgba(226, 182, 86, 0.72);
+  clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% calc(100% - 8px), calc(100% - 8px) 100%, 8px 100%, 0 calc(100% - 8px), 0 8px);
+  box-shadow: var(--glass-sheen);
+  color: #fff2d2; border-radius: 2px; padding: 10px 18px;
+  font-family: var(--display); font-size: 13.5px; font-weight: 700; letter-spacing: 0.7px; cursor: pointer;
+  transition: transform 0.12s ease, filter 0.15s ease, border-color 0.15s ease;
 }
-.bag-btn:hover { border-color: var(--gold-bright); box-shadow: 0 0 16px rgba(234, 185, 92, 0.28), 0 8px 22px rgba(0, 0, 0, 0.55); transform: translateY(-1px); }
+.bag-btn:hover { border-color: var(--gold-bright); filter: brightness(1.12); transform: translateY(-1px); }
+.bag-btn.btn-clicked { animation: btnEmberPulse 0.30s ease-out both; }
 .badge {
-  background: linear-gradient(180deg, #eab95c, #b47826); color: #16110c; border-radius: 3px;
+  background: linear-gradient(180deg, #f0c45a, #b07a1d); color: #24180b; border-radius: 3px;
   padding: 1px 7px; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 11.5px; font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
